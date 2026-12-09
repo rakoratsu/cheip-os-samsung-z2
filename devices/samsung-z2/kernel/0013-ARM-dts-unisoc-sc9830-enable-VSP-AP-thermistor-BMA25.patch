@@ -1,0 +1,143 @@
+From 843fcb9758ec11d5e9b63f0e2f47f401f0eda9b7 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 20:15:53 +0700
+Subject: [PATCH 13/15] ARM: dts: unisoc: sc9830: enable VSP, AP thermistor,
+ BMA255 mount-matrix, and SC2723 headset
+
+- Add mm_ahb@60d00000 and sprd-vsp@60900000 (IRQ SPI 43, PD 1) on
+  SC9830i and enable VSP on Samsung Z2 (/dev/sprd_vsp).
+- Add AP board thermistor on SC2723 PMIC ADC channel 3 (ap-thermal).
+- Add empirically verified BMA255 accelerometer mount-matrix on Z2.
+- Move SC2723 headset detection, button GPIO, headmic ADC channel, and
+  sprd,keep-audifa-sync to the sc2723_codec node.
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts | 55 ++++++++++++++++++-
+ arch/arm/boot/dts/unisoc/sc9830.dtsi          | 18 ++++++
+ 2 files changed, 72 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index f71f73fec..1dc5c24d0 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -195,7 +195,6 @@ sound {
+ 					    "Headphones", "HPOR",
+ 					    "MIC", "Internal Mic";
+ 		simple-audio-card,pin-switches = "Speaker", "Headphones";
+-		simple-audio-card,hp-det-gpios = <&pmic_eic 8 GPIO_ACTIVE_HIGH>;
+ 
+ 		simple-audio-card,cpu {
+ 			sound-dai = <&vbc>;
+@@ -265,6 +264,47 @@ fuel-gauge {
+ 		sprd,charge-stop-celsius = <(-5) 55>;
+ 		sprd,charge-resume-celsius = <0 50>;
+ 	};
++
++	/* Board AP thermistor on SC2723 ADCI3 (stock sc7723s_thermistor table) */
++	ap_therm: ap-thermistor {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&pmic_adc 3>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table =
++			<(-20000) 3886>, <(-15000) 3776>, <(-10000) 3643>,
++			<(-7000)  3551>, <(-5000)  3481>, <(-3000)  3407>,
++			<(-2000)  3370>, <0        3295>, <2000     3224>,
++			<5000     2999>, <10000    2776>, <15000    2539>,
++			<20000    2294>, <25000    2023>, <30000    1908>,
++			<35000    1735>, <40000    1562>, <44000    1402>,
++			<45000    1364>, <46000    1326>, <48000    1254>,
++			<50000    1185>, <55000    1025>, <58000     939>,
++			<60000     885>, <62000     834>, <65000     762>,
++			<70000     656>, <75000     564>, <80000     486>;
++	};
++
++	thermal-zones {
++		ap-thermal {
++			polling-delay-passive = <2000>;
++			polling-delay = <5000>;
++			thermal-sensors = <&ap_therm>;
++
++			trips {
++				ap-hot {
++					temperature = <65000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++
++				ap-critical {
++					temperature = <80000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++		};
++	};
+ };
+ 
+ /* Melfas MIP4 (MCS8040L) touchscreen + capacitive keys */
+@@ -292,6 +332,10 @@ accelerometer@18 {
+ 		reg = <0x18>;
+ 		interrupt-parent = <&gpio>;
+ 		interrupts = <135 IRQ_TYPE_EDGE_RISING>;
++		/* Empirical Z2 mount orientation (X = +X_chip, Y = +Y_chip, Z = -Z_chip) */
++		mount-matrix = "1", "0", "0",
++			       "0", "1", "0",
++			       "0", "0", "-1";
+ 	};
+ 
+ 	charger: charger@49 {
+@@ -329,6 +373,10 @@ &gpu {
+ 	status = "okay";
+ };
+ 
++&vsp {
++	status = "okay";
++};
++
+ &usb {
+ 	status = "okay";
+ };
+@@ -375,6 +423,11 @@ &audio_pcm {
+ 
+ &sc2723_codec {
+ 	sprd,spk-pa-class-d;
++	sprd,keep-audifa-sync;
++	hp-det-gpios = <&pmic_eic 8 GPIO_ACTIVE_HIGH>;
++	hp-btn-gpios = <&pmic_eic 3 GPIO_ACTIVE_HIGH>;
++	io-channels = <&pmic_adc 20>;
++	io-channel-names = "headmic";
+ 	status = "okay";
+ };
+ 
+diff --git a/arch/arm/boot/dts/unisoc/sc9830.dtsi b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+index 4bbc1890f..4ef36f64e 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830.dtsi
++++ b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+@@ -380,6 +380,24 @@ gpu: gpu@60000000 {
+ 			status = "disabled";
+ 		};
+ 
++		/* Multimedia AHB enables/resets/CKG (SC9830i chip_x35l) */
++		mm_ahb: syscon@60d00000 {
++			compatible = "sprd,sc7730-mm-ahb", "syscon";
++			reg = <0x60d00000 0x100>;
++		};
++
++		/* Video Signal Processor (H.264/MPEG4/VP8 HW decoder, IRQ SPI 43) */
++		vsp: video-codec@60900000 {
++			compatible = "sprd,sc7730-vsp";
++			reg = <0x60900000 0xc000>, <0x60e00000 0x100>,
++			      <0x402e0000 0x100>;
++			reg-names = "vsp", "mm-clk", "aon-apb";
++			sprd,mm-ahb = <&mm_ahb>;
++			interrupts = <GIC_SPI 43 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&pmu_domains 1>;
++			status = "disabled";
++		};
++
+ 		gpio: gpio@40280000 {
+ 			compatible = "sprd,sc9860-gpio";
+ 			reg = <0x40280000 0x1000>;
+-- 
+2.56.0
+

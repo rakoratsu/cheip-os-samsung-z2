@@ -1,0 +1,32 @@
+#!/bin/sh
+# Samsung Z2 early safety & bring-up hook
+# 1. Keep internal eMMC (stock Tizen) strictly read-only
+for d in /dev/mmcblk0*; do
+    [ -b "$d" ] && blockdev --setro "$d" 2>/dev/null || true
+done
+# 2. Display, GPU, touch, audio, camera, torch LED, vibrator, and cpufreq defaults
+chmod 666 /dev/dri/* /dev/input/event* /dev/snd/* /dev/video* /dev/v4l-subdev* /dev/media* /sys/class/backlight/*/brightness /sys/class/leds/*/brightness 2>/dev/null || true
+echo 0 > /sys/module/sprd_dispc/parameters/cached_buffers 2>/dev/null || true
+echo 1500000 > /sys/module/sc7730/parameters/cpu_max_khz 2>/dev/null || true
+if command -v amixer >/dev/null 2>&1; then
+    amixer -q -c 0 sset DAC 2 2>/dev/null || true
+    amixer -q -c 0 sset Speaker 12 2>/dev/null || true
+    amixer -q -c 0 sset Headphone 10 2>/dev/null || true
+    amixer -q -c 0 sset 'Headphone Class-G' 16 2>/dev/null || true
+fi
+mkdir -p /var/lib/udhcpd && touch /var/lib/udhcpd/udhcpd.leases
+# 3. Clean stale usb0 if usb1 exists, start remote SSH, disarm failsafe once boot verified
+(
+    for i in $(seq 1 30); do
+        if ip link show usb1 >/dev/null 2>&1; then
+            ip addr flush dev usb0 2>/dev/null || true
+            ip link set usb0 down 2>/dev/null || true
+        fi
+        ip -4 addr show 2>/dev/null | grep -q "172.16.42.1/" && break
+        sleep 1
+    done
+    pgrep -x dropbear >/dev/null || /usr/libexec/cheip/cheip-remote >/var/log/cheip-remote.log 2>&1 &
+    if [ -f /var/lib/cheip/z2-boot-verified ] && [ -w /sys/module/restart/parameters/failsafe ]; then
+        echo 0 > /sys/module/restart/parameters/failsafe
+    fi
+) &

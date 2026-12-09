@@ -1,0 +1,247 @@
+From 3f9a50d7f1a49566c18493e3961f8767b9af6b18 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 02:53:45 +0700
+Subject: [PATCH 06/15] ASoC: sprd: sc9830: enable manual AUDIF clock, SDM
+ calibration, and SC2723 class-D PA
+
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts |  1 +
+ sound/soc/codecs/sc2723-codec.c               | 79 ++++++++++++++++---
+ sound/soc/sprd/sprd-vbc-sc7730.c              | 17 +++-
+ 3 files changed, 82 insertions(+), 15 deletions(-)
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index 5c136d71b..f98c14c33 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -336,6 +336,7 @@ &audio_pcm {
+ };
+ 
+ &sc2723_codec {
++	sprd,spk-pa-class-d;
+ 	status = "okay";
+ };
+ 
+diff --git a/sound/soc/codecs/sc2723-codec.c b/sound/soc/codecs/sc2723-codec.c
+index 8a2bda9f1..891619404 100644
+--- a/sound/soc/codecs/sc2723-codec.c
++++ b/sound/soc/codecs/sc2723-codec.c
+@@ -24,6 +24,7 @@
+ #include <linux/delay.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+ 
+@@ -46,6 +47,7 @@
+ #define  GLB_XTL_EN		BIT(8)
+ #define GLB_AUDIO_CTRL0		0x8fc
+ #define  GLB_6P5M_TX_INV	BIT(1)
++#define GLB_CHIP_ID_LOW		0x93c
+ #define AUDIFA_CTRL		0x400
+ #define  AUDIFA_ADSYNC_REUSE	BIT(4)
+ 
+@@ -58,12 +60,15 @@
+ #define  PMU0_LDOCG_EN		BIT(10)		/* class-G LDO */
+ #define  PMU0_VB_EN		BIT(9)
+ #define  PMU0_VBO_EN		BIT(8)
++#define  PMU0_GND_PLGPD_EN	BIT(4)
+ #define ANA_PMU1		0x604
+ #define  PMU1_BIAS		GENMASK(15, 10)	/* BG, BG_IBIAS, VCM, VCM_BUF, SEL_VCMI, VCMI_FAST */
+ #define  PMU1_MICBIAS_EN	9
+ #define  PMU1_LDOCG_CTL		GENMASK(3, 1)	/* fall ILD, fall ISET, ramp */
++#define  PMU1_LDOVBO_FAST_EN	BIT(0)
+ #define ANA_PMU3		0x60c
+ #define  PMU3_PA_AB_I		GENMASK(13, 11)
++#define  PMU3_PA_LDO_V		GENMASK(10, 8)
+ #define ANA_PMU5		0x614
+ #define  PMU5_PA_OVP_V		GENMASK(15, 13)
+ #define ANA_PMU6		0x618
+@@ -82,6 +87,7 @@
+ #define  CDC2_DACL_EN		15
+ #define  CDC2_DACR_EN		14
+ #define  CDC2_DACBUF_I_S	BIT(13)
++#define  CDC2_DACDC_RMV_EN	BIT(12)
+ #define  CDC2_DACDC_RMV_S	GENMASK(11, 10)
+ #define  CDC2_HPL_EN		8
+ #define  CDC2_HPR_EN		7
+@@ -120,6 +126,9 @@
+ #define ANA_CDC14		0x654	/* class-G gains, R */
+ #define  CDC13_CG_G1		GENMASK(15, 10)
+ #define  CDC13_CG_G2		GENMASK(9, 7)
++#define ANA_CDC16		0x65c
++#define  CDC16_LP_MASK		(GENMASK(15, 8) | BIT(2) | BIT(1))
++#define  CDC16_LP_VAL		0xee06
+ #define ANA_HDT1		0x66c
+ #define  HDT1_HEAD_L_INT_PU_PD	BIT(14)
+ #define ANA_DIG_CFG0		0x68c
+@@ -135,6 +144,7 @@
+ 
+ struct sc2723_codec {
+ 	struct regmap *regmap;
++	bool spk_pa_class_d;
+ };
+ 
+ static int sc2723_analog_power_event(struct snd_soc_dapm_widget *w,
+@@ -196,25 +206,48 @@ static int sc2723_spk_pa_event(struct snd_soc_dapm_widget *w,
+ 			       struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_POST_PMU:
+ 		snd_soc_component_update_bits(c, ANA_PMU3, PMU3_PA_AB_I, 0);
+ 		snd_soc_component_update_bits(c, ANA_PMU5, PMU5_PA_OVP_V,
+ 					      FIELD_PREP(PMU5_PA_OVP_V, 3));
+-		snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_D_EN, 0);
+-		snd_soc_component_write(c, ANA_PMU6, 0x0400);
+-		snd_soc_component_update_bits(c, ANA_CDC2,
+-					      CDC2_DACBUF_I_S | CDC2_DACDC_RMV_S,
+-					      CDC2_DACBUF_I_S |
+-					      FIELD_PREP(CDC2_DACDC_RMV_S, 3));
+-		snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_DEMI_EN,
+-					      CDC4_PA_DEMI_EN);
+-		snd_soc_component_update_bits(c, ANA_PMU6,
+-					      BIT(15) | BIT(14), 0);
+-		snd_soc_component_update_bits(c, ANA_PMU0, PMU0_PA_LDO_EN, 0);
+-		snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_DTRI_F,
+-					      FIELD_PREP(CDC4_PA_DTRI_F, 3));
++		if (codec->spk_pa_class_d) {
++			/* vendor HAL "Inter PA Config" 0x310: class D, DEMI, DTRI_F 1 */
++			snd_soc_component_update_bits(c, ANA_PMU3, PMU3_PA_LDO_V,
++						      FIELD_PREP(PMU3_PA_LDO_V, 7));
++			snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_D_EN,
++						      CDC4_PA_D_EN);
++			snd_soc_component_write(c, ANA_PMU6, 0x0400);
++			snd_soc_component_update_bits(c, ANA_CDC2,
++						      CDC2_DACBUF_I_S |
++						      CDC2_DACDC_RMV_EN |
++						      CDC2_DACDC_RMV_S,
++						      CDC2_DACDC_RMV_EN);
++			snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_DEMI_EN,
++						      CDC4_PA_DEMI_EN);
++			snd_soc_component_update_bits(c, ANA_PMU6,
++						      BIT(15) | BIT(14), 0);
++			snd_soc_component_update_bits(c, ANA_PMU0, PMU0_PA_LDO_EN, 0);
++			snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_DTRI_F,
++						      FIELD_PREP(CDC4_PA_DTRI_F, 1));
++		} else {
++			snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_D_EN, 0);
++			snd_soc_component_write(c, ANA_PMU6, 0x0400);
++			snd_soc_component_update_bits(c, ANA_CDC2,
++						      CDC2_DACBUF_I_S |
++						      CDC2_DACDC_RMV_S,
++						      CDC2_DACBUF_I_S |
++						      FIELD_PREP(CDC2_DACDC_RMV_S, 3));
++			snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_DEMI_EN,
++						      CDC4_PA_DEMI_EN);
++			snd_soc_component_update_bits(c, ANA_PMU6,
++						      BIT(15) | BIT(14), 0);
++			snd_soc_component_update_bits(c, ANA_PMU0, PMU0_PA_LDO_EN, 0);
++			snd_soc_component_update_bits(c, ANA_CDC4, CDC4_PA_DTRI_F,
++						      FIELD_PREP(CDC4_PA_DTRI_F, 3));
++		}
+ 		msleep(20);
+ 		snd_soc_component_update_bits(c, ANA_PMU0, PMU0_PA_EN,
+ 					      PMU0_PA_EN);
+@@ -556,6 +589,24 @@ static int sc2723_codec_component_probe(struct snd_soc_component *c)
+ 				      8 << 8 | 8 << 4);
+ 	snd_soc_component_update_bits(c, ANA_CDC9, GENMASK(15, 4),
+ 				      12 << 10 | 12 << 4);
++	if (codec->spk_pa_class_d) {
++		unsigned int id = 0;
++
++		/* SC2723S/M rev 0xc1 low-power bias & DC offset removal */
++		regmap_read(codec->regmap, GLB_CHIP_ID_LOW, &id);
++		if ((id & 0xff) == 0xc1)
++			snd_soc_component_update_bits(c, ANA_CDC16,
++						      CDC16_LP_MASK,
++						      CDC16_LP_VAL);
++		snd_soc_component_update_bits(c, ANA_CDC2, CDC2_DACDC_RMV_EN,
++					      CDC2_DACDC_RMV_EN);
++		snd_soc_component_update_bits(c, ANA_PMU1, PMU1_LDOVBO_FAST_EN,
++					      PMU1_LDOVBO_FAST_EN);
++		snd_soc_component_update_bits(c, ANA_PMU0, PMU0_GND_PLGPD_EN,
++					      PMU0_GND_PLGPD_EN);
++		snd_soc_component_update_bits(c, ANA_HDT1, HDT1_HEAD_L_INT_PU_PD,
++					      HDT1_HEAD_L_INT_PU_PD);
++	}
+ 	if (keep_on_suspend) {
+ 		struct snd_soc_dapm_context *dapm =
+ 			snd_soc_component_to_dapm(c);
+@@ -619,6 +670,8 @@ static int sc2723_codec_probe(struct platform_device *pdev)
+ 	codec->regmap = dev_get_regmap(dev->parent, NULL);
+ 	if (!codec->regmap)
+ 		return dev_err_probe(dev, -ENODEV, "no PMIC regmap\n");
++	codec->spk_pa_class_d = of_property_read_bool(dev->of_node,
++						      "sprd,spk-pa-class-d");
+ 	platform_set_drvdata(pdev, codec);
+ 
+ 	return devm_snd_soc_register_component(dev, &sc2723_codec_driver,
+diff --git a/sound/soc/sprd/sprd-vbc-sc7730.c b/sound/soc/sprd/sprd-vbc-sc7730.c
+index da41d7d6c..1413e8257 100644
+--- a/sound/soc/sprd/sprd-vbc-sc7730.c
++++ b/sound/soc/sprd/sprd-vbc-sc7730.c
+@@ -96,11 +96,14 @@
+ #define  SDM_DODVL		GENMASK(11, 8)
+ #define AUD_ADC_CTL		0x18
+ #define  ADC_RATE		GENMASK(3, 0)	/* rate / 4000 */
++#define AUD_DAC_SDM_L		0x38
++#define AUD_DAC_SDM_H		0x3c
+ 
+ /* AON APB */
+ #define AON_EB0			0x00
+ #define  EB0_VBC		BIT(19)
+ #define  EB0_AUD		BIT(18)
++#define  EB0_AUDIF		BIT(17)
+ #define AON_RST0		0x08
+ #define  RST0_AUD		(BIT(20) | BIT(19) | BIT(18))
+ #define AON_SINDRV_CTRL		0x18
+@@ -114,6 +117,7 @@ struct sprd_vbc_soc_data {
+ 	u32 ap_wprot;
+ 	u32 cp_wprot[3];
+ 	unsigned int num_cp;
++	bool manual_audif_clk;
+ };
+ 
+ static const struct sprd_vbc_soc_data sc7730_vbc_data = {
+@@ -126,6 +130,7 @@ static const struct sprd_vbc_soc_data sc9830_vbc_data = {
+ 	.ap_wprot = 0x3018,
+ 	.cp_wprot = { 0x3020, 0x3024 },
+ 	.num_cp = 2,
++	.manual_audif_clk = true,
+ };
+ 
+ static const struct {
+@@ -463,9 +468,12 @@ static int sprd_vbc_probe(struct platform_device *pdev)
+ 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "vbc");
+ 
+ 	/* clocks before any VBC or DP access: gated APB slaves hang the bus */
+-	sprd_vbc_aon_rmw(v, AON_EB0, 0, EB0_VBC | EB0_AUD);
++	sprd_vbc_aon_rmw(v, AON_EB0, 0,
++			 EB0_VBC | EB0_AUD |
++			 (soc->manual_audif_clk ? EB0_AUDIF : 0));
+ 	/* take VBC, codec interrupts and DMA requests from the modem side */
+-	sprd_vbc_aon_rmw(v, AON_VBC_CTRL, VBC_SYS_SEL, VBC_AUDIF_CKG_AUTO);
++	sprd_vbc_aon_rmw(v, AON_VBC_CTRL, VBC_SYS_SEL | VBC_AUDIF_CKG_AUTO,
++			 soc->manual_audif_clk ? 0 : VBC_AUDIF_CKG_AUTO);
+ 	sprd_vbc_aon_rmw(v, soc->ap_wprot, WPROT_VBC, 0);
+ 	for (i = 0; i < soc->num_cp; i++)
+ 		sprd_vbc_aon_rmw(v, soc->cp_wprot[i], 0, WPROT_VBC);
+@@ -475,6 +483,11 @@ static int sprd_vbc_probe(struct platform_device *pdev)
+ 	sprd_vbc_aon_rmw(v, AON_RST0, RST0_AUD, 0);
+ 	sprd_vbc_clear_da(v);
+ 	sprd_vbc_init_da_eq(v);
++	if (soc->manual_audif_clk) {
++		/* vendor Bug 362021: SDM DC offset calibration on scx35l */
++		sprd_vbc_rmw(v->dp + AUD_DAC_SDM_L, 0xffff, 0x9999);
++		sprd_vbc_rmw(v->dp + AUD_DAC_SDM_H, 0xff, 0x1);
++	}
+ 	/*
+ 	 * Start the digital DACs (muted, 48 kHz) at probe and keep them
+ 	 * running: the codec's DAPM powers the speaker amplifier before the
+-- 
+2.56.0
+

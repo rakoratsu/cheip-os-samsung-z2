@@ -1,0 +1,688 @@
+From 63c67b0e00ed9330b1320f500b43210ad5a87534 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 01:05:13 +0700
+Subject: [PATCH 02/15] ARM: sprd: enable SC9830i SMP, DISPC, Lima GPU, Melfas
+ MIP4 touch, KTD2801 backlight, and SC2723 PMIC on Samsung Z2
+
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts | 177 +++++++++++++--
+ arch/arm/boot/dts/unisoc/sc9830.dtsi          | 205 ++++++++++++++++--
+ arch/arm/mach-sprd/pm-domains.c               |  10 +
+ drivers/input/touchscreen/melfas_mip4.c       |  49 +++++
+ 4 files changed, 407 insertions(+), 34 deletions(-)
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index 05c43f96f..a846261a7 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -2,18 +2,24 @@
+ /*
+  * Samsung Z2 (SM-Z200F/DD, Spreadtrum SC9830i / scx35l, hwrev 02)
+  *
+- * Phase 1 mainline bring-up DTS:
+- *   - 480x800 simple-framebuffer (bootloader splash buffer @ 0x9effc000)
+- *   - DWC2 USB peripheral gadget (CDC-ACM serial + CDC-NCM ethernet)
+- *   - eMMC (read-only protected by initramfs) + microSD (SDIO0 + SC2723 LDOs)
+- *   - ramoops persistent kernel log @ 0x9f200000
+- *   - SC2723 PMIC hardware watchdog failsafe -> Download Mode
++ * Phase 2A full platform DTS:
++ *   - 4x Cortex-A7 SMP + ARM architected timer (TS1 @ 26 MHz)
++ *   - 480x800 DISPC KMS display + KTD2801 backlight (GPIO 138)
++ *   - Mali-400 MP2 GPU (lima) with PMU power domain + 64 MiB CMA
++ *   - Melfas MIP4 (MCS8040L) touchscreen on I2C1 @ 0x48 (vddsim2 3.3V)
++ *   - Bosch BMA255 accelerometer on I2C2 @ 0x18
++ *   - SM5504 MUIC on i2c-gpio (SDA 155, SCL 154, IRQ 52)
++ *   - SC2723 PMIC (RTC, EIC Power/VolDown keys, ADC, 1500mAh Fuel Gauge)
++ *   - Keypad matrix (VolUp, Home)
++ *   - DWC2 USB peripheral gadget + eMMC + microSD (SDIO0)
+  */
+ 
+ /dts-v1/;
+ 
+ #include "sc9830.dtsi"
+ #include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/interrupt-controller/irq.h>
+ 
+ / {
+ 	model = "Samsung Z2 (SM-Z200F)";
+@@ -45,31 +51,26 @@ reserved-memory {
+ 		#size-cells = <1>;
+ 		ranges;
+ 
+-		/* sec_log carveout seen in stock /proc/iomem (86a00000-86bfffff) */
+ 		sec-log@86a00000 {
+ 			reg = <0x86a00000 0x200000>;
+ 			no-map;
+ 		};
+ 
+-		/* SIPC shared memory */
+ 		smem@87800000 {
+ 			reg = <0x87800000 0x500000>;
+ 			no-map;
+ 		};
+ 
+-		/* Modem CP + tlfixnv/tlruntimenv loaded by sboot */
+ 		cp-modem@89600000 {
+ 			reg = <0x89600000 0x4280000>;
+ 			no-map;
+ 		};
+ 
+-		/* Bootloader display scanout buffer (lcd_base=9effc000, 480x800x4) */
+ 		framebuffer@9effc000 {
+ 			reg = <0x9effc000 0x177000>;
+ 			no-map;
+ 		};
+ 
+-		/* Persistent kernel log across warm reboots (below sboot @ 0x9f600000) */
+ 		ramoops@9f200000 {
+ 			compatible = "ramoops";
+ 			reg = <0x9f200000 0x100000>;
+@@ -77,9 +78,18 @@ ramoops@9f200000 {
+ 			console-size = <0x40000>;
+ 			pmsg-size = <0x20000>;
+ 		};
++
++		/* 64 MiB CMA pool in lowmem for DISPC scanout & Lima GPU buffers */
++		linux,cma {
++			compatible = "shared-dma-pool";
++			reusable;
++			size = <0x4000000>;
++			alloc-ranges = <0x90000000 0xe000000>;
++			linux,cma-default;
++		};
+ 	};
+ 
+-	/* Scanout buffer left active by sboot (MIPI DSI video mode, S6D77A1A01) */
++	/* Early boot framebuffer before DISPC takeover */
+ 	framebuffer@9effc000 {
+ 		compatible = "simple-framebuffer";
+ 		reg = <0x9effc000 (480 * 800 * 4)>;
+@@ -87,6 +97,15 @@ framebuffer@9effc000 {
+ 		height = <800>;
+ 		stride = <(480 * 4)>;
+ 		format = "x8r8g8b8";
++		backlight = <&backlight>;
++	};
++
++	/* Kinetic KTD2801 1-wire ExpressWire backlight on GPIO 138 */
++	backlight: backlight {
++		compatible = "kinetic,ktd2801";
++		ctrl-gpios = <&gpio 138 GPIO_ACTIVE_HIGH>;
++		max-brightness = <201>;
++		default-brightness = <120>;
+ 	};
+ 
+ 	/* SC2723 LDO_SDCORE: microSD card VDD (3.0 V) */
+@@ -99,7 +118,7 @@ vddsdcore: regulator-vddsdcore {
+ 		regulator-max-microvolt = <3000000>;
+ 	};
+ 
+-	/* SC2723 LDO_SDIO: microSD I/O pad rail (3.0 V, no 1.8 V switch) */
++	/* SC2723 LDO_SDIO: microSD I/O pad rail (3.0 V) */
+ 	vddsdio: regulator-vddsdio {
+ 		compatible = "sprd,sc2723-ldo";
+ 		regulator-name = "vddsdio";
+@@ -109,6 +128,138 @@ vddsdio: regulator-vddsdio {
+ 		regulator-max-microvolt = <3000000>;
+ 		regulator-always-on;
+ 	};
++
++	/* SC2723 LDO_SIM2: Melfas MCS8040L touchscreen VDD (3.3 V) */
++	vddsim2: regulator-vddsim2 {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddsim2";
++		sprd,pd-reg = <0x814 3>;
++		sprd,vsel-reg = <0x82c 0xff00>;
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++	};
++
++	/* Power (PBINT) and Volume Down (EXT_RSTN) on PMIC EIC */
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		key-power {
++			label = "Power";
++			gpios = <&pmic_eic 2 GPIO_ACTIVE_HIGH>;
++			linux,code = <KEY_POWER>;
++			debounce-interval = <50>;
++			wakeup-source;
++		};
++
++		key-volume-down {
++			label = "Volume Down";
++			gpios = <&pmic_eic 10 GPIO_ACTIVE_HIGH>;
++			linux,code = <KEY_VOLUMEDOWN>;
++			debounce-interval = <50>;
++		};
++	};
++
++	/* SM5504 MUIC on bit-banged I2C (SDA GPIO 155, SCL GPIO 154, IRQ GPIO 52) */
++	i2c-muic {
++		compatible = "i2c-gpio";
++		sda-gpios = <&gpio 155 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		scl-gpios = <&gpio 154 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
++		i2c-gpio,delay-us = <10>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		muic: extcon@14 {
++			compatible = "siliconmitus,sm5504-muic";
++			reg = <0x14>;
++			interrupt-parent = <&gpio>;
++			interrupts = <52 IRQ_TYPE_EDGE_FALLING>;
++		};
++	};
++
++	/* Samsung Z2 1500 mAh Li-Ion battery (from stock z2-rev02.dts) */
++	battery: battery {
++		compatible = "simple-battery";
++		device-chemistry = "lithium-ion";
++		charge-full-design-microamp-hours = <1500000>;
++		constant-charge-voltage-max-microvolt = <4350000>;
++		constant-charge-current-max-microamp = <700000>;
++		factory-internal-resistance-micro-ohms = <400000>;
++		voltage-min-design-microvolt = <3400000>;
++		ocv-capacity-celsius = <20>;
++		ocv-capacity-table-0 =
++			<4285000 100>, <4237000 95>, <4183000 90>, <4131000 85>,
++			<4082000 80>,  <4036000 75>, <3982000 70>, <3954000 65>,
++			<3905000 60>,  <3863000 55>, <3835000 50>, <3814000 45>,
++			<3797000 40>,  <3784000 35>, <3774000 30>, <3764000 25>,
++			<3743000 20>,  <3705000 15>, <3688000 10>, <3658000 5>,
++			<3400000 0>;
++	};
++
++	/* SC2723 Fuel Gauge (rsense_real = 19.9 mOhm) */
++	fuel-gauge {
++		compatible = "sprd,sc2723-fgu-polled";
++		monitored-battery = <&battery>;
++		sprd,calib-resistance-micro-ohms = <19900>;
++		io-channels = <&pmic_adc 1>;
++		io-channel-names = "bat-temp";
++		sprd,bat-temp-table =
++			<619 700>,  <727 650>,  <819 600>,  <900 570>,
++			<963 550>,  <1010 530>, <1061 520>, <1116 500>,
++			<1185 480>, <1305 450>, <1471 400>, <1696 350>,
++			<1931 300>, <2136 250>, <2400 200>, <2614 150>,
++			<2836 100>, <3055 50>,  <3181 20>,  <3270 0>,
++			<3382 (-20)>, <3439 (-30)>, <3489 (-50)>, <3539 (-70)>,
++			<3609 (-100)>, <3736 (-150)>, <3825 (-200)>;
++	};
++};
++
++/* Melfas MIP4 (MCS8040L) touchscreen + capacitive keys */
++&i2c1 {
++	status = "okay";
++
++	touchscreen@48 {
++		compatible = "melfas,mip4_ts";
++		reg = <0x48>;
++		interrupt-parent = <&gpio>;
++		interrupts = <142 IRQ_TYPE_EDGE_FALLING>;
++		vdd-supply = <&vddsim2>;
++		linux,keycodes = <KEY_APPSELECT KEY_BACK>;
++	};
++};
++
++/* Bosch BMA255/254 accelerometer */
++&i2c2 {
++	status = "okay";
++
++	accelerometer@18 {
++		compatible = "bosch,bma255";
++		reg = <0x18>;
++		interrupt-parent = <&gpio>;
++		interrupts = <135 IRQ_TYPE_EDGE_RISING>;
++	};
++};
++
++/* Volume Up and Home physical keys */
++&keypad {
++	keypad,num-rows = <1>;
++	keypad,num-columns = <3>;
++	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)
++			MATRIX_KEY(0, 1, KEY_VOLUMEUP)
++			MATRIX_KEY(0, 2, KEY_HOMEPAGE)>;
++	wakeup-source;
++	status = "okay";
++};
++
++/* DISPC KMS takeover (no panel-power-gpios -> keeps S6D77A1A01 alive cleanly) */
++&dispc {
++	backlight = <&backlight>;
++	width-mm = <52>;
++	height-mm = <86>;
++	status = "okay";
++};
++
++&gpu {
++	status = "okay";
+ };
+ 
+ &usb {
+diff --git a/arch/arm/boot/dts/unisoc/sc9830.dtsi b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+index c713e679f..ebd955a28 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830.dtsi
++++ b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+@@ -3,17 +3,11 @@
+  * Spreadtrum SC9830i ("scx35l", "sharkl") SoC, 4x Cortex-A7, Mali-400 MP2.
+  *
+  * Physical addresses verified directly from Samsung Z2 (SM-Z200F, Z200FDDU0BQD2)
+- * stock DTB and Tizen 3.10.65 chip_x35l headers.
+- *
+- * Key differences from SC7730 ("scx35"):
+- *   - AP_AHB base is 0x20e00000 (0x20d00000 is hwspinlock0)
+- *   - AP_CLK base is 0x21500000 (0x71200000 on SC7730)
+- *   - USB PHY tune/ctrl live in AP_AHB (+0x3020/+0x3028), not AP_APB
+- *   - CA7_TS_CFG is at 0x402d005c (0x402d004c on SC7730)
+- *   - CA7_STANDBY_STATUS is at AP_AHB + 0x3008 (+0x3034 on SC7730)
++ * stock DTB, Tizen 3.10.65 chip_x35l headers, and live hardware probing.
+  */
+ 
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/thermal/thermal.h>
+ 
+ / {
+ 	#address-cells = <1>;
+@@ -23,18 +17,105 @@ / {
+ 	cpus {
+ 		#address-cells = <1>;
+ 		#size-cells = <0>;
++		enable-method = "sprd,sc9830-smp";
+ 
+-		/*
+-		 * Phase 1 bring-up: boot single-core on CPU0 using the verified
+-		 * AON timer (0x40050000). Cores 1-3 + architected timer will be
+-		 * enabled in Phase 2 once USB shell is up.
+-		 */
+ 		cpu0: cpu@f00 {
+ 			device_type = "cpu";
+ 			compatible = "arm,cortex-a7";
+ 			reg = <0xf00>;
+ 			clock-frequency = <1500000000>;
+ 		};
++
++		cpu1: cpu@f01 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a7";
++			reg = <0xf01>;
++			clock-frequency = <1500000000>;
++		};
++
++		cpu2: cpu@f02 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a7";
++			reg = <0xf02>;
++			clock-frequency = <1500000000>;
++		};
++
++		cpu3: cpu@f03 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a7";
++			reg = <0xf03>;
++			clock-frequency = <1500000000>;
++		};
++	};
++
++	/*
++	 * CoreSight TS1 @ 0x40410000 running at 26 MHz (verified live on Z2).
++	 * Started in mach-sprd/sc7730.c using SC9830 AON_CLK_CA7_TS (0x402d005c).
++	 */
++	timer {
++		compatible = "arm,armv7-timer";
++		interrupt-parent = <&gic>;
++		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
++			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
++			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
++			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>;
++		arm,cpu-registers-not-fw-configured;
++	};
++
++	/* SC2723 companion PMIC behind the ADI bus (mach-sprd/sc2723-pmic.c) */
++	pmic: pmic {
++		compatible = "sprd,sc2723-adi-pmic";
++		interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		rtc@80 {
++			compatible = "sprd,sc2731-rtc";
++			reg = <0x80>;
++			interrupt-parent = <&pmic>;
++			interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
++		};
++
++		pmic_eic: gpio@100 {
++			compatible = "sprd,sc2731-eic";
++			reg = <0x100>;
++			interrupt-parent = <&pmic>;
++			interrupts = <5 IRQ_TYPE_LEVEL_HIGH>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
++	};
++
++	/* SC2723 auxiliary ADC (mach-sprd/sc2723-adc.c) */
++	pmic_adc: adc {
++		compatible = "sprd,sc2723-adc-polled";
++		#io-channel-cells = <1>;
++	};
++
++	thermal-zones {
++		cpu-thermal {
++			polling-delay-passive = <500>;
++			polling-delay = <2000>;
++			thermal-sensors = <&ap_thm>;
++
++			trips {
++				cpu-hot {
++					temperature = <100000>;
++					hysteresis = <5000>;
++					type = "hot";
++				};
++
++				cpu-critical {
++					temperature = <110000>;
++					hysteresis = <0>;
++					type = "critical";
++				};
++			};
++		};
+ 	};
+ 
+ 	ext_32k: clock-32k {
+@@ -51,12 +132,36 @@ ext_26m: clock-26m {
+ 		clock-output-names = "ext-26m";
+ 	};
+ 
++	/* Mali-400 MP2 core clock programmed to 384 MHz (TWPLL/4) by pm-domains.c */
++	gpu_clk: clock-gpu {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <384000000>;
++		clock-output-names = "gpu";
++	};
++
+ 	soc {
+ 		compatible = "simple-bus";
+ 		#address-cells = <1>;
+ 		#size-cells = <1>;
+ 		ranges;
+ 
++		/* GPU_TOP and MM_TOP power domains (mach-sprd/pm-domains.c) */
++		pmu_domains: power-controller@402b0000 {
++			compatible = "sprd,sc7730-pmu-domains";
++			reg = <0x402b0000 0x100>, <0x402e0000 0x4>;
++			reg-names = "pmu", "aon-apb";
++			#power-domain-cells = <1>;
++		};
++
++		/* On-die temperature sensor */
++		ap_thm: thermal-sensor@402f0000 {
++			compatible = "sprd,sc7730-thermal";
++			reg = <0x402f0000 0x1000>, <0x402e0000 0x4000>;
++			reg-names = "thm", "aon-apb";
++			#thermal-sensor-cells = <0>;
++		};
++
+ 		gic: interrupt-controller@12001000 {
+ 			compatible = "arm,cortex-a7-gic";
+ 			#interrupt-cells = <3>;
+@@ -77,7 +182,7 @@ intc: interrupt-controller@71400000 {
+ 			      <0x71300000 0x4>;
+ 		};
+ 
+-		/* AON 32.768 kHz timer (channel 0 clockevent, channel 1 clocksource) */
++		/* AON 32.768 kHz fallback timer */
+ 		timer@40050000 {
+ 			compatible = "sprd,sc8830-timer";
+ 			reg = <0x40050000 0x60>,
+@@ -103,6 +208,39 @@ ap_apb_gates: clock-controller@71300000 {
+ 			#clock-cells = <1>;
+ 		};
+ 
++		/*
++		 * Display controller (DISPC) taking over sboot's 480x800 DSI video pipeline.
++		 * AP_AHB = 0x20e00000, AP_CLK = 0x21500000 (verified live on Z2).
++		 */
++		dispc: display-controller@20800000 {
++			compatible = "sprd,sc7730-dispc";
++			reg = <0x20800000 0x1000>, <0x20e00000 0x4>,
++			      <0x402e0000 0x8>, <0x71300000 0x4>,
++			      <0x21500000 0x40>, <0x21800000 0x1000>;
++			reg-names = "dispc", "ap-ahb", "aon-apb", "ap-apb",
++				    "ap-clk", "dsi";
++			interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
++			status = "disabled";
++		};
++
++		/* Mali-400 MP2 GPU (Mesa lima) */
++		gpu: gpu@60000000 {
++			compatible = "sprd,sc7730-mali", "arm,mali-400";
++			reg = <0x60000000 0x10000>;
++			interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "gp", "gpmmu", "pp0", "ppmmu0",
++					  "pp1", "ppmmu1";
++			clocks = <&gpu_clk>, <&gpu_clk>;
++			clock-names = "bus", "core";
++			power-domains = <&pmu_domains 0>;
++			status = "disabled";
++		};
++
+ 		gpio: gpio@40280000 {
+ 			compatible = "sprd,sc9860-gpio";
+ 			reg = <0x40280000 0x1000>;
+@@ -113,11 +251,38 @@ gpio: gpio@40280000 {
+ 			#interrupt-cells = <2>;
+ 		};
+ 
+-		/*
+-		 * Synopsys DWC2 USB OTG controller in peripheral mode.
+-		 * PHY power/clock/resets/tune handled by mach-sprd/usb-bringup.c.
+-		 * FIFOs match vendor Z2 dwc_otg_driver.c for SCX35L.
+-		 */
++		i2c1: i2c@70600000 {
++			compatible = "sprd,sc8830-i2c";
++			reg = <0x70600000 0x1000>, <0x71300000 0x8>;
++			reg-names = "i2c", "ap-apb";
++			sprd,ap-apb-bit = <9>;
++			clocks = <&ext_26m>;
++			clock-frequency = <100000>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		i2c2: i2c@70700000 {
++			compatible = "sprd,sc8830-i2c";
++			reg = <0x70700000 0x1000>, <0x71300000 0x8>;
++			reg-names = "i2c", "ap-apb";
++			sprd,ap-apb-bit = <10>;
++			clocks = <&ext_26m>;
++			clock-frequency = <100000>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
++		keypad: keypad@40250000 {
++			compatible = "sprd,sc8830-keypad";
++			reg = <0x40250000 0x1000>, <0x402e0000 0x14>;
++			reg-names = "kpd", "aon-apb";
++			interrupts = <GIC_SPI 36 IRQ_TYPE_LEVEL_HIGH>;
++			status = "disabled";
++		};
++
+ 		usb: usb@20200000 {
+ 			compatible = "snps,dwc2";
+ 			reg = <0x20200000 0x40000>;
+@@ -135,7 +300,6 @@ usb: usb@20200000 {
+ 			status = "disabled";
+ 		};
+ 
+-		/* eMMC host: AP_CLK_EMMC_CFG = 0x21500048, parents 26/256/307.2/384 MHz */
+ 		emmc: mmc@20600000 {
+ 			compatible = "sprd,sc7730-sdhci";
+ 			reg = <0x20600000 0x1000>, <0x21500048 0x4>;
+@@ -145,7 +309,6 @@ emmc: mmc@20600000 {
+ 			status = "disabled";
+ 		};
+ 
+-		/* microSD host (SDIO0): AP_CLK_SDIO0_CFG = 0x2150003c, AP_AHB = 0x20e00000 */
+ 		sdio0: mmc@20300000 {
+ 			compatible = "sprd,sc7730-sdhci";
+ 			reg = <0x20300000 0x1000>, <0x2150003c 0x4>,
+diff --git a/arch/arm/mach-sprd/pm-domains.c b/arch/arm/mach-sprd/pm-domains.c
+index 5cbacceec..e0aa9eb4a 100644
+--- a/arch/arm/mach-sprd/pm-domains.c
++++ b/arch/arm/mach-sprd/pm-domains.c
+@@ -60,6 +60,8 @@
+ #define GPU_CLK_SEL		GENMASK(2, 0)
+ #define GPU_CLK_DIV		GENMASK(5, 4)
+ #define GPU_CLK_SEL_384M	5
++#define SC9830_GPU_CLK_SEL_384M	4	/* TWPLL (1536 MHz) / 4 */
++#define SC9830_GPU_CLK_SEL_512M	5	/* TWPLL (1536 MHz) / 3 */
+ 
+ #define ANALOG_STATUS_PHYS	0x402e3090
+ #define WPLL_REL_CFG		0xa0
+@@ -107,6 +109,7 @@ struct sc7730_pd {
+ struct sc7730_pds {
+ 	void __iomem *pmu, *aon, *gpu_apb, *analog_status;
+ 	const struct sc7730_gpu_src *gpu_src;	/* voted while the domain is on */
++	bool is_sc9830;
+ 	struct device *dev;
+ 	struct sc7730_pd pd[SC7730_NR_PDS];
+ 	struct generic_pm_domain *domains[SC7730_NR_PDS];
+@@ -133,6 +136,10 @@ static u32 sc7730_gpu_clk_sel(struct sc7730_pds *pds)
+ 	u32 v;
+ 	int i;
+ 
++	/* On SC9830i both 384 MHz (SEL 4) and 512 MHz (SEL 5) come from always-on TWPLL */
++	if (pds->is_sc9830)
++		return khz >= 512000 ? SC9830_GPU_CLK_SEL_512M : SC9830_GPU_CLK_SEL_384M;
++
+ 	for (i = 0; i < ARRAY_SIZE(sc7730_gpu_srcs); i++)
+ 		if (sc7730_gpu_srcs[i].khz == khz)
+ 			src = &sc7730_gpu_srcs[i];
+@@ -208,6 +215,9 @@ static int sc7730_pds_probe(struct platform_device *pdev)
+ 	if (!pds)
+ 		return -ENOMEM;
+ 	pds->dev = dev;
++	pds->is_sc9830 = of_machine_is_compatible("sprd,sc9830");
++	if (pds->is_sc9830 && gpu_khz == 512000)
++		gpu_khz = 384000; /* conservative default on SC9830i; 512000 available via param */
+ 
+ 	/* both register blocks are shared with other glue: no request */
+ 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pmu");
+diff --git a/drivers/input/touchscreen/melfas_mip4.c b/drivers/input/touchscreen/melfas_mip4.c
+index fd6c0ac30..7fb9cd4f7 100644
+--- a/drivers/input/touchscreen/melfas_mip4.c
++++ b/drivers/input/touchscreen/melfas_mip4.c
+@@ -17,6 +17,8 @@
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/property.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
+ #include <linux/unaligned.h>
+ 
+@@ -148,6 +150,7 @@ struct mip4_ts {
+ 	struct i2c_client *client;
+ 	struct input_dev *input;
+ 	struct gpio_desc *gpio_ce;
++	struct regulator *vdd;
+ 
+ 	char phys[32];
+ 	char product_name[16];
+@@ -365,9 +368,22 @@ static int mip4_query_device(struct mip4_ts *ts)
+ 
+ static int mip4_power_on(struct mip4_ts *ts)
+ {
++	bool need_delay = false;
++
++	if (ts->vdd) {
++		int error = regulator_enable(ts->vdd);
++
++		if (error)
++			return error;
++		need_delay = true;
++	}
++
+ 	if (ts->gpio_ce) {
+ 		gpiod_set_value_cansleep(ts->gpio_ce, 1);
++		need_delay = true;
++	}
+ 
++	if (need_delay) {
+ 		/* Booting delay : 200~300ms */
+ 		usleep_range(200 * 1000, 300 * 1000);
+ 	}
+@@ -379,6 +395,8 @@ static void mip4_power_off(struct mip4_ts *ts)
+ {
+ 	if (ts->gpio_ce)
+ 		gpiod_set_value_cansleep(ts->gpio_ce, 0);
++	if (ts->vdd)
++		regulator_disable(ts->vdd);
+ }
+ 
+ /*
+@@ -1422,6 +1440,14 @@ static int mip4_probe(struct i2c_client *client)
+ 	if (IS_ERR(ts->gpio_ce))
+ 		return dev_err_probe(&client->dev, PTR_ERR(ts->gpio_ce), "Failed to get gpio\n");
+ 
++	ts->vdd = devm_regulator_get_optional(&client->dev, "vdd");
++	if (IS_ERR(ts->vdd)) {
++		if (PTR_ERR(ts->vdd) == -ENODEV)
++			ts->vdd = NULL;
++		else
++			return dev_err_probe(&client->dev, PTR_ERR(ts->vdd), "Failed to get vdd supply\n");
++	}
++
+ 	error = mip4_power_on(ts);
+ 	if (error)
+ 		return error;
+@@ -1442,6 +1468,29 @@ static int mip4_probe(struct i2c_client *client)
+ 
+ 	input_set_drvdata(input, ts);
+ 
++	{
++		u32 keycodes[MIP4_MAX_KEYS];
++		int n = device_property_count_u32(&client->dev, "linux,keycodes");
++
++		if (n > 0) {
++			if (n > MIP4_MAX_KEYS)
++				n = MIP4_MAX_KEYS;
++			if (!device_property_read_u32_array(&client->dev,
++							    "linux,keycodes",
++							    keycodes, n)) {
++				int i;
++
++				for (i = 0; i < n; i++) {
++					ts->key_code[i] = keycodes[i];
++					input_set_capability(input, EV_KEY,
++							     keycodes[i]);
++				}
++				if (n > ts->key_num)
++					ts->key_num = n;
++			}
++		}
++	}
++
+ 	input->keycode = ts->key_code;
+ 	input->keycodesize = sizeof(*ts->key_code);
+ 	input->keycodemax = ts->key_num;
+-- 
+2.56.0
+

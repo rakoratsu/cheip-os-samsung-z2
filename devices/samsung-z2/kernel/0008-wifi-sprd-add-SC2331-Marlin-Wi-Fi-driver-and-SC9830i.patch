@@ -1,0 +1,3396 @@
+From 4d5324dc0d76ad8a5627013afa977c80bb936a55 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 03:38:18 +0700
+Subject: [PATCH 08/15] wifi: sprd: add SC2331 Marlin Wi-Fi driver and SC9830i
+ DT support
+
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts |   55 +
+ arch/arm/boot/dts/unisoc/sc9830.dtsi          |   32 +
+ arch/arm/mach-sprd/clk-aux0.c                 |   11 +-
+ drivers/net/wireless/Kconfig                  |    1 +
+ drivers/net/wireless/Makefile                 |    1 +
+ drivers/net/wireless/sprd/Kconfig             |   18 +
+ drivers/net/wireless/sprd/Makefile            |    3 +
+ drivers/net/wireless/sprd/sc2331.h            |  178 +++
+ drivers/net/wireless/sprd/sc2331_boot.c       |  647 +++++++++
+ drivers/net/wireless/sprd/sc2331_cali.c       |  305 +++++
+ drivers/net/wireless/sprd/sc2331_sdio.c       |  792 +++++++++++
+ drivers/net/wireless/sprd/sc2331_wlan.c       | 1183 +++++++++++++++++
+ 12 files changed, 3222 insertions(+), 4 deletions(-)
+ create mode 100644 drivers/net/wireless/sprd/Kconfig
+ create mode 100644 drivers/net/wireless/sprd/Makefile
+ create mode 100644 drivers/net/wireless/sprd/sc2331.h
+ create mode 100644 drivers/net/wireless/sprd/sc2331_boot.c
+ create mode 100644 drivers/net/wireless/sprd/sc2331_cali.c
+ create mode 100644 drivers/net/wireless/sprd/sc2331_sdio.c
+ create mode 100644 drivers/net/wireless/sprd/sc2331_wlan.c
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index 3900e83b2..f71f73fec 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -33,6 +33,8 @@ / {
+ 	aliases {
+ 		mmc0 = &emmc;
+ 		mmc1 = &sdio0;
++		mmc2 = &sdio1;
++		serial0 = &uart0;
+ 		serial1 = &uart1;
+ 	};
+ 
+@@ -139,6 +141,28 @@ vddsim2: regulator-vddsim2 {
+ 		regulator-max-microvolt = <3300000>;
+ 	};
+ 
++	/* SC2723 DCDC_CON: SC2331 Marlin Wi-Fi/BT core rail (1.6 V) */
++	vddcon: regulator-vddcon {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddcon";
++		sprd,pd-reg = <0x814 13>;
++		sprd,vsel-reg = <0xa18 0x3ff>;
++		sprd,min-microvolt = <600000>;
++		sprd,step-microvolt = <3125>;
++		regulator-min-microvolt = <1600000>;
++		regulator-max-microvolt = <1600000>;
++	};
++
++	/* SC2723 LDO_WIFIPA: SC2331 Marlin Wi-Fi PA supply (3.3 V) */
++	vddwifipa: regulator-vddwifipa {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddwifipa";
++		sprd,pd-reg = <0x814 11>;
++		sprd,vsel-reg = <0x818 0xff>;
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++	};
++
+ 	/* Power (PBINT) and Volume Down (EXT_RSTN) on PMIC EIC */
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+@@ -354,6 +378,37 @@ &sc2723_codec {
+ 	status = "okay";
+ };
+ 
++&sdio1 {
++	bus-width = <4>;
++	non-removable;
++	cap-sd-highspeed;
++	max-frequency = <50000000>;
++	no-1-8-v;
++	no-mmc;
++	no-sd;
++	keep-power-in-suspend;
++	sprd,write-delay = <0x03>;
++	sprd,read-pos-delay = <0x03>;
++	sprd,read-neg-delay = <0x03>;
++	status = "okay";
++};
++
++&uart0 {
++	status = "okay";
++
++	wifi-bt {
++		compatible = "sprd,sc2331-marlin";
++		vddcon-supply = <&vddcon>;
++		vddwifipa-supply = <&vddwifipa>;
++		clocks = <&clk_aux0>;
++		reset-gpios = <&gpio 130 GPIO_ACTIVE_LOW>;
++		wake-ack-gpios = <&gpio 97 GPIO_ACTIVE_HIGH>;
++		data-irq-gpios = <&gpio 132 GPIO_ACTIVE_HIGH>;
++		wake-out-gpios = <&gpio 133 GPIO_ACTIVE_HIGH>;
++		sprd,sdio-host = <&sdio1>;
++	};
++};
++
+ &uart1 {
+ 	status = "okay";
+ };
+diff --git a/arch/arm/boot/dts/unisoc/sc9830.dtsi b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+index c03967392..4bbc1890f 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830.dtsi
++++ b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+@@ -301,6 +301,14 @@ cpu_clk: clock-controller@20e00038 {
+ 			#clock-cells = <0>;
+ 		};
+ 
++		/* SC9830i CLK_AUX0 32.768 kHz output for SC2331 Marlin */
++		clk_aux0: clock-controller@402e0000 {
++			compatible = "sprd,sc9830-aux0-clk";
++			reg = <0x402e0000 0x100>;
++			clocks = <&ext_32k>;
++			#clock-cells = <0>;
++		};
++
+ 		/* SC9830i AP AHB enable register at 0x20e00000 */
+ 		ap_ahb_gates: clock-controller@20e00000 {
+ 			compatible = "sprd,sc7730-gates";
+@@ -456,6 +464,30 @@ sdio0: mmc@20300000 {
+ 			status = "disabled";
+ 		};
+ 
++		sdio1: mmc@20400000 {
++			compatible = "sprd,sc7730-sdhci";
++			reg = <0x20400000 0x1000>, <0x21500040 0x4>,
++			      <0x20e00000 0x8>;
++			reg-names = "sdhci", "clk-cfg", "ap-ahb";
++			interrupts = <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ap_ahb_gates 9>;
++			clock-names = "ahb";
++			sprd,clk-parent-rates = <48000000 76800000 96000000 128000000>;
++			sprd,clk-sel = <2>;
++			sprd,ahb-eb-bit = <9>;
++			sprd,ahb-rst-bit = <12>;
++			status = "disabled";
++		};
++
++		uart0: serial@70000000 {
++			compatible = "sprd,sc9836-uart";
++			reg = <0x70000000 0x100>;
++			interrupts = <GIC_SPI 2 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ap_apb_gates 13>, <&ext_26m>;
++			clock-names = "enable", "uart";
++			status = "disabled";
++		};
++
+ 		uart1: serial@70100000 {
+ 			compatible = "sprd,sc9836-uart";
+ 			reg = <0x70100000 0x100>;
+diff --git a/arch/arm/mach-sprd/clk-aux0.c b/arch/arm/mach-sprd/clk-aux0.c
+index 154d3168b..9c5e2ed14 100644
+--- a/arch/arm/mach-sprd/clk-aux0.c
++++ b/arch/arm/mach-sprd/clk-aux0.c
+@@ -18,7 +18,8 @@
+ 
+ #define AON_APB_EB1		0x0004
+ #define AON_EB1_AUX0_BIT	2
+-#define AON_CGM_CFG		0x3020
++#define SC7730_AON_CGM_CFG	0x3020
++#define SC9830_AON_CGM_CFG	0x0088
+ #define AON_CGM_AUX0_SEL	GENMASK(3, 0)	/* 0: 32 kHz */
+ #define AON_CGM_AUX0_DIV	GENMASK(19, 16)	/* 0: divide by 1 */
+ 
+@@ -27,6 +28,7 @@ static DEFINE_SPINLOCK(sc7730_aux0_lock);
+ static int sc7730_aux0_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	unsigned long cgm_cfg = (unsigned long)of_device_get_match_data(dev);
+ 	struct resource *res;
+ 	void __iomem *aon;
+ 	const char *parent;
+@@ -44,8 +46,8 @@ static int sc7730_aux0_probe(struct platform_device *pdev)
+ 	if (!parent)
+ 		return dev_err_probe(dev, -EINVAL, "no parent clock\n");
+ 
+-	writel(readl(aon + AON_CGM_CFG) &
+-	       ~(AON_CGM_AUX0_SEL | AON_CGM_AUX0_DIV), aon + AON_CGM_CFG);
++	writel(readl(aon + cgm_cfg) &
++	       ~(AON_CGM_AUX0_SEL | AON_CGM_AUX0_DIV), aon + cgm_cfg);
+ 
+ 	hw = devm_clk_hw_register_gate(dev, "aux0", parent, 0,
+ 				       aon + AON_APB_EB1, AON_EB1_AUX0_BIT, 0,
+@@ -57,7 +59,8 @@ static int sc7730_aux0_probe(struct platform_device *pdev)
+ }
+ 
+ static const struct of_device_id sc7730_aux0_of_match[] = {
+-	{ .compatible = "sprd,sc7730-aux0-clk" },
++	{ .compatible = "sprd,sc7730-aux0-clk", .data = (void *)SC7730_AON_CGM_CFG },
++	{ .compatible = "sprd,sc9830-aux0-clk", .data = (void *)SC9830_AON_CGM_CFG },
+ 	{ }
+ };
+ 
+diff --git a/drivers/net/wireless/Kconfig b/drivers/net/wireless/Kconfig
+index f4f969fdb..1dbb8ad42 100644
+--- a/drivers/net/wireless/Kconfig
++++ b/drivers/net/wireless/Kconfig
+@@ -34,6 +34,7 @@ source "drivers/net/wireless/ralink/Kconfig"
+ source "drivers/net/wireless/realtek/Kconfig"
+ source "drivers/net/wireless/rsi/Kconfig"
+ source "drivers/net/wireless/silabs/Kconfig"
++source "drivers/net/wireless/sprd/Kconfig"
+ source "drivers/net/wireless/st/Kconfig"
+ source "drivers/net/wireless/ti/Kconfig"
+ source "drivers/net/wireless/zydas/Kconfig"
+diff --git a/drivers/net/wireless/Makefile b/drivers/net/wireless/Makefile
+index fa3100ff3..61d1abb05 100644
+--- a/drivers/net/wireless/Makefile
++++ b/drivers/net/wireless/Makefile
+@@ -20,6 +20,7 @@ obj-$(CONFIG_WLAN_VENDOR_RALINK) += ralink/
+ obj-$(CONFIG_WLAN_VENDOR_REALTEK) += realtek/
+ obj-$(CONFIG_WLAN_VENDOR_RSI) += rsi/
+ obj-$(CONFIG_WLAN_VENDOR_SILABS) += silabs/
++obj-$(CONFIG_WLAN_VENDOR_SPRD) += sprd/
+ obj-$(CONFIG_WLAN_VENDOR_ST) += st/
+ obj-$(CONFIG_WLAN_VENDOR_TI) += ti/
+ obj-$(CONFIG_WLAN_VENDOR_ZYDAS) += zydas/
+diff --git a/drivers/net/wireless/sprd/Kconfig b/drivers/net/wireless/sprd/Kconfig
+new file mode 100644
+index 000000000..91aadd07a
+--- /dev/null
++++ b/drivers/net/wireless/sprd/Kconfig
+@@ -0,0 +1,18 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config WLAN_VENDOR_SPRD
++	bool "Spreadtrum / Unisoc Wireless devices"
++	default y
++
++if WLAN_VENDOR_SPRD
++
++config SPRD_SC2331
++	tristate "Spreadtrum SC2331 (Marlin) SDIO Wi-Fi support"
++	depends on MMC && CFG80211 && SERIAL_DEV_BUS
++	select FW_LOADER
++	help
++	  This driver supports the Spreadtrum SC2331 ("Marlin") Wi-Fi/BT
++	  combo chip connected over UART0 (stage-1 FDL boot) and SDIO
++	  (stage-2 firmware download and runtime 802.11n STA transport),
++	  as used on the Samsung Z2 (SM-Z200F, SC9830i).
++
++endif # WLAN_VENDOR_SPRD
+diff --git a/drivers/net/wireless/sprd/Makefile b/drivers/net/wireless/sprd/Makefile
+new file mode 100644
+index 000000000..78b625cf8
+--- /dev/null
++++ b/drivers/net/wireless/sprd/Makefile
+@@ -0,0 +1,3 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_SPRD_SC2331)	+= sprd_sc2331.o
++sprd_sc2331-y			:= sc2331_boot.o sc2331_cali.o sc2331_sdio.o sc2331_wlan.o
+diff --git a/drivers/net/wireless/sprd/sc2331.h b/drivers/net/wireless/sprd/sc2331.h
+new file mode 100644
+index 000000000..582c87b86
+--- /dev/null
++++ b/drivers/net/wireless/sprd/sc2331.h
+@@ -0,0 +1,178 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Spreadtrum SC2331 ("Marlin") Wi-Fi driver for Linux 7.x
++ */
++
++#ifndef _SPRD_SC2331_H
++#define _SPRD_SC2331_H
++
++#include <linux/completion.h>
++#include <linux/device.h>
++#include <linux/gpio/consumer.h>
++#include <linux/mutex.h>
++#include <linux/netdevice.h>
++#include <linux/skbuff.h>
++#include <linux/spinlock.h>
++#include <linux/timer.h>
++#include <linux/types.h>
++#include <linux/workqueue.h>
++#include <net/cfg80211.h>
++
++#define SC2331_VENDOR_ID		0x0000
++#define SC2331_DEVICE_ID		0x2331
++
++#define SC2331_FW_FDL			"sc2331_fdl.bin"
++#define SC2331_FW_MAIN			"sc2331_fw.bin"
++#define SC2331_INI_CONFIG		"scx35_pikeavivaltove_3M_MARLIN_connectivity_configure.ini"
++#define SC2331_INI_CALI			"scx35_pikeavivaltove_3M_MARLIN_connectivity_calibration.ini"
++
++#define SC2331_FDL_ADDR			0x80000000U
++#define SC2331_FDL_SIZE			0x00002800U
++#define SC2331_FDL_CHUNK		1024U
++
++#define SC2331_FW_ADDR			0x00100000U
++#define SC2331_FW_SIZE			0x000c0000U
++#define SC2331_FW_CHUNK			32768U
++
++#define SC2331_CALI_SIZE		0x1000U
++#define SC2331_CALI_CONFIG_OFF		0x0000U
++#define SC2331_CALI_DATA_OFF		0x0268U
++
++/* SDIO Function 0 channel status and length registers */
++#define SC2331_F0_CHN_LEN_BASE		0x800
++#define SC2331_F0_TX_BUSY		0x840	/* bits 0..7: 0=idle, 1=busy */
++#define SC2331_F0_RX_READY		0x841	/* bits 0..7 -> chn 8..15: 1=ready */
++
++/* SDIO Function 1 channels */
++#define SC2331_CHN_CALI_WR		0
++#define SC2331_CHN_DL_WR		3
++#define SC2331_CHN_DL_RD		12
++#define SC2331_CHN_WIFI_RX0		8
++#define SC2331_CHN_WIFI_RX1		9
++
++/* Message types inside SDIO transport frames */
++#define SC2331_MSG_CMD			0
++#define SC2331_MSG_RSP			1
++#define SC2331_MSG_PKT			2
++#define SC2331_MSG_WAPI			3
++
++/* Firmware command and event subtypes */
++enum sc2331_cmd_id {
++	WIFI_CMD_GET_MODE		= 1,
++	WIFI_CMD_GET_RSSI		= 2,
++	WIFI_CMD_GET_TXRATE_TXFAILED	= 3,
++	WIFI_CMD_SET_SCAN		= 4,
++	WIFI_CMD_SET_AUTH_TYPE		= 5,
++	WIFI_CMD_SET_WPA_VERSION	= 6,
++	WIFI_CMD_SET_PAIRWISE_CIPHER	= 7,
++	WIFI_CMD_SET_GROUP_CIPHER	= 8,
++	WIFI_CMD_SET_AKM_SUITE		= 9,
++	WIFI_CMD_SET_CHANNEL		= 10,
++	WIFI_CMD_SET_BSSID		= 11,
++	WIFI_CMD_SET_ESSID		= 12,
++	WIFI_CMD_KEY_ADD		= 13,
++	WIFI_CMD_KEY_DEL		= 14,
++	WIFI_CMD_KEY_SET		= 15,
++	WIFI_CMD_SET_DISCONNECT		= 16,
++	WIFI_CMD_SET_RTS_THRESHOLD	= 17,
++	WIFI_CMD_SET_FRAG_THRESHOLD	= 18,
++	WIFI_CMD_SET_PMKSA		= 19,
++	WIFI_CMD_DEL_PMKSA		= 20,
++	WIFI_CMD_FLUSH_PMKSA		= 21,
++	WIFI_CMD_SET_DEV_OPEN		= 22,
++	WIFI_CMD_SET_DEV_CLOSE		= 23,
++	WIFI_CMD_SET_PSK		= 24,
++	WIFI_CMD_SET_WPS_IE		= 26,
++	WIFI_CMD_SCAN_NOR_CHANNELS	= 41,
++	WIFI_CMD_GET_IP			= 42,
++	WIFI_CMD_SDIO_CHN_FLUSH		= 47,
++
++	WIFI_EVENT_CONNECT		= 128,
++	WIFI_EVENT_DISCONNECT		= 129,
++	WIFI_EVENT_SCANDONE		= 130,
++	WIFI_EVENT_SDIO_SEQ_NUM		= 137,
++	WIFI_EVENT_REPORT_SCAN_FRAME	= 138,
++	WIFI_EVENT_REPORT_MIC_FAIL	= 139,
++	WIFI_EVENT_WMM_REPORT		= 146,
++};
++
++#define SC2331_MODE_NONE		0
++#define SC2331_MODE_STA			1
++
++#define SC2331_AUTH_OPEN		0
++#define SC2331_AUTH_SHARED		1
++
++#define SC2331_CIPHER_NONE		0
++#define SC2331_CIPHER_WEP40		1
++#define SC2331_CIPHER_WEP104		2
++#define SC2331_CIPHER_TKIP		3
++#define SC2331_CIPHER_CCMP		4
++
++#define SC2331_AKM_PSK			1
++#define SC2331_AKM_8021X		2
++#define SC2331_AKM_FT_8021X		3
++#define SC2331_AKM_FT_PSK		4
++
++#define SC2331_WPS_REQ_IE		1
++#define SC2331_WPS_ASSOC_IE		2
++
++/* Wire headers (little-endian ARMv7) */
++struct sc2331_msg_hdr {
++	u8 type:7;
++	u8 mode:1;
++	u8 subtype;
++	__le16 len;
++} __packed;
++
++#define SC2331_TX_PKT_HEADROOM		34
++#define SC2331_TX_MAX_MSGS		14
++#define SC2331_TX_ALIGN			1024
++#define SC2331_RX_BUF_SIZE		(16 * 1024)
++#define SC2331_TX_BUF_SIZE		(16 * 1024)
++
++struct sc2331_tx_big_hdr {
++	u8 mode;
++	u8 msg_num;
++	__le16 len;
++	struct sc2331_msg_hdr msg[SC2331_TX_MAX_MSGS];
++	__le32 tx_cnt;
++} __packed;
++
++/* NOT packed in firmware/vendor driver (8 bytes: u8 ops, u8 pad, u16 ch, s16 sig, u16 len) */
++struct sc2331_event_scan_rsp {
++	u8 ops;
++	u8 reserved;
++	__le16 channel;
++	__le16 signal;
++	__le16 frame_len;
++} __packed;
++
++struct sc2331_platform_data {
++	struct gpio_desc *wake_ack;
++	struct gpio_desc *data_irq;
++	struct gpio_desc *wake_out;
++};
++
++struct sc2331_sdio;
++struct sc2331_wlan;
++
++/* sc2331_boot.c */
++struct sc2331_platform_data *sc2331_get_pdata(void);
++
++/* sc2331_cali.c */
++int sc2331_load_cali(struct device *dev, u8 *buf, size_t size);
++
++/* sc2331_sdio.c */
++int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
++			 u8 subtype, const void *data, size_t len);
++struct device *sc2331_sdio_dev(struct sc2331_sdio *sdio);
++void sc2331_sdio_set_wlan(struct sc2331_sdio *sdio, struct sc2331_wlan *wlan);
++int sc2331_sdio_register(void);
++void sc2331_sdio_unregister(void);
++
++/* sc2331_wlan.c */
++struct sc2331_wlan *sc2331_wlan_create(struct sc2331_sdio *sdio);
++void sc2331_wlan_destroy(struct sc2331_wlan *wlan);
++void sc2331_wlan_rx_frame(struct sc2331_wlan *wlan, const u8 *buf, size_t len);
++
++#endif /* _SPRD_SC2331_H */
+diff --git a/drivers/net/wireless/sprd/sc2331_boot.c b/drivers/net/wireless/sprd/sc2331_boot.c
+new file mode 100644
+index 000000000..078b50aca
+--- /dev/null
++++ b/drivers/net/wireless/sprd/sc2331_boot.c
+@@ -0,0 +1,647 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Spreadtrum SC2331 ("Marlin") power-on & Stage-1 UART0 FDL bootloader.
++ *
++ * Boots Marlin over UART0 (115200 8N1 raw, Spreadtrum HDLC + CRC-16/XMODEM):
++ *   1. Hold reset LOW, enable vddcon (1.6V), vddwifipa (3.3V), clk_aux0 (32kHz)
++ *   2. Release reset HIGH, handshake 0x7e x 7 with ROM bootloader
++ *   3. Send CONNECT -> START(0x80000000, 0x2800) -> 10x DATA(1024 B) -> END -> EXEC
++ *   4. Close UART0 and trigger SDIO1 rescan so sc2331_sdio enumerates (0000:2331)
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/mmc/host.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
++#include <linux/serdev.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/unaligned.h>
++#include <linux/wait.h>
++#include <linux/workqueue.h>
++
++#include "sc2331.h"
++
++#define HDLC_FLAG		0x7e
++#define HDLC_ESC		0x7d
++#define HDLC_ESC_XOR		0x20
++
++#define BSL_CMD_CONNECT		0x0000
++#define BSL_CMD_START_DATA	0x0001
++#define BSL_CMD_MIDST_DATA	0x0002
++#define BSL_CMD_END_DATA	0x0003
++#define BSL_CMD_EXEC_DATA	0x0004
++#define BSL_REP_ACK		0x0080
++
++#define UART_RX_RING_SIZE	512
++#define FDL_BOOT_MAX_RETRIES	60
++
++struct sc2331_boot {
++	struct serdev_device *serdev;
++	struct regulator *vddcon;
++	struct regulator *vddwifipa;
++	struct clk *clk_aux0;
++	struct gpio_desc *reset_gpio;
++	struct sc2331_platform_data pdata;
++	struct device_node *sdio_np;
++
++	struct mutex boot_lock;
++	bool powered;
++	int fw_retries;
++	struct delayed_work boot_work;
++
++	spinlock_t rx_lock;
++	wait_queue_head_t rx_wq;
++	u8 rx_ring[UART_RX_RING_SIZE];
++	unsigned int rx_head;
++	unsigned int rx_tail;
++};
++
++static struct sc2331_boot *g_sc2331_boot;
++
++struct sc2331_platform_data *sc2331_get_pdata(void)
++{
++	return g_sc2331_boot ? &g_sc2331_boot->pdata : NULL;
++}
++
++static u16 sc2331_crc16(const u8 *buf, size_t len)
++{
++	u16 crc = 0;
++	size_t i;
++
++	for (i = 0; i < len; i++) {
++		u8 b = buf[i];
++		u8 mask = 0x80;
++
++		while (mask) {
++			bool hi = !!(crc & 0x8000);
++
++			crc <<= 1;
++			if (hi)
++				crc ^= 0x1021;
++			if (b & mask)
++				crc ^= 0x1021;
++			mask >>= 1;
++		}
++	}
++	return crc;
++}
++
++static size_t sc2331_serdev_receive(struct serdev_device *serdev,
++				    const u8 *data, size_t count)
++{
++	struct sc2331_boot *boot = serdev_device_get_drvdata(serdev);
++	unsigned long flags;
++	size_t i;
++
++	spin_lock_irqsave(&boot->rx_lock, flags);
++	for (i = 0; i < count; i++) {
++		unsigned int next = (boot->rx_head + 1) % UART_RX_RING_SIZE;
++
++		if (next == boot->rx_tail)
++			break;
++		boot->rx_ring[boot->rx_head] = data[i];
++		boot->rx_head = next;
++	}
++	spin_unlock_irqrestore(&boot->rx_lock, flags);
++
++	if (i)
++		wake_up_interruptible(&boot->rx_wq);
++	return count;
++}
++
++static const struct serdev_device_ops sc2331_serdev_ops = {
++	.receive_buf = sc2331_serdev_receive,
++	.write_wakeup = serdev_device_write_wakeup,
++};
++
++static void sc2331_rx_flush(struct sc2331_boot *boot)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&boot->rx_lock, flags);
++	boot->rx_head = 0;
++	boot->rx_tail = 0;
++	spin_unlock_irqrestore(&boot->rx_lock, flags);
++}
++
++static int sc2331_rx_byte(struct sc2331_boot *boot, u8 *out,
++			  unsigned long deadline)
++{
++	unsigned long flags;
++	long rem;
++
++	for (;;) {
++		spin_lock_irqsave(&boot->rx_lock, flags);
++		if (boot->rx_head != boot->rx_tail) {
++			*out = boot->rx_ring[boot->rx_tail];
++			boot->rx_tail = (boot->rx_tail + 1) % UART_RX_RING_SIZE;
++			spin_unlock_irqrestore(&boot->rx_lock, flags);
++			return 0;
++		}
++		spin_unlock_irqrestore(&boot->rx_lock, flags);
++
++		rem = (long)(deadline - jiffies);
++		if (rem <= 0)
++			return -ETIMEDOUT;
++
++		wait_event_interruptible_timeout(boot->rx_wq,
++						 boot->rx_head != boot->rx_tail,
++						 rem);
++	}
++}
++
++static int sc2331_uart_read_frame(struct sc2331_boot *boot, u8 *out,
++				  size_t max_len, unsigned int timeout_ms)
++{
++	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
++	bool in_frame = false, escaped = false;
++	size_t n = 0;
++	u8 b;
++	int ret;
++
++	for (;;) {
++		ret = sc2331_rx_byte(boot, &b, deadline);
++		if (ret)
++			return ret;
++
++		if (b == HDLC_FLAG) {
++			if (!in_frame) {
++				in_frame = true;
++				n = 0;
++				escaped = false;
++			} else if (n > 0) {
++				return (int)n;
++			}
++			continue;
++		}
++
++		if (!in_frame)
++			continue;
++
++		if (escaped) {
++			b ^= HDLC_ESC_XOR;
++			escaped = false;
++		} else if (b == HDLC_ESC) {
++			escaped = true;
++			continue;
++		}
++
++		if (n < max_len)
++			out[n++] = b;
++	}
++}
++
++static size_t sc2331_hdlc_encode(const u8 *src, size_t len, u8 *dst)
++{
++	size_t i, o = 0;
++
++	dst[o++] = HDLC_FLAG;
++	for (i = 0; i < len; i++) {
++		if (src[i] == HDLC_FLAG || src[i] == HDLC_ESC) {
++			dst[o++] = HDLC_ESC;
++			dst[o++] = src[i] ^ HDLC_ESC_XOR;
++		} else {
++			dst[o++] = src[i];
++		}
++	}
++	dst[o++] = HDLC_FLAG;
++	return o;
++}
++
++static int sc2331_uart_send_cmd(struct sc2331_boot *boot, u16 type,
++				const void *payload, u16 plen,
++				u8 *raw_buf, u8 *enc_buf)
++{
++	struct device *dev = &boot->serdev->dev;
++	u8 ack[32];
++	u16 crc, rep;
++	size_t raw_len, enc_len;
++	ssize_t wr;
++	int n;
++
++	put_unaligned_be16(type, &raw_buf[0]);
++	put_unaligned_be16(plen, &raw_buf[2]);
++	if (plen && payload)
++		memcpy(&raw_buf[4], payload, plen);
++
++	crc = (type == BSL_CMD_CONNECT) ? 0 : sc2331_crc16(raw_buf, 4 + plen);
++	put_unaligned_be16(crc, &raw_buf[4 + plen]);
++	raw_len = 6 + plen;
++
++	enc_len = sc2331_hdlc_encode(raw_buf, raw_len, enc_buf);
++
++	wr = serdev_device_write(boot->serdev, enc_buf, enc_len,
++				 msecs_to_jiffies(2000));
++	if (wr < 0 || (size_t)wr != enc_len) {
++		dev_err(dev, "UART FDL write cmd 0x%04x failed: %zd\n", type, wr);
++		return wr < 0 ? (int)wr : -EIO;
++	}
++	serdev_device_wait_until_sent(boot->serdev, msecs_to_jiffies(500));
++
++	n = sc2331_uart_read_frame(boot, ack, sizeof(ack), 2000);
++	if (n < 2) {
++		dev_err(dev, "UART FDL cmd 0x%04x no ACK (%d)\n", type, n);
++		return n < 0 ? n : -EPROTO;
++	}
++
++	rep = get_unaligned_be16(ack);
++	if (rep != BSL_REP_ACK) {
++		dev_err(dev, "UART FDL cmd 0x%04x bad ACK 0x%04x (len=%d)\n",
++			type, rep, n);
++		return -EPROTO;
++	}
++	return 0;
++}
++
++static int sc2331_power_on(struct sc2331_boot *boot)
++{
++	struct device *dev = &boot->serdev->dev;
++	int ret;
++
++	/* Hold Marlin in reset while enabling rails & 32 kHz clock */
++	gpiod_set_value_cansleep(boot->reset_gpio, 1);
++	msleep(2);
++
++	if (!boot->powered) {
++		ret = regulator_set_voltage(boot->vddcon, 1600000, 1600000);
++		if (ret)
++			dev_warn(dev, "vddcon set_voltage failed: %d\n", ret);
++		ret = regulator_enable(boot->vddcon);
++		if (ret) {
++			dev_err(dev, "failed to enable vddcon: %d\n", ret);
++			return ret;
++		}
++
++		ret = regulator_set_voltage(boot->vddwifipa, 3300000, 3300000);
++		if (ret)
++			dev_warn(dev, "vddwifipa set_voltage failed: %d\n", ret);
++		ret = regulator_enable(boot->vddwifipa);
++		if (ret) {
++			dev_err(dev, "failed to enable vddwifipa: %d\n", ret);
++			regulator_disable(boot->vddcon);
++			return ret;
++		}
++
++		ret = clk_prepare_enable(boot->clk_aux0);
++		if (ret) {
++			dev_err(dev, "failed to enable clk_aux0: %d\n", ret);
++			regulator_disable(boot->vddwifipa);
++			regulator_disable(boot->vddcon);
++			return ret;
++		}
++
++		boot->powered = true;
++	}
++
++	msleep(5);
++	/* Release reset (GPIO 130 HIGH) */
++	gpiod_set_value_cansleep(boot->reset_gpio, 0);
++	msleep(5);
++	return 0;
++}
++
++static void sc2331_power_off(struct sc2331_boot *boot)
++{
++	gpiod_set_value_cansleep(boot->reset_gpio, 1);
++	msleep(2);
++	if (boot->powered) {
++		clk_disable_unprepare(boot->clk_aux0);
++		regulator_disable(boot->vddwifipa);
++		regulator_disable(boot->vddcon);
++		boot->powered = false;
++	}
++}
++
++static int sc2331_match_mmc_host(struct device *dev, const void *data)
++{
++	return dev->class && !strcmp(dev->class->name, "mmc_host");
++}
++
++static void sc2331_trigger_sdio_rescan(struct sc2331_boot *boot)
++{
++	struct device *dev = &boot->serdev->dev;
++	struct platform_device *pdev;
++	struct device *cdev;
++	struct mmc_host *mmc;
++
++	if (!boot->sdio_np) {
++		dev_err(dev, "no sprd,sdio-host phandle\n");
++		return;
++	}
++
++	pdev = of_find_device_by_node(boot->sdio_np);
++	if (!pdev) {
++		dev_err(dev, "SDIO host platform device not ready\n");
++		return;
++	}
++
++	cdev = device_find_child(&pdev->dev, NULL, sc2331_match_mmc_host);
++	if (!cdev) {
++		dev_err(dev, "no mmc_host child under %s\n", dev_name(&pdev->dev));
++		put_device(&pdev->dev);
++		return;
++	}
++
++	mmc = container_of(cdev, struct mmc_host, class_dev);
++	dev_info(dev, "triggering SDIO rescan on %s\n", mmc_hostname(mmc));
++	mmc->rescan_entered = 0;
++	mmc_detect_change(mmc, 0);
++
++	put_device(cdev);
++	put_device(&pdev->dev);
++}
++
++static int sc2331_upload_fdl(struct sc2331_boot *boot, const u8 *fdl, size_t fdl_len)
++{
++	struct serdev_device *serdev = boot->serdev;
++	struct device *dev = &serdev->dev;
++	static const u8 sync_seq[7] = {
++		HDLC_FLAG, HDLC_FLAG, HDLC_FLAG, HDLC_FLAG,
++		HDLC_FLAG, HDLC_FLAG, HDLC_FLAG,
++	};
++	u8 *raw_buf, *enc_buf, *chunk;
++	u8 banner[64];
++	u8 payload[8];
++	int ret, attempt, n;
++	size_t off;
++
++	raw_buf = kmalloc(SC2331_FDL_CHUNK + 16, GFP_KERNEL);
++	enc_buf = kmalloc((SC2331_FDL_CHUNK + 16) * 2 + 4, GFP_KERNEL);
++	chunk = kmalloc(SC2331_FDL_CHUNK, GFP_KERNEL);
++	if (!raw_buf || !enc_buf || !chunk) {
++		ret = -ENOMEM;
++		goto out_free;
++	}
++
++	ret = serdev_device_open(serdev);
++	if (ret) {
++		dev_err(dev, "serdev_device_open failed: %d\n", ret);
++		goto out_free;
++	}
++
++	serdev_device_set_baudrate(serdev, 115200);
++	serdev_device_set_flow_control(serdev, false);
++	serdev_device_set_parity(serdev, SERDEV_PARITY_NONE);
++	sc2331_rx_flush(boot);
++
++	/* Handshake with Marlin ROM bootloader */
++	n = -ETIMEDOUT;
++	for (attempt = 0; attempt < 60; attempt++) {
++		serdev_device_write(serdev, sync_seq, sizeof(sync_seq),
++				    msecs_to_jiffies(200));
++		serdev_device_wait_until_sent(serdev, msecs_to_jiffies(100));
++		n = sc2331_uart_read_frame(boot, banner, sizeof(banner) - 1, 60);
++		if (n > 0)
++			break;
++	}
++	if (n <= 0) {
++		dev_err(dev, "Marlin ROM UART handshake timed out\n");
++		ret = -ETIMEDOUT;
++		goto out_close;
++	}
++	banner[min_t(size_t, n, sizeof(banner) - 1)] = '\0';
++	dev_info(dev, "Marlin ROM banner (%d B): %*pE\n", n,
++		 min_t(int, n, 40), banner);
++
++	ret = sc2331_uart_send_cmd(boot, BSL_CMD_CONNECT, NULL, 0,
++				   raw_buf, enc_buf);
++	if (ret)
++		goto out_close;
++
++	put_unaligned_be32(SC2331_FDL_ADDR, &payload[0]);
++	put_unaligned_be32(SC2331_FDL_SIZE, &payload[4]);
++	ret = sc2331_uart_send_cmd(boot, BSL_CMD_START_DATA, payload, 8,
++				   raw_buf, enc_buf);
++	if (ret)
++		goto out_close;
++
++	for (off = 0; off < SC2331_FDL_SIZE; off += SC2331_FDL_CHUNK) {
++		size_t copy_len = 0;
++
++		memset(chunk, 0, SC2331_FDL_CHUNK);
++		if (off < fdl_len)
++			copy_len = min_t(size_t, SC2331_FDL_CHUNK, fdl_len - off);
++		if (copy_len)
++			memcpy(chunk, fdl + off, copy_len);
++
++		ret = sc2331_uart_send_cmd(boot, BSL_CMD_MIDST_DATA, chunk,
++					   SC2331_FDL_CHUNK, raw_buf, enc_buf);
++		if (ret)
++			goto out_close;
++	}
++
++	ret = sc2331_uart_send_cmd(boot, BSL_CMD_END_DATA, NULL, 0,
++				   raw_buf, enc_buf);
++	if (ret)
++		goto out_close;
++
++	put_unaligned_be32(SC2331_FDL_ADDR, &payload[0]);
++	ret = sc2331_uart_send_cmd(boot, BSL_CMD_EXEC_DATA, payload, 4,
++				   raw_buf, enc_buf);
++	if (ret)
++		goto out_close;
++
++	dev_info(dev, "Marlin Stage-1 FDL uploaded & executing (%zu/%u B)\n",
++		 fdl_len, SC2331_FDL_SIZE);
++
++out_close:
++	serdev_device_close(serdev);
++out_free:
++	kfree(chunk);
++	kfree(enc_buf);
++	kfree(raw_buf);
++	return ret;
++}
++
++static void sc2331_boot_work(struct work_struct *work)
++{
++	struct sc2331_boot *boot = container_of(to_delayed_work(work),
++						struct sc2331_boot, boot_work);
++	struct device *dev = &boot->serdev->dev;
++	const struct firmware *fw;
++	int ret;
++
++	mutex_lock(&boot->boot_lock);
++
++	ret = firmware_request_nowarn(&fw, SC2331_FW_FDL, dev);
++	if (ret) {
++		if (boot->fw_retries < FDL_BOOT_MAX_RETRIES) {
++			boot->fw_retries++;
++			mutex_unlock(&boot->boot_lock);
++			schedule_delayed_work(&boot->boot_work, HZ);
++			return;
++		}
++		dev_err(dev, "firmware %s not found after %d retries (%d)\n",
++			SC2331_FW_FDL, boot->fw_retries, ret);
++		mutex_unlock(&boot->boot_lock);
++		return;
++	}
++
++	ret = sc2331_power_on(boot);
++	if (ret)
++		goto out_rel;
++
++	ret = sc2331_upload_fdl(boot, fw->data, fw->size);
++	if (ret) {
++		dev_err(dev, "Marlin FDL upload failed (%d); powering off\n", ret);
++		sc2331_power_off(boot);
++		goto out_rel;
++	}
++
++	/* Allow FDL to bring up Marlin's SDIO slave before scanning SDIO1 */
++	msleep(80);
++	sc2331_trigger_sdio_rescan(boot);
++
++out_rel:
++	release_firmware(fw);
++	mutex_unlock(&boot->boot_lock);
++}
++
++static ssize_t reload_store(struct device *dev, struct device_attribute *attr,
++			    const char *buf, size_t count)
++{
++	struct sc2331_boot *boot = dev_get_drvdata(dev);
++
++	cancel_delayed_work_sync(&boot->boot_work);
++	mutex_lock(&boot->boot_lock);
++	sc2331_power_off(boot);
++	msleep(20);
++	boot->fw_retries = 0;
++	mutex_unlock(&boot->boot_lock);
++
++	schedule_delayed_work(&boot->boot_work, msecs_to_jiffies(100));
++	return count;
++}
++static DEVICE_ATTR_WO(reload);
++
++static int sc2331_boot_probe(struct serdev_device *serdev)
++{
++	struct device *dev = &serdev->dev;
++	struct sc2331_boot *boot;
++	int ret;
++
++	boot = devm_kzalloc(dev, sizeof(*boot), GFP_KERNEL);
++	if (!boot)
++		return -ENOMEM;
++
++	boot->serdev = serdev;
++	mutex_init(&boot->boot_lock);
++	spin_lock_init(&boot->rx_lock);
++	init_waitqueue_head(&boot->rx_wq);
++	INIT_DELAYED_WORK(&boot->boot_work, sc2331_boot_work);
++
++	boot->vddcon = devm_regulator_get(dev, "vddcon");
++	if (IS_ERR(boot->vddcon))
++		return dev_err_probe(dev, PTR_ERR(boot->vddcon),
++				     "failed to get vddcon\n");
++
++	boot->vddwifipa = devm_regulator_get(dev, "vddwifipa");
++	if (IS_ERR(boot->vddwifipa))
++		return dev_err_probe(dev, PTR_ERR(boot->vddwifipa),
++				     "failed to get vddwifipa\n");
++
++	boot->clk_aux0 = devm_clk_get(dev, NULL);
++	if (IS_ERR(boot->clk_aux0))
++		return dev_err_probe(dev, PTR_ERR(boot->clk_aux0),
++				     "failed to get clk_aux0\n");
++
++	boot->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(boot->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(boot->reset_gpio),
++				     "failed to get reset-gpios\n");
++
++	boot->pdata.wake_ack = devm_gpiod_get(dev, "wake-ack", GPIOD_IN);
++	if (IS_ERR(boot->pdata.wake_ack))
++		return dev_err_probe(dev, PTR_ERR(boot->pdata.wake_ack),
++				     "failed to get wake-ack-gpios\n");
++
++	boot->pdata.data_irq = devm_gpiod_get(dev, "data-irq", GPIOD_IN);
++	if (IS_ERR(boot->pdata.data_irq))
++		return dev_err_probe(dev, PTR_ERR(boot->pdata.data_irq),
++				     "failed to get data-irq-gpios\n");
++
++	boot->pdata.wake_out = devm_gpiod_get(dev, "wake-out", GPIOD_OUT_LOW);
++	if (IS_ERR(boot->pdata.wake_out))
++		return dev_err_probe(dev, PTR_ERR(boot->pdata.wake_out),
++				     "failed to get wake-out-gpios\n");
++
++	boot->sdio_np = of_parse_phandle(dev->of_node, "sprd,sdio-host", 0);
++	if (!boot->sdio_np)
++		return dev_err_probe(dev, -EINVAL, "missing sprd,sdio-host\n");
++
++	serdev_device_set_drvdata(serdev, boot);
++	serdev_device_set_client_ops(serdev, &sc2331_serdev_ops);
++	g_sc2331_boot = boot;
++
++	ret = device_create_file(dev, &dev_attr_reload);
++	if (ret)
++		dev_warn(dev, "failed to create reload sysfs attr: %d\n", ret);
++
++	/* Defer until rootfs with /lib/firmware/sc2331_fdl.bin is mounted */
++	schedule_delayed_work(&boot->boot_work, msecs_to_jiffies(1500));
++	dev_info(dev, "SC2331 Marlin boot controller registered\n");
++	return 0;
++}
++
++static void sc2331_boot_remove(struct serdev_device *serdev)
++{
++	struct sc2331_boot *boot = serdev_device_get_drvdata(serdev);
++
++	device_remove_file(&serdev->dev, &dev_attr_reload);
++	cancel_delayed_work_sync(&boot->boot_work);
++	mutex_lock(&boot->boot_lock);
++	sc2331_power_off(boot);
++	mutex_unlock(&boot->boot_lock);
++	of_node_put(boot->sdio_np);
++	g_sc2331_boot = NULL;
++}
++
++static const struct of_device_id sc2331_boot_of_match[] = {
++	{ .compatible = "sprd,sc2331-marlin" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc2331_boot_of_match);
++
++static struct serdev_device_driver sc2331_boot_driver = {
++	.probe = sc2331_boot_probe,
++	.remove = sc2331_boot_remove,
++	.driver = {
++		.name = "sprd-sc2331-boot",
++		.of_match_table = sc2331_boot_of_match,
++	},
++};
++
++static int __init sc2331_init(void)
++{
++	int ret;
++
++	ret = sc2331_sdio_register();
++	if (ret)
++		return ret;
++
++	ret = serdev_device_driver_register(&sc2331_boot_driver);
++	if (ret) {
++		sc2331_sdio_unregister();
++		return ret;
++	}
++	return 0;
++}
++
++static void __exit sc2331_exit(void)
++{
++	serdev_device_driver_unregister(&sc2331_boot_driver);
++	sc2331_sdio_unregister();
++}
++
++module_init(sc2331_init);
++module_exit(sc2331_exit);
++
++MODULE_DESCRIPTION("Spreadtrum SC2331 (Marlin) Wi-Fi driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/net/wireless/sprd/sc2331_cali.c b/drivers/net/wireless/sprd/sc2331_cali.c
+new file mode 100644
+index 000000000..09e3f4750
+--- /dev/null
++++ b/drivers/net/wireless/sprd/sc2331_cali.c
+@@ -0,0 +1,305 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Spreadtrum SC2331 ("Marlin") RF configuration & calibration INI parser.
++ *
++ * Translates the two stock text INI files into the 4096-byte binary structure
++ * expected on SDIO channel 0 after firmware boot:
++ *   +0x0000: connectivity_configure.ini (80 keys)
++ *   +0x0268: connectivity_calibration.ini (53 keys)
++ *
++ * Key offsets and element widths match the stock Marlin cp2-downloader tables.
++ */
++
++#include <linux/ctype.h>
++#include <linux/firmware.h>
++#include <linux/kernel.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++
++#include "sc2331.h"
++
++struct sc2331_nvm_entry {
++	const char *name;
++	u16 offset;
++	u8 width;
++};
++
++static const struct sc2331_nvm_entry sc2331_config_table[] = {
++	{ "conf_version",                        0x0000, 1 },
++	{ "data_rate_power",                     0x0001, 1 },
++	{ "channel_num",                         0x0002, 1 },
++	{ "channel_range",                       0x0003, 1 },
++	{ "b_tx_power_dr0",                      0x0009, 1 },
++	{ "b_tx_power_dr1",                      0x000c, 1 },
++	{ "g_tx_power_dr0",                      0x000f, 1 },
++	{ "g_tx_power_dr1",                      0x0012, 1 },
++	{ "g_tx_power_dr2",                      0x0015, 1 },
++	{ "g_tx_power_dr3",                      0x0018, 1 },
++	{ "n_tx_power_dr0",                      0x001b, 1 },
++	{ "n_tx_power_dr1",                      0x001e, 1 },
++	{ "n_tx_power_dr2",                      0x0021, 1 },
++	{ "n_tx_power_dr3",                      0x0024, 1 },
++	{ "power_reserved",                      0x0027, 1 },
++	{ "phy0_init_num",                       0x0034, 1 },
++	{ "init_phy0_regs",                      0x0036, 2 },
++	{ "phy1_init_num",                       0x0056, 1 },
++	{ "init_phy1_regs",                      0x0058, 2 },
++	{ "rf_init_num",                         0x0064, 1 },
++	{ "init_rf_regs",                        0x0068, 4 },
++	{ "reserved_w16_num",                    0x00a8, 1 },
++	{ "reserved_w16_regs",                   0x00aa, 2 },
++	{ "reserved_w32_num",                    0x00be, 1 },
++	{ "reserved_w32_regs",                   0x00c0, 2 },
++	{ "tpc_enable",                          0x00d4, 1 },
++	{ "power_save_key",                      0x00d5, 1 },
++	{ "enhance_reserved",                    0x00d6, 1 },
++	{ "CoexExcutionMode",                    0x00da, 1 },
++	{ "CoexWifiScanCntPerChannel",           0x00db, 1 },
++	{ "CoexWifiScanDurationOneTime",         0x00dc, 1 },
++	{ "CoexScoPeriodsToBlockDuringDhcp",     0x00dd, 1 },
++	{ "CoexA2dpDhcpProtectLevel",            0x00de, 1 },
++	{ "CoexScoperiodsToBlockDuringEap",      0x00df, 1 },
++	{ "CoexA2dpEapProtectLevel",             0x00e0, 1 },
++	{ "CoexScoPeriodsToBlockDuringWifiJoin", 0x00e1, 1 },
++	{ "CoexA2dpWifiJoinProtectLevel",        0x00e2, 1 },
++	{ "CoexEnterPMStateTime",                0x00e4, 2 },
++	{ "CoexAclA2dpBtWorkTime",               0x00e6, 2 },
++	{ "CoexAclA2dpWifiWorkTime",             0x00e8, 2 },
++	{ "CoexAclNoA2dpBtWorkTime",             0x00ea, 2 },
++	{ "CoexAclNoA2dpWifiWorkTime",           0x00ec, 2 },
++	{ "CoexAclMixBtWorkTime",                0x00ee, 2 },
++	{ "CoexAclMixWifiWorkTime",              0x00f0, 2 },
++	{ "CoexPageInqBtWorkTime",               0x00f2, 2 },
++	{ "CoexPageInqWifiWorkTime",             0x00f4, 2 },
++	{ "CoexScoSchema",                       0x00f6, 2 },
++	{ "CoexDynamicScoSchemaEnable",          0x00f8, 2 },
++	{ "CoexScoPeriodsBtTakeAll",             0x00fa, 2 },
++	{ "CoexLteTxAdvancedTime",               0x00fc, 2 },
++	{ "CoexLteOneSubFrameLen",               0x00fe, 2 },
++	{ "CoexLteTxTimerLen",                   0x0100, 2 },
++	{ "CoexLteTxTimerFrameHeadLen",          0x0102, 2 },
++	{ "CoexLteStrategyFlag",                 0x0104, 2 },
++	{ "CoexWifiDegradePowerValue",           0x0106, 2 },
++	{ "CoexBtDegradePowerValue",             0x0108, 2 },
++	{ "CoexWifi2300TxSpur2Lte",              0x010a, 2 },
++	{ "CoexWifi2310TxSpur2Lte",              0x0118, 2 },
++	{ "CoexWifi2320TxSpur2Lte",              0x0126, 2 },
++	{ "CoexWifi2330TxSpur2Lte",              0x0134, 2 },
++	{ "CoexWifi2340TxSpur2Lte",              0x0142, 2 },
++	{ "CoexWifi2350TxSpur2Lte",              0x0150, 2 },
++	{ "CoexWifi2360TxSpur2Lte",              0x015e, 2 },
++	{ "CoexWifi2370TxSpur2Lte",              0x016c, 2 },
++	{ "CoexWifi2380TxSpur2Lte",              0x017a, 2 },
++	{ "CoexWifi2390TxSpur2Lte",              0x0188, 2 },
++	{ "CoexWifi2400TxSpur2Lte",              0x0196, 2 },
++	{ "CoexLteTxSpur2Wifi2300",              0x01a4, 2 },
++	{ "CoexLteTxSpur2Wifi2310",              0x01b2, 2 },
++	{ "CoexLteTxSpur2Wifi2320",              0x01c0, 2 },
++	{ "CoexLteTxSpur2Wifi2330",              0x01ce, 2 },
++	{ "CoexLteTxSpur2Wifi2340",              0x01dc, 2 },
++	{ "CoexLteTxSpur2Wifi2350",              0x01ea, 2 },
++	{ "CoexLteTxSpur2Wifi2360",              0x01f8, 2 },
++	{ "CoexLteTxSpur2Wifi2370",              0x0206, 2 },
++	{ "CoexLteTxSpur2Wifi2380",              0x0214, 2 },
++	{ "CoexLteTxSpur2Wifi2390",              0x0222, 2 },
++	{ "CoexLteTxSpur2Wifi2400",              0x0230, 2 },
++	{ "CoexReserved",                        0x023e, 2 },
++	{ "public_reserved",                     0x025e, 1 },
++};
++
++static const struct sc2331_nvm_entry sc2331_cali_table[] = {
++	{ "cali_version",                        0x0000, 1 },
++	{ "is_calibrated",                       0x0001, 1 },
++	{ "rc_cali_en",                          0x0002, 1 },
++	{ "dcoc_cali_en",                        0x0003, 1 },
++	{ "txiq_cali_en",                        0x0004, 1 },
++	{ "rxiq_cali_en",                        0x0005, 1 },
++	{ "txpower_cali_en",                     0x0006, 1 },
++	{ "dpd_cali_en",                         0x0007, 1 },
++	{ "config_reserved",                     0x0008, 1 },
++	{ "rctune_value",                        0x000c, 1 },
++	{ "rc_cali_reserved",                    0x000d, 1 },
++	{ "dcoc_cali_code",                      0x0010, 2 },
++	{ "dcoc_reserved",                       0x0034, 4 },
++	{ "rf_txiq_c11",                         0x0044, 4 },
++	{ "rf_txiq_c12",                         0x0048, 4 },
++	{ "rf_txiq_c22",                         0x004c, 4 },
++	{ "rf_txiq_dc",                          0x0050, 4 },
++	{ "txiq_reserved",                       0x0054, 4 },
++	{ "rf_rxiq_coef21_22",                   0x0064, 4 },
++	{ "rf_rxiq_coef11_12",                   0x0068, 4 },
++	{ "rxiq_reserved",                       0x006c, 4 },
++	{ "txpower_psat_temperature",            0x0074, 4 },
++	{ "txpower_psat_gainindex",              0x0078, 1 },
++	{ "txpower_psat_power",                  0x007a, 2 },
++	{ "txpower_psat_backoff",                0x007c, 1 },
++	{ "txpower_psat_upper_limit",            0x007d, 1 },
++	{ "txpower_psat_lower_limit",            0x007e, 1 },
++	{ "txpower_freq_delta_gainindex",        0x007f, 1 },
++	{ "txpower_temperature_delta_gm_channel1",  0x008d, 1 },
++	{ "txpower_temperature_delta_gm_channel2",  0x00ad, 1 },
++	{ "txpower_temperature_delta_gm_channel3",  0x00cd, 1 },
++	{ "txpower_temperature_delta_gm_channel4",  0x00ed, 1 },
++	{ "txpower_temperature_delta_gm_channel5",  0x010d, 1 },
++	{ "txpower_temperature_delta_gm_channel6",  0x012d, 1 },
++	{ "txpower_temperature_delta_gm_channel7",  0x014d, 1 },
++	{ "txpower_temperature_delta_gm_channel8",  0x016d, 1 },
++	{ "txpower_temperature_delta_gm_channel9",  0x018d, 1 },
++	{ "txpower_temperature_delta_gm_channel10", 0x01ad, 1 },
++	{ "txpower_temperature_delta_gm_channel11", 0x01cd, 1 },
++	{ "txpower_temperature_delta_gm_channel12", 0x01ed, 1 },
++	{ "txpower_temperature_delta_gm_channel13", 0x020d, 1 },
++	{ "txpower_temperature_delta_gm_channel14", 0x022d, 1 },
++	{ "txpower_reserved",                    0x0250, 4 },
++	{ "dpd_cali_channel_num",                0x0260, 1 },
++	{ "dpd_cali_channel",                    0x0261, 1 },
++	{ "channel1_dpd_cali_table",             0x0264, 4 },
++	{ "channel2_dpd_cali_table",             0x053c, 4 },
++	{ "channel3_dpd_cali_table",             0x0814, 4 },
++	{ "dpd_reserved",                        0x0aec, 4 },
++	{ "rf_ctune",                            0x0afc, 1 },
++	{ "rf_reserved",                         0x0b0c, 4 },
++	{ "tpc_cfg",                             0x0b1c, 4 },
++	{ "tpc_reserved",                        0x0bb0, 4 },
++};
++
++static const struct sc2331_nvm_entry *
++sc2331_find_entry(const struct sc2331_nvm_entry *tbl, size_t count,
++		  const char *key, size_t key_len)
++{
++	size_t i;
++
++	for (i = 0; i < count; i++) {
++		if (strlen(tbl[i].name) == key_len &&
++		    !memcmp(tbl[i].name, key, key_len))
++			return &tbl[i];
++	}
++	return NULL;
++}
++
++static int sc2331_parse_ini(const u8 *data, size_t len,
++			    const struct sc2331_nvm_entry *tbl, size_t tbl_cnt,
++			    u8 *out, size_t out_base, size_t out_total)
++{
++	const char *p = (const char *)data;
++	const char *end = p + len;
++	int matched = 0;
++
++	while (p < end) {
++		const char *line = p;
++		const char *eol, *eq, *kstart, *kend, *v;
++		const struct sc2331_nvm_entry *ent;
++		size_t idx = 0;
++
++		/* Find end of line */
++		eol = p;
++		while (eol < end && *eol != '\n' && *eol != '\r' && *eol != '\0')
++			eol++;
++		p = eol;
++		while (p < end && (*p == '\n' || *p == '\r' || *p == '\0'))
++			p++;
++
++		/* Strip '#' comment */
++		for (v = line; v < eol; v++) {
++			if (*v == '#') {
++				eol = v;
++				break;
++			}
++		}
++
++		/* Skip leading whitespace; ignore empty lines and [SECTION] headers */
++		while (line < eol && isspace((unsigned char)*line))
++			line++;
++		if (line >= eol || *line == '[')
++			continue;
++
++		eq = memchr(line, '=', eol - line);
++		if (!eq)
++			continue;
++
++		kstart = line;
++		kend = eq;
++		while (kend > kstart && isspace((unsigned char)kend[-1]))
++			kend--;
++		if (kend <= kstart)
++			continue;
++
++		ent = sc2331_find_entry(tbl, tbl_cnt, kstart, kend - kstart);
++		if (!ent)
++			continue;
++
++		matched++;
++		v = eq + 1;
++		while (v < eol) {
++			char tok[32];
++			size_t tlen = 0;
++			size_t pos;
++			s64 val;
++
++			while (v < eol && (isspace((unsigned char)*v) || *v == ','))
++				v++;
++			if (v >= eol)
++				break;
++
++			while (v < eol && !isspace((unsigned char)*v) && *v != ',') {
++				if (tlen + 1 < sizeof(tok))
++					tok[tlen++] = *v;
++				v++;
++			}
++			tok[tlen] = '\0';
++			if (!tlen || kstrtoll(tok, 0, &val))
++				continue;
++
++			pos = out_base + ent->offset + idx * ent->width;
++			if (pos + ent->width > out_total)
++				break;
++
++			switch (ent->width) {
++			case 1:
++				out[pos] = (u8)val;
++				break;
++			case 2:
++				put_unaligned_le16((u16)val, &out[pos]);
++				break;
++			case 4:
++				put_unaligned_le32((u32)val, &out[pos]);
++				break;
++			}
++			idx++;
++		}
++	}
++
++	return matched;
++}
++
++int sc2331_load_cali(struct device *dev, u8 *buf, size_t size)
++{
++	const struct firmware *fw;
++	int ret, ncfg, ncal;
++
++	memset(buf, 0, size);
++
++	ret = request_firmware(&fw, SC2331_INI_CONFIG, dev);
++	if (ret) {
++		dev_err(dev, "failed to load %s: %d\n", SC2331_INI_CONFIG, ret);
++		return ret;
++	}
++	ncfg = sc2331_parse_ini(fw->data, fw->size, sc2331_config_table,
++				ARRAY_SIZE(sc2331_config_table),
++				buf, SC2331_CALI_CONFIG_OFF, size);
++	release_firmware(fw);
++
++	ret = request_firmware(&fw, SC2331_INI_CALI, dev);
++	if (ret) {
++		dev_err(dev, "failed to load %s: %d\n", SC2331_INI_CALI, ret);
++		return ret;
++	}
++	ncal = sc2331_parse_ini(fw->data, fw->size, sc2331_cali_table,
++				ARRAY_SIZE(sc2331_cali_table),
++				buf, SC2331_CALI_DATA_OFF, size);
++	release_firmware(fw);
++
++	dev_info(dev, "parsed Marlin RF params (%d config, %d cali entries)\n",
++		 ncfg, ncal);
++	return 0;
++}
+diff --git a/drivers/net/wireless/sprd/sc2331_sdio.c b/drivers/net/wireless/sprd/sc2331_sdio.c
+new file mode 100644
+index 000000000..66a9e054c
+--- /dev/null
++++ b/drivers/net/wireless/sprd/sc2331_sdio.c
+@@ -0,0 +1,792 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Spreadtrum SC2331 ("Marlin") SDIO transport & Stage-2 firmware/calibration loader.
++ *
++ * Stage 2 (over SDIO func 1, blksize 512, chn 3 TX / chn 12 RX):
++ *   - Non-HDLC 8-byte LE header (len, type, data_csum, hdr_csum)
++ *   - START(0x00100000, 0x0c0000) -> 24x DATA(32768 B, data_csum=0, 0xff pad)
++ *     -> END(len=4, data_csum=0xffff, 4 zero bytes) -> EXEC(0x00100000)
++ *   - Wait for GPIO 97 (wake_ack) HIGH->LOW ready pulse
++ *   - Send 4096-byte RF config+calibration table on chn 0, read ACK on chn 12
++ *
++ * Runtime transport:
++ *   - Wakeup handshake: wake_out (GPIO 133) -> wait wake_ack (GPIO 97) rising
++ *   - TX on idle channel in {0, 1, 2} (func 0 reg 0x840 bit == 0), 1024-B aligned
++ *   - RX on data_irq (GPIO 132 rising), ready channels in func 0 reg 0x841
++ */
++
++#include <linux/completion.h>
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/jiffies.h>
++#include <linux/mmc/sdio_func.h>
++#include <linux/mmc/sdio_ids.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/timer.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++#include "sc2331.h"
++
++#define DL_TYPE_START		1
++#define DL_TYPE_DATA		2
++#define DL_TYPE_END		3
++#define DL_TYPE_EXEC		4
++
++#define MARLIN_WAKE_MS		1500
++#define MARLIN_ACK_HIGH_MS	300
++
++struct sc2331_sdio {
++	struct sdio_func *func;
++	struct sc2331_platform_data *pdata;
++	struct sc2331_wlan *wlan;
++
++	int wake_ack_irq;
++	int data_irq_num;
++
++	struct mutex bus_lock;
++	bool download_fin;
++	bool fw_pulse_high;
++	struct completion fw_ready;
++	struct completion dl_rx_ready;
++	struct completion wake_comp;
++
++	spinlock_t wake_lock;
++	bool awake;
++	bool waiting_wake;
++	struct timer_list sleep_timer;
++
++	struct workqueue_struct *wq;
++	struct work_struct init_work;
++	struct work_struct rx_work;
++
++	u32 tx_cnt;
++	u32 pkt_seq;
++	u8 *tx_buf;
++	u8 *rx_buf;
++};
++
++static u16 sc2331_boot_checksum(const u8 *buf, size_t len)
++{
++	u32 sum = 0;
++	size_t i;
++
++	if (!len)
++		return 0xffff;
++
++	for (i = 0; i + 1 < len; i += 2)
++		sum += get_unaligned_le16(&buf[i]);
++	if (len & 1)
++		sum += buf[len - 1];
++
++	sum = (sum & 0xffff) + (sum >> 16);
++	sum += (sum >> 16);
++	return (u16)(~sum);
++}
++
++static int sc2331_f0_readb_locked(struct sc2331_sdio *sdio, u32 addr, u8 *val)
++{
++	int err = 0;
++	u8 v;
++
++	sdio_claim_host(sdio->func);
++	v = sdio_f0_readb(sdio->func, addr, &err);
++	sdio_release_host(sdio->func);
++	if (err)
++		return err;
++	*val = v;
++	return 0;
++}
++
++static int sc2331_get_chn_datalen_locked(struct sc2331_sdio *sdio, u32 chn)
++{
++	int err0 = 0, err1 = 0, err2 = 0;
++	u8 b0, b1, b2;
++	u32 base = SC2331_F0_CHN_LEN_BASE + 4 * chn;
++
++	sdio_claim_host(sdio->func);
++	b0 = sdio_f0_readb(sdio->func, base, &err0);
++	b1 = sdio_f0_readb(sdio->func, base + 1, &err1);
++	b2 = sdio_f0_readb(sdio->func, base + 2, &err2);
++	sdio_release_host(sdio->func);
++
++	if (err0 || err1 || err2)
++		return -EIO;
++	if (b0 == 0xff && b1 == 0xff && b2 == 0xff)
++		return -EIO;
++
++	return (int)((u32)b0 | ((u32)b1 << 8) | ((u32)b2 << 16));
++}
++
++static void sc2331_sleep_timer_fn(struct timer_list *t)
++{
++	struct sc2331_sdio *sdio = timer_container_of(sdio, t, sleep_timer);
++	unsigned long flags;
++
++	if (gpiod_get_value(sdio->pdata->wake_ack)) {
++		mod_timer(&sdio->sleep_timer,
++			  jiffies + msecs_to_jiffies(MARLIN_ACK_HIGH_MS));
++		return;
++	}
++
++	spin_lock_irqsave(&sdio->wake_lock, flags);
++	sdio->awake = false;
++	spin_unlock_irqrestore(&sdio->wake_lock, flags);
++}
++
++static irqreturn_t sc2331_wake_ack_isr(int irq, void *data)
++{
++	struct sc2331_sdio *sdio = data;
++	int val = gpiod_get_value_cansleep(sdio->pdata->wake_ack);
++	unsigned long flags;
++
++	if (!sdio->download_fin) {
++		if (!sdio->fw_pulse_high && val) {
++			sdio->fw_pulse_high = true;
++			dev_info(&sdio->func->dev, "Marlin boot ready pulse START\n");
++		} else if (sdio->fw_pulse_high && !val) {
++			dev_info(&sdio->func->dev, "Marlin boot ready pulse END\n");
++			complete(&sdio->fw_ready);
++		}
++		return IRQ_HANDLED;
++	}
++
++	if (val) {
++		spin_lock_irqsave(&sdio->wake_lock, flags);
++		if (sdio->waiting_wake) {
++			sdio->awake = true;
++			sdio->waiting_wake = false;
++			gpiod_set_value(sdio->pdata->wake_out, 0);
++			mod_timer(&sdio->sleep_timer,
++				  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
++			complete(&sdio->wake_comp);
++		}
++		spin_unlock_irqrestore(&sdio->wake_lock, flags);
++	}
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t sc2331_data_irq_isr(int irq, void *data)
++{
++	struct sc2331_sdio *sdio = data;
++
++	if (!sdio->download_fin)
++		complete(&sdio->dl_rx_ready);
++	else
++		queue_work(sdio->wq, &sdio->rx_work);
++
++	return IRQ_HANDLED;
++}
++
++/* Must be called with bus_lock held (runtime only, after download_fin) */
++static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
++{
++	unsigned long flags;
++	unsigned long rem;
++	int retry;
++
++	for (retry = 0; retry < 3; retry++) {
++		spin_lock_irqsave(&sdio->wake_lock, flags);
++		if (sdio->awake) {
++			mod_timer(&sdio->sleep_timer,
++				  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
++			spin_unlock_irqrestore(&sdio->wake_lock, flags);
++			return 0;
++		}
++		spin_unlock_irqrestore(&sdio->wake_lock, flags);
++
++		/* If wake_ack is already high (e.g. Marlin self-woke), wait briefly */
++		if (gpiod_get_value_cansleep(sdio->pdata->wake_ack)) {
++			msleep(10);
++			if (gpiod_get_value_cansleep(sdio->pdata->wake_ack)) {
++				spin_lock_irqsave(&sdio->wake_lock, flags);
++				sdio->awake = true;
++				mod_timer(&sdio->sleep_timer,
++					  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
++				spin_unlock_irqrestore(&sdio->wake_lock, flags);
++				return 0;
++			}
++		}
++
++		spin_lock_irqsave(&sdio->wake_lock, flags);
++		reinit_completion(&sdio->wake_comp);
++		sdio->waiting_wake = true;
++		gpiod_set_value(sdio->pdata->wake_out, 1);
++		spin_unlock_irqrestore(&sdio->wake_lock, flags);
++
++		rem = wait_for_completion_timeout(&sdio->wake_comp,
++						  msecs_to_jiffies(150));
++		if (rem > 0)
++			return 0;
++
++		spin_lock_irqsave(&sdio->wake_lock, flags);
++		sdio->waiting_wake = false;
++		gpiod_set_value(sdio->pdata->wake_out, 0);
++		if (gpiod_get_value(sdio->pdata->wake_ack)) {
++			sdio->awake = true;
++			mod_timer(&sdio->sleep_timer,
++				  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
++			spin_unlock_irqrestore(&sdio->wake_lock, flags);
++			return 0;
++		}
++		spin_unlock_irqrestore(&sdio->wake_lock, flags);
++		msleep(20);
++	}
++
++	dev_warn_ratelimited(&sdio->func->dev, "Marlin wake_ack timeout\n");
++	return -ETIMEDOUT;
++}
++
++static int sc2331_dl_write_chn(struct sc2331_sdio *sdio, u32 chn,
++			       const void *buf, size_t len)
++{
++	unsigned long deadline = jiffies + msecs_to_jiffies(3000);
++	int ret;
++
++	if (chn != SC2331_CHN_CALI_WR) {
++		for (;;) {
++			u8 busy = 0xff;
++			int dlen;
++
++			ret = sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy);
++			if (!ret && !(busy & BIT(chn))) {
++				dlen = sc2331_get_chn_datalen_locked(sdio, chn);
++				if (dlen >= (int)len)
++					break;
++			}
++			if (time_after(jiffies, deadline)) {
++				dev_err(&sdio->func->dev,
++					"SDIO DL chn %u ready timeout (busy=0x%02x)\n",
++					chn, busy);
++				return -ETIMEDOUT;
++			}
++			usleep_range(500, 1500);
++		}
++	}
++
++	sdio_claim_host(sdio->func);
++	ret = sdio_memcpy_toio(sdio->func, chn, (void *)buf, len);
++	sdio_release_host(sdio->func);
++	return ret;
++}
++
++static int sc2331_dl_read_ack(struct sc2331_sdio *sdio, u8 *ack_buf,
++			      size_t max_len, unsigned int timeout_ms)
++{
++	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
++	u8 rx_mask = 0;
++	int dlen, ret;
++
++	for (;;) {
++		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY, &rx_mask);
++		if (!ret && rx_mask != 0xff &&
++		    (rx_mask & BIT(SC2331_CHN_DL_RD - 8)))
++			break;
++
++		if (time_after(jiffies, deadline)) {
++			dev_err(&sdio->func->dev,
++				"SDIO DL ACK timeout (rx_mask=0x%02x)\n", rx_mask);
++			return -ETIMEDOUT;
++		}
++		wait_for_completion_timeout(&sdio->dl_rx_ready,
++					    msecs_to_jiffies(10));
++	}
++
++	dlen = sc2331_get_chn_datalen_locked(sdio, SC2331_CHN_DL_RD);
++	if (dlen <= 0 || dlen > (int)max_len) {
++		dev_err(&sdio->func->dev, "SDIO DL bad ACK len %d\n", dlen);
++		return -EIO;
++	}
++
++	sdio_claim_host(sdio->func);
++	ret = sdio_memcpy_fromio(sdio->func, ack_buf, SC2331_CHN_DL_RD, dlen);
++	sdio_release_host(sdio->func);
++	return ret ? ret : dlen;
++}
++
++static int sc2331_dl_send_pkt(struct sc2331_sdio *sdio, u16 type,
++			      u8 *pkt, size_t payload_len, size_t total_size)
++{
++	u8 ack[64];
++	u16 dcsum, hcsum, rep;
++	size_t send_len;
++	int ret, n;
++
++	if (type == DL_TYPE_DATA) {
++		put_unaligned_le16((u16)(total_size & 0xffff), &pkt[0]);
++		put_unaligned_le16((u16)(((total_size & 0xff0000) >> 8) | DL_TYPE_DATA),
++				   &pkt[2]);
++		put_unaligned_le16(0, &pkt[4]);
++		hcsum = sc2331_boot_checksum(pkt, 6);
++		put_unaligned_le16(hcsum, &pkt[6]);
++		send_len = 8 + payload_len;
++	} else if (type == DL_TYPE_END) {
++		put_unaligned_le16(4, &pkt[0]);
++		put_unaligned_le16(DL_TYPE_END, &pkt[2]);
++		put_unaligned_le16(0xffff, &pkt[4]);
++		hcsum = sc2331_boot_checksum(pkt, 6);
++		put_unaligned_le16(hcsum, &pkt[6]);
++		put_unaligned_le32(0, &pkt[8]);
++		send_len = 12;
++	} else {
++		put_unaligned_le16((u16)payload_len, &pkt[0]);
++		put_unaligned_le16(type, &pkt[2]);
++		dcsum = sc2331_boot_checksum(&pkt[8], payload_len);
++		put_unaligned_le16(dcsum, &pkt[4]);
++		hcsum = sc2331_boot_checksum(pkt, 6);
++		put_unaligned_le16(hcsum, &pkt[6]);
++		send_len = 8 + payload_len;
++	}
++
++	reinit_completion(&sdio->dl_rx_ready);
++	ret = sc2331_dl_write_chn(sdio, SC2331_CHN_DL_WR, pkt, send_len);
++	if (ret) {
++		dev_err(&sdio->func->dev, "SDIO DL write type %u failed: %d\n",
++			type, ret);
++		return ret;
++	}
++
++	n = sc2331_dl_read_ack(sdio, ack, sizeof(ack), 3000);
++	if (n < 2)
++		return n < 0 ? n : -EPROTO;
++
++	rep = get_unaligned_be16(ack);
++	if ((rep & ~0x0080) != 0) {
++		dev_err(&sdio->func->dev, "SDIO DL type %u bad ACK %*ph\n",
++			type, min(n, 8), ack);
++		return -EPROTO;
++	}
++	return 0;
++}
++
++static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
++{
++	struct device *dev = &sdio->func->dev;
++	const struct firmware *fw;
++	u8 *pkt, *cali, ack[64];
++	size_t off, num_chunks, total_len;
++	int ret, n;
++
++	ret = request_firmware(&fw, SC2331_FW_MAIN, dev);
++	if (ret) {
++		dev_err(dev, "failed to load %s: %d\n", SC2331_FW_MAIN, ret);
++		return ret;
++	}
++
++	pkt = kmalloc(SC2331_FW_CHUNK + 16, GFP_KERNEL);
++	cali = kzalloc(SC2331_CALI_SIZE, GFP_KERNEL);
++	if (!pkt || !cali) {
++		ret = -ENOMEM;
++		goto out_free;
++	}
++
++	/* Stock cp2-downloader uses fixed 0x0c0000 (24 x 32 KiB) padded with 0xff */
++	total_len = max_t(size_t, SC2331_FW_SIZE,
++			  ALIGN(fw->size, SC2331_FW_CHUNK));
++	num_chunks = total_len / SC2331_FW_CHUNK;
++
++	/* START */
++	put_unaligned_be32(SC2331_FW_ADDR, &pkt[8]);
++	put_unaligned_be32((u32)total_len, &pkt[12]);
++	ret = sc2331_dl_send_pkt(sdio, DL_TYPE_START, pkt, 8, 0);
++	if (ret)
++		goto out_free;
++
++	/* DATA chunks (32 KiB each, 0xff padded past EOF) */
++	for (off = 0; off < total_len; off += SC2331_FW_CHUNK) {
++		size_t copy_len = 0;
++
++		memset(&pkt[8], 0xff, SC2331_FW_CHUNK);
++		if (off < fw->size)
++			copy_len = min_t(size_t, SC2331_FW_CHUNK, fw->size - off);
++		if (copy_len)
++			memcpy(&pkt[8], fw->data + off, copy_len);
++
++		ret = sc2331_dl_send_pkt(sdio, DL_TYPE_DATA, pkt,
++					 SC2331_FW_CHUNK, SC2331_FW_CHUNK);
++		if (ret)
++			goto out_free;
++	}
++
++	/* END */
++	ret = sc2331_dl_send_pkt(sdio, DL_TYPE_END, pkt, 0, 0);
++	if (ret)
++		goto out_free;
++
++	/* Arm boot-ready pulse detector BEFORE EXEC */
++	sdio->fw_pulse_high = false;
++	reinit_completion(&sdio->fw_ready);
++
++	/* EXEC */
++	put_unaligned_be32(SC2331_FW_ADDR, &pkt[8]);
++	ret = sc2331_dl_send_pkt(sdio, DL_TYPE_EXEC, pkt, 4, 0);
++	if (ret)
++		goto out_free;
++
++	dev_info(dev, "Marlin firmware uploaded (%zu B in %zu chunks), waiting ready pulse\n",
++		 fw->size, num_chunks);
++
++	if (!wait_for_completion_timeout(&sdio->fw_ready, msecs_to_jiffies(5000))) {
++		dev_err(dev, "Marlin firmware boot ready pulse timed out (wake_ack=%d)\n",
++			gpiod_get_value_cansleep(sdio->pdata->wake_ack));
++		ret = -ETIMEDOUT;
++		goto out_free;
++	}
++
++	/* Load & send 4096-byte RF config + calibration block on chn 0 */
++	ret = sc2331_load_cali(dev, cali, SC2331_CALI_SIZE);
++	if (ret)
++		goto out_free;
++
++	reinit_completion(&sdio->dl_rx_ready);
++	ret = sc2331_dl_write_chn(sdio, SC2331_CHN_CALI_WR, cali, SC2331_CALI_SIZE);
++	if (ret) {
++		dev_err(dev, "SDIO calibration write failed: %d\n", ret);
++		goto out_free;
++	}
++
++	n = sc2331_dl_read_ack(sdio, ack, sizeof(ack), 3000);
++	if (n < 0) {
++		dev_warn(dev, "calibration ACK timed out (%d), continuing\n", n);
++	} else {
++		dev_info(dev, "Marlin calibration ACK (%d B): %*ph\n",
++			 n, min(n, 8), ack);
++	}
++
++	ret = 0;
++out_free:
++	kfree(cali);
++	kfree(pkt);
++	release_firmware(fw);
++	return ret;
++}
++
++static void sc2331_sdio_rx_work(struct work_struct *work)
++{
++	struct sc2331_sdio *sdio = container_of(work, struct sc2331_sdio, rx_work);
++	int budget = 64;
++
++	while (budget-- > 0 && gpiod_get_value_cansleep(sdio->pdata->data_irq)) {
++		u8 rx_mask = 0;
++		int chn = -1, dlen = 0, ret;
++
++		mutex_lock(&sdio->bus_lock);
++		ret = sc2331_wakeup_locked(sdio);
++		if (ret) {
++			mutex_unlock(&sdio->bus_lock);
++			msleep(20);
++			break;
++		}
++
++		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY, &rx_mask);
++		if (ret || rx_mask == 0 || rx_mask == 0xff) {
++			mutex_unlock(&sdio->bus_lock);
++			break;
++		}
++
++		if (rx_mask & BIT(SC2331_CHN_WIFI_RX0 - 8))
++			chn = SC2331_CHN_WIFI_RX0;
++		else if (rx_mask & BIT(SC2331_CHN_WIFI_RX1 - 8))
++			chn = SC2331_CHN_WIFI_RX1;
++		else
++			chn = 8 + __ffs(rx_mask);
++
++		dlen = sc2331_get_chn_datalen_locked(sdio, chn);
++		if (dlen <= 0 || dlen > SC2331_RX_BUF_SIZE) {
++			dev_warn_ratelimited(&sdio->func->dev,
++					     "SDIO RX chn %d invalid len %d\n",
++					     chn, dlen);
++			mutex_unlock(&sdio->bus_lock);
++			break;
++		}
++
++		sdio_claim_host(sdio->func);
++		ret = sdio_memcpy_fromio(sdio->func, sdio->rx_buf, chn, dlen);
++		sdio_release_host(sdio->func);
++		mutex_unlock(&sdio->bus_lock);
++
++		if (ret) {
++			dev_warn_ratelimited(&sdio->func->dev,
++					     "SDIO RX chn %d read err %d\n",
++					     chn, ret);
++			break;
++		}
++
++		if ((chn == SC2331_CHN_WIFI_RX0 || chn == SC2331_CHN_WIFI_RX1) &&
++		    sdio->wlan) {
++			sc2331_wlan_rx_frame(sdio->wlan, sdio->rx_buf, dlen);
++		} else {
++			dev_dbg(&sdio->func->dev,
++				"flushed non-wifi SDIO chn %d (%d B)\n",
++				chn, dlen);
++		}
++	}
++
++	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
++		queue_work(sdio->wq, &sdio->rx_work);
++}
++
++int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
++			 u8 subtype, const void *data, size_t len)
++{
++	struct sc2331_tx_big_hdr *big_hdr;
++	struct sc2331_msg_hdr *mhdr;
++	size_t head_extra = (type == SC2331_MSG_PKT) ? SC2331_TX_PKT_HEADROOM : 0;
++	size_t msg_unit = ALIGN(sizeof(*mhdr) + head_extra + len, 4);
++	size_t total_len = sizeof(*big_hdr) + msg_unit;
++	size_t aligned_len = ALIGN(total_len, SC2331_TX_ALIGN);
++	unsigned long deadline;
++	int chn = -1, ret;
++	u8 busy;
++
++	if (!sdio->download_fin)
++		return -ENODEV;
++	if (aligned_len > SC2331_TX_BUF_SIZE)
++		return -EMSGSIZE;
++
++	mutex_lock(&sdio->bus_lock);
++
++	ret = sc2331_wakeup_locked(sdio);
++	if (ret)
++		goto out_unlock;
++
++	deadline = jiffies + msecs_to_jiffies(1000);
++	for (;;) {
++		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy);
++		if (!ret && busy != 0xff) {
++			if (!(busy & BIT(0)))
++				chn = 0;
++			else if (!(busy & BIT(1)))
++				chn = 1;
++			else if (!(busy & BIT(2)))
++				chn = 2;
++			if (chn >= 0)
++				break;
++		}
++		if (time_after(jiffies, deadline)) {
++			dev_warn_ratelimited(&sdio->func->dev,
++					     "SDIO TX chn timeout (busy=0x%02x)\n",
++					     busy);
++			ret = -ETIMEDOUT;
++			goto out_unlock;
++		}
++		usleep_range(300, 800);
++	}
++
++	memset(sdio->tx_buf, 0, aligned_len);
++	big_hdr = (struct sc2331_tx_big_hdr *)sdio->tx_buf;
++	mhdr = (struct sc2331_msg_hdr *)(sdio->tx_buf + sizeof(*big_hdr));
++
++	mhdr->type = type;
++	mhdr->mode = mode;
++	mhdr->subtype = subtype;
++	mhdr->len = cpu_to_le16((u16)len);
++
++	if (type == SC2331_MSG_PKT) {
++		put_unaligned_le32(sdio->pkt_seq++, (u8 *)(mhdr + 1));
++	}
++	if (len && data)
++		memcpy((u8 *)(mhdr + 1) + head_extra, data, len);
++
++	big_hdr->mode = mode;
++	big_hdr->msg_num = 1;
++	big_hdr->len = cpu_to_le16((u16)total_len);
++	big_hdr->msg[0] = *mhdr;
++	big_hdr->tx_cnt = cpu_to_le32(sdio->tx_cnt++);
++
++	sdio_claim_host(sdio->func);
++	ret = sdio_memcpy_toio(sdio->func, chn, sdio->tx_buf, aligned_len);
++	sdio_release_host(sdio->func);
++	if (ret)
++		dev_warn_ratelimited(&sdio->func->dev,
++				     "SDIO TX chn %d len %zu err %d\n",
++				     chn, aligned_len, ret);
++
++out_unlock:
++	mutex_unlock(&sdio->bus_lock);
++	return ret;
++}
++
++struct device *sc2331_sdio_dev(struct sc2331_sdio *sdio)
++{
++	return &sdio->func->dev;
++}
++
++void sc2331_sdio_set_wlan(struct sc2331_sdio *sdio, struct sc2331_wlan *wlan)
++{
++	sdio->wlan = wlan;
++}
++
++static void sc2331_sdio_init_work(struct work_struct *work)
++{
++	struct sc2331_sdio *sdio = container_of(work, struct sc2331_sdio, init_work);
++	struct device *dev = &sdio->func->dev;
++	struct sc2331_wlan *wlan;
++	int ret;
++
++	ret = sc2331_upload_fw_and_cali(sdio);
++	if (ret) {
++		dev_err(dev, "SC2331 Stage-2 boot failed: %d\n", ret);
++		return;
++	}
++
++	sdio->download_fin = true;
++	sdio->awake = false;
++
++	wlan = sc2331_wlan_create(sdio);
++	if (IS_ERR(wlan)) {
++		dev_err(dev, "failed to create SC2331 wlan interface: %ld\n",
++			PTR_ERR(wlan));
++		return;
++	}
++	sdio->wlan = wlan;
++
++	/* Drain any pending initial RX event */
++	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
++		queue_work(sdio->wq, &sdio->rx_work);
++
++	dev_info(dev, "SC2331 Marlin Wi-Fi ready!\n");
++}
++
++static int sc2331_sdio_probe(struct sdio_func *func,
++			     const struct sdio_device_id *id)
++{
++	struct device *dev = &func->dev;
++	struct sc2331_platform_data *pdata = sc2331_get_pdata();
++	struct sc2331_sdio *sdio;
++	int ret;
++
++	if (func->num != 1)
++		return -ENODEV;
++	if (!pdata)
++		return -EPROBE_DEFER;
++
++	sdio = devm_kzalloc(dev, sizeof(*sdio), GFP_KERNEL);
++	if (!sdio)
++		return -ENOMEM;
++
++	sdio->func = func;
++	sdio->pdata = pdata;
++	mutex_init(&sdio->bus_lock);
++	spin_lock_init(&sdio->wake_lock);
++	init_completion(&sdio->fw_ready);
++	init_completion(&sdio->dl_rx_ready);
++	init_completion(&sdio->wake_comp);
++	timer_setup(&sdio->sleep_timer, sc2331_sleep_timer_fn, 0);
++	INIT_WORK(&sdio->init_work, sc2331_sdio_init_work);
++	INIT_WORK(&sdio->rx_work, sc2331_sdio_rx_work);
++
++	sdio->tx_buf = devm_kmalloc(dev, SC2331_TX_BUF_SIZE, GFP_KERNEL);
++	sdio->rx_buf = devm_kmalloc(dev, SC2331_RX_BUF_SIZE, GFP_KERNEL);
++	if (!sdio->tx_buf || !sdio->rx_buf)
++		return -ENOMEM;
++
++	sdio->wq = alloc_ordered_workqueue("sc2331_sdio", WQ_MEM_RECLAIM);
++	if (!sdio->wq)
++		return -ENOMEM;
++
++	sdio_set_drvdata(func, sdio);
++
++	sdio_claim_host(func);
++	ret = sdio_enable_func(func);
++	if (!ret)
++		ret = sdio_set_block_size(func, 512);
++	sdio_release_host(func);
++	if (ret) {
++		dev_err(dev, "failed to enable SDIO func 1: %d\n", ret);
++		goto err_wq;
++	}
++
++	sdio->wake_ack_irq = gpiod_to_irq(pdata->wake_ack);
++	if (sdio->wake_ack_irq < 0) {
++		ret = sdio->wake_ack_irq;
++		goto err_disable;
++	}
++	ret = request_threaded_irq(sdio->wake_ack_irq, NULL,
++				   sc2331_wake_ack_isr,
++				   IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
++				   IRQF_ONESHOT,
++				   "sc2331-wake-ack", sdio);
++	if (ret) {
++		dev_err(dev, "failed to request wake_ack IRQ %d: %d\n",
++			sdio->wake_ack_irq, ret);
++		goto err_disable;
++	}
++
++	sdio->data_irq_num = gpiod_to_irq(pdata->data_irq);
++	if (sdio->data_irq_num < 0) {
++		ret = sdio->data_irq_num;
++		goto err_wake_irq;
++	}
++	ret = request_irq(sdio->data_irq_num, sc2331_data_irq_isr,
++			  IRQF_TRIGGER_RISING, "sc2331-data-irq", sdio);
++	if (ret) {
++		dev_err(dev, "failed to request data_irq %d: %d\n",
++			sdio->data_irq_num, ret);
++		goto err_wake_irq;
++	}
++
++	dev_info(dev, "SC2331 SDIO func 1 bound (wake_irq=%d data_irq=%d)\n",
++		 sdio->wake_ack_irq, sdio->data_irq_num);
++
++	schedule_work(&sdio->init_work);
++	return 0;
++
++err_wake_irq:
++	free_irq(sdio->wake_ack_irq, sdio);
++err_disable:
++	sdio_claim_host(func);
++	sdio_disable_func(func);
++	sdio_release_host(func);
++err_wq:
++	destroy_workqueue(sdio->wq);
++	return ret;
++}
++
++static void sc2331_sdio_remove(struct sdio_func *func)
++{
++	struct sc2331_sdio *sdio = sdio_get_drvdata(func);
++
++	cancel_work_sync(&sdio->init_work);
++	if (sdio->wlan) {
++		sc2331_wlan_destroy(sdio->wlan);
++		sdio->wlan = NULL;
++	}
++
++	free_irq(sdio->data_irq_num, sdio);
++	free_irq(sdio->wake_ack_irq, sdio);
++	timer_delete_sync(&sdio->sleep_timer);
++	cancel_work_sync(&sdio->rx_work);
++	destroy_workqueue(sdio->wq);
++
++	sdio_claim_host(func);
++	sdio_disable_func(func);
++	sdio_release_host(func);
++}
++
++static const struct sdio_device_id sc2331_sdio_ids[] = {
++	{ SDIO_DEVICE(SC2331_VENDOR_ID, SC2331_DEVICE_ID) },
++	{ }
++};
++MODULE_DEVICE_TABLE(sdio, sc2331_sdio_ids);
++
++static struct sdio_driver sc2331_sdio_driver = {
++	.name = "sprd-sc2331-sdio",
++	.id_table = sc2331_sdio_ids,
++	.probe = sc2331_sdio_probe,
++	.remove = sc2331_sdio_remove,
++};
++
++int sc2331_sdio_register(void)
++{
++	return sdio_register_driver(&sc2331_sdio_driver);
++}
++
++void sc2331_sdio_unregister(void)
++{
++	sdio_unregister_driver(&sc2331_sdio_driver);
++}
+diff --git a/drivers/net/wireless/sprd/sc2331_wlan.c b/drivers/net/wireless/sprd/sc2331_wlan.c
+new file mode 100644
+index 000000000..e4178fe56
+--- /dev/null
++++ b/drivers/net/wireless/sprd/sc2331_wlan.c
+@@ -0,0 +1,1183 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Spreadtrum SC2331 ("Marlin") cfg80211 & net_device STA driver for Linux 7.x.
++ */
++
++#include <linux/etherdevice.h>
++#include <linux/ieee80211.h>
++#include <linux/if_ether.h>
++#include <linux/inetdevice.h>
++#include <linux/module.h>
++#include <linux/netdevice.h>
++#include <linux/notifier.h>
++#include <linux/skbuff.h>
++#include <linux/slab.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++#include <net/cfg80211.h>
++
++#include "sc2331.h"
++
++#define SC2331_CMD_TIMEOUT_MS		3000
++#define SC2331_OPEN_TIMEOUT_MS		8000
++#define SC2331_SCAN_TIMEOUT_MS		10000
++#define SC2331_TX_QUEUE_MAX		128
++#define SC2331_RSP_BUF_SIZE		1024
++
++#define CHAN2G(_ch, _freq) {				\
++	.band			= NL80211_BAND_2GHZ,	\
++	.center_freq		= (_freq),		\
++	.hw_value		= (_ch),		\
++	.max_power		= 20,			\
++}
++
++#define RATETAB_ENT(_rate, _hw) {			\
++	.bitrate		= (_rate),		\
++	.hw_value		= (_hw),		\
++}
++
++static struct ieee80211_channel sc2331_channels_2ghz[] = {
++	CHAN2G(1, 2412),  CHAN2G(2, 2417),  CHAN2G(3, 2422),  CHAN2G(4, 2427),
++	CHAN2G(5, 2432),  CHAN2G(6, 2437),  CHAN2G(7, 2442),  CHAN2G(8, 2447),
++	CHAN2G(9, 2452),  CHAN2G(10, 2457), CHAN2G(11, 2462), CHAN2G(12, 2467),
++	CHAN2G(13, 2472),
++};
++
++static struct ieee80211_rate sc2331_rates_2ghz[] = {
++	RATETAB_ENT(10, 0x01),  RATETAB_ENT(20, 0x02),
++	RATETAB_ENT(55, 0x05),  RATETAB_ENT(110, 0x0b),
++	RATETAB_ENT(60, 0x06),  RATETAB_ENT(90, 0x09),
++	RATETAB_ENT(120, 0x0c), RATETAB_ENT(180, 0x12),
++	RATETAB_ENT(240, 0x18), RATETAB_ENT(360, 0x24),
++	RATETAB_ENT(480, 0x30), RATETAB_ENT(540, 0x36),
++};
++
++static struct ieee80211_supported_band sc2331_band_2ghz = {
++	.band		= NL80211_BAND_2GHZ,
++	.channels	= sc2331_channels_2ghz,
++	.n_channels	= ARRAY_SIZE(sc2331_channels_2ghz),
++	.bitrates	= sc2331_rates_2ghz,
++	.n_bitrates	= ARRAY_SIZE(sc2331_rates_2ghz),
++	.ht_cap = {
++		.ht_supported	= true,
++		.cap		= IEEE80211_HT_CAP_SGI_20 |
++				  IEEE80211_HT_CAP_MAX_AMSDU,
++		.ampdu_factor	= IEEE80211_HT_MAX_AMPDU_64K,
++		.ampdu_density	= IEEE80211_HT_MPDU_DENSITY_NONE,
++		.mcs = {
++			.rx_mask = { 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
++			.tx_params = IEEE80211_HT_MCS_TX_DEFINED,
++		},
++	},
++};
++
++static const u32 sc2331_cipher_suites[] = {
++	WLAN_CIPHER_SUITE_WEP40,
++	WLAN_CIPHER_SUITE_WEP104,
++	WLAN_CIPHER_SUITE_TKIP,
++	WLAN_CIPHER_SUITE_CCMP,
++};
++
++enum sc2331_conn_state {
++	SC2331_DISCONNECTED = 0,
++	SC2331_CONNECTING,
++	SC2331_CONNECTED,
++};
++
++struct sc2331_wlan {
++	struct sc2331_sdio *sdio;
++	struct wiphy *wiphy;
++	struct net_device *ndev;
++	struct wireless_dev wdev;
++
++	struct mutex state_lock;
++	bool mac_open;
++	enum sc2331_conn_state conn_state;
++	bool local_disconn;
++	u8 bssid[ETH_ALEN];
++	u8 ssid[IEEE80211_MAX_SSID_LEN];
++	size_t ssid_len;
++
++	struct cfg80211_scan_request *scan_req;
++	struct delayed_work scan_timeout_work;
++
++	/* Synchronous command/response tracking */
++	struct mutex cmd_lock;
++	spinlock_t rsp_lock;
++	struct completion cmd_comp;
++	u8 cmd_expected;
++	u8 rsp_subtype;
++	u16 rsp_len;
++	u8 rsp_buf[SC2331_RSP_BUF_SIZE];
++
++	/* Asynchronous TX skb queue */
++	struct sk_buff_head tx_q;
++	struct workqueue_struct *tx_wq;
++	struct work_struct tx_work;
++
++	struct notifier_block inetaddr_nb;
++	struct work_struct ip_work;
++	u8 ipv4_addr[4];
++};
++
++/* Firmware command payloads (packed, little-endian) */
++struct sc2331_cmd_mac_open {
++	__le16 mode;
++	u8 mac[ETH_ALEN];
++} __packed;
++
++struct sc2331_cmd_mac_close {
++	u8 mode;
++} __packed;
++
++struct sc2331_cmd_add_key {
++	u8 mac[ETH_ALEN];
++	u8 keyseq[8];
++	u8 pairwise;
++	u8 cipher_type;
++	u8 key_index;
++	u8 key_len;
++	u8 value[];
++} __packed;
++
++struct sc2331_cmd_del_key {
++	u8 key_index;
++	u8 pairwise;
++	u8 mac[ETH_ALEN];
++} __packed;
++
++struct sc2331_cmd_pmksa {
++	u8 bssid[ETH_ALEN];
++	u8 pmkid[WLAN_PMKID_LEN];
++} __packed;
++
++struct sc2331_cmd_wps_ie {
++	u8 type;
++	u8 len;
++	u8 value[];
++} __packed;
++
++static int sc2331_cmd_send_recv(struct sc2331_wlan *wlan, u8 subtype,
++				const void *data, size_t len,
++				void *rsp_out, size_t *rsp_len_io,
++				unsigned int timeout_ms)
++{
++	struct device *dev = sc2331_sdio_dev(wlan->sdio);
++	unsigned long flags;
++	int ret;
++
++	mutex_lock(&wlan->cmd_lock);
++
++	spin_lock_irqsave(&wlan->rsp_lock, flags);
++	wlan->cmd_expected = subtype;
++	wlan->rsp_subtype = 0;
++	wlan->rsp_len = 0;
++	reinit_completion(&wlan->cmd_comp);
++	spin_unlock_irqrestore(&wlan->rsp_lock, flags);
++
++	ret = sc2331_sdio_send_msg(wlan->sdio, 0, SC2331_MSG_CMD, subtype,
++				   data, len);
++	if (ret) {
++		dev_err(dev, "cmd %u send failed: %d\n", subtype, ret);
++		goto out;
++	}
++
++	if (!wait_for_completion_timeout(&wlan->cmd_comp,
++					 msecs_to_jiffies(timeout_ms))) {
++		dev_err(dev, "cmd %u response timeout\n", subtype);
++		ret = -ETIMEDOUT;
++		goto out;
++	}
++
++	spin_lock_irqsave(&wlan->rsp_lock, flags);
++	if (wlan->rsp_subtype != subtype) {
++		dev_warn(dev, "cmd %u got mismatched rsp %u\n",
++			 subtype, wlan->rsp_subtype);
++		ret = -EPROTO;
++	} else {
++		if (rsp_out && rsp_len_io) {
++			size_t copy = min_t(size_t, *rsp_len_io, wlan->rsp_len);
++
++			memcpy(rsp_out, wlan->rsp_buf, copy);
++			*rsp_len_io = copy;
++		}
++		ret = 0;
++	}
++	wlan->cmd_expected = 0;
++	spin_unlock_irqrestore(&wlan->rsp_lock, flags);
++
++out:
++	mutex_unlock(&wlan->cmd_lock);
++	return ret;
++}
++
++static int sc2331_cmd_u32(struct sc2331_wlan *wlan, u8 subtype, u32 val)
++{
++	__le32 v = cpu_to_le32(val);
++
++	return sc2331_cmd_send_recv(wlan, subtype, &v, sizeof(v),
++				    NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++}
++
++static int sc2331_map_cipher(u32 suite)
++{
++	switch (suite) {
++	case 0:
++		return SC2331_CIPHER_NONE;
++	case WLAN_CIPHER_SUITE_WEP40:
++		return SC2331_CIPHER_WEP40;
++	case WLAN_CIPHER_SUITE_WEP104:
++		return SC2331_CIPHER_WEP104;
++	case WLAN_CIPHER_SUITE_TKIP:
++		return SC2331_CIPHER_TKIP;
++	case WLAN_CIPHER_SUITE_CCMP:
++		return SC2331_CIPHER_CCMP;
++	default:
++		return -EOPNOTSUPP;
++	}
++}
++
++static void sc2331_finish_scan(struct sc2331_wlan *wlan, bool aborted)
++{
++	struct cfg80211_scan_request *req;
++
++	mutex_lock(&wlan->state_lock);
++	req = wlan->scan_req;
++	wlan->scan_req = NULL;
++	mutex_unlock(&wlan->state_lock);
++
++	if (req) {
++		struct cfg80211_scan_info info = {
++			.aborted = aborted,
++		};
++
++		cancel_delayed_work(&wlan->scan_timeout_work);
++		cfg80211_scan_done(req, &info);
++	}
++}
++
++static void sc2331_scan_timeout_work(struct work_struct *work)
++{
++	struct sc2331_wlan *wlan = container_of(to_delayed_work(work),
++						struct sc2331_wlan,
++						scan_timeout_work);
++
++	dev_warn(sc2331_sdio_dev(wlan->sdio), "scan timed out\n");
++	sc2331_finish_scan(wlan, true);
++}
++
++static void sc2331_handle_scan_frame(struct sc2331_wlan *wlan,
++				     const u8 *data, size_t len)
++{
++	const struct sc2331_event_scan_rsp *ev;
++	struct ieee80211_channel *chan;
++	struct cfg80211_bss *bss;
++	u16 ch, flen;
++	s16 sig_dbm;
++	int freq;
++
++	if (len < sizeof(*ev))
++		return;
++	ev = (const struct sc2331_event_scan_rsp *)data;
++
++	if (ev->ops == 1) {
++		sc2331_finish_scan(wlan, false);
++		return;
++	}
++	if (ev->ops != 0)
++		return;
++
++	flen = le16_to_cpu(ev->frame_len);
++	if (flen < 37 || sizeof(*ev) + flen > len)
++		return;
++
++	ch = le16_to_cpu(ev->channel);
++	sig_dbm = (s16)le16_to_cpu(ev->signal);
++	freq = ieee80211_channel_to_frequency(ch, NL80211_BAND_2GHZ);
++	chan = ieee80211_get_channel(wlan->wiphy, freq);
++	if (!chan)
++		return;
++
++	bss = cfg80211_inform_bss_frame(wlan->wiphy, chan,
++					(struct ieee80211_mgmt *)(ev + 1),
++					flen, (s32)sig_dbm * 100, GFP_KERNEL);
++	if (bss)
++		cfg80211_put_bss(wlan->wiphy, bss);
++}
++
++static void sc2331_handle_connect_event(struct sc2331_wlan *wlan,
++					const u8 *data, size_t len)
++{
++	struct device *dev = sc2331_sdio_dev(wlan->sdio);
++	const u8 *p, *bssid_ptr, *req_ie = NULL, *resp_ie = NULL;
++	size_t left, req_ie_len = 0, resp_ie_len = 0;
++	u16 bssid_len;
++	u8 status_code;
++	enum sc2331_conn_state prev;
++
++	if (len < 3 || data[0] != 1)
++		goto fail;
++
++	status_code = data[2];
++	if (status_code != 0) {
++		dev_info(dev, "connect failed (status=%u)\n", status_code);
++		goto fail;
++	}
++
++	p = data + 3;
++	left = len - 3;
++	if (left < 2)
++		goto fail;
++
++	bssid_len = get_unaligned_le16(p);
++	p += 2;
++	left -= 2;
++	if (bssid_len != ETH_ALEN || left < ETH_ALEN)
++		goto fail;
++	bssid_ptr = p;
++	p += bssid_len;
++	left -= bssid_len;
++
++	if (left >= 1) {
++		req_ie_len = *p++;
++		left--;
++		if (req_ie_len <= left) {
++			req_ie = p;
++			p += req_ie_len;
++			left -= req_ie_len;
++		} else {
++			req_ie_len = 0;
++		}
++	}
++
++	if (left >= 2) {
++		resp_ie_len = get_unaligned_le16(p);
++		p += 2;
++		left -= 2;
++		if (resp_ie_len > left)
++			resp_ie_len = left;
++		resp_ie = p;
++	}
++
++	mutex_lock(&wlan->state_lock);
++	prev = wlan->conn_state;
++	memcpy(wlan->bssid, bssid_ptr, ETH_ALEN);
++	wlan->conn_state = SC2331_CONNECTED;
++	wlan->local_disconn = false;
++	mutex_unlock(&wlan->state_lock);
++
++	if (prev == SC2331_CONNECTING) {
++		cfg80211_connect_result(wlan->ndev, bssid_ptr,
++					req_ie, req_ie_len,
++					resp_ie, resp_ie_len,
++					WLAN_STATUS_SUCCESS, GFP_KERNEL);
++	}
++	netif_carrier_on(wlan->ndev);
++	netif_wake_queue(wlan->ndev);
++	dev_info(dev, "connected to %pM\n", bssid_ptr);
++	return;
++
++fail:
++	mutex_lock(&wlan->state_lock);
++	prev = wlan->conn_state;
++	wlan->conn_state = SC2331_DISCONNECTED;
++	mutex_unlock(&wlan->state_lock);
++
++	if (prev == SC2331_CONNECTING) {
++		cfg80211_connect_result(wlan->ndev, wlan->bssid,
++					NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE,
++					GFP_KERNEL);
++	} else if (prev == SC2331_CONNECTED) {
++		cfg80211_disconnected(wlan->ndev, WLAN_REASON_UNSPECIFIED,
++				      NULL, 0, false, GFP_KERNEL);
++	}
++	netif_carrier_off(wlan->ndev);
++}
++
++static void sc2331_handle_disconnect_event(struct sc2331_wlan *wlan,
++					   const u8 *data, size_t len)
++{
++	u16 reason = len >= 2 ? get_unaligned_le16(data) : WLAN_REASON_UNSPECIFIED;
++	enum sc2331_conn_state prev;
++	bool local;
++
++	mutex_lock(&wlan->state_lock);
++	prev = wlan->conn_state;
++	local = wlan->local_disconn;
++	wlan->conn_state = SC2331_DISCONNECTED;
++	wlan->local_disconn = false;
++	mutex_unlock(&wlan->state_lock);
++
++	if (prev == SC2331_CONNECTING) {
++		cfg80211_connect_result(wlan->ndev, wlan->bssid,
++					NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE,
++					GFP_KERNEL);
++	} else if (prev == SC2331_CONNECTED) {
++		cfg80211_disconnected(wlan->ndev, reason, NULL, 0,
++				      local, GFP_KERNEL);
++	}
++	netif_carrier_off(wlan->ndev);
++}
++
++static void sc2331_handle_rx_pkt(struct sc2331_wlan *wlan,
++				 const u8 *data, size_t len)
++{
++	struct net_device *ndev = wlan->ndev;
++	struct sk_buff *skb;
++
++	if (!len || !ndev)
++		return;
++
++	skb = netdev_alloc_skb_ip_align(ndev, len);
++	if (!skb) {
++		ndev->stats.rx_dropped++;
++		return;
++	}
++
++	skb_put_data(skb, data, len);
++	skb->protocol = eth_type_trans(skb, ndev);
++	ndev->stats.rx_packets++;
++	ndev->stats.rx_bytes += len;
++	netif_rx(skb);
++}
++
++void sc2331_wlan_rx_frame(struct sc2331_wlan *wlan, const u8 *buf, size_t len)
++{
++	size_t pos = 8;
++
++	if (len <= 8)
++		return;
++
++	while (pos + sizeof(struct sc2331_msg_hdr) <= len) {
++		const struct sc2331_msg_hdr *hdr =
++			(const struct sc2331_msg_hdr *)(buf + pos);
++		const u8 *payload;
++		u16 mlen;
++
++		if (hdr->type == 0x7f || hdr->subtype == 0xff)
++			break;
++
++		mlen = le16_to_cpu(hdr->len);
++		if (pos + sizeof(*hdr) + mlen > len)
++			break;
++
++		payload = buf + pos + sizeof(*hdr);
++
++		switch (hdr->type) {
++		case SC2331_MSG_PKT:
++			if (mlen > hdr->subtype)
++				sc2331_handle_rx_pkt(wlan,
++						     payload + hdr->subtype,
++						     mlen - hdr->subtype);
++			break;
++
++		case SC2331_MSG_RSP: {
++			unsigned long flags;
++			size_t copy = min_t(size_t, mlen, sizeof(wlan->rsp_buf));
++
++			spin_lock_irqsave(&wlan->rsp_lock, flags);
++			wlan->rsp_subtype = hdr->subtype;
++			wlan->rsp_len = (u16)copy;
++			if (copy)
++				memcpy(wlan->rsp_buf, payload, copy);
++			if (wlan->cmd_expected == hdr->subtype)
++				complete(&wlan->cmd_comp);
++			spin_unlock_irqrestore(&wlan->rsp_lock, flags);
++			break;
++		}
++
++		case SC2331_MSG_CMD:
++			switch (hdr->subtype) {
++			case WIFI_EVENT_REPORT_SCAN_FRAME:
++				sc2331_handle_scan_frame(wlan, payload, mlen);
++				break;
++			case WIFI_EVENT_SCANDONE:
++				sc2331_finish_scan(wlan, false);
++				break;
++			case WIFI_EVENT_CONNECT:
++				sc2331_handle_connect_event(wlan, payload, mlen);
++				break;
++			case WIFI_EVENT_DISCONNECT:
++				sc2331_handle_disconnect_event(wlan, payload, mlen);
++				break;
++			case WIFI_EVENT_REPORT_MIC_FAIL:
++				if (mlen >= 2)
++					cfg80211_michael_mic_failure(
++						wlan->ndev, wlan->bssid,
++						payload[1] ? NL80211_KEYTYPE_GROUP :
++							     NL80211_KEYTYPE_PAIRWISE,
++						payload[0], NULL, GFP_KERNEL);
++				break;
++			default:
++				break;
++			}
++			break;
++
++		default:
++			return;
++		}
++
++		pos += sizeof(*hdr) + ALIGN(mlen, 4);
++	}
++}
++
++static void sc2331_tx_work(struct work_struct *work)
++{
++	struct sc2331_wlan *wlan = container_of(work, struct sc2331_wlan, tx_work);
++	struct sk_buff *skb;
++
++	while ((skb = skb_dequeue(&wlan->tx_q)) != NULL) {
++		int ret = sc2331_sdio_send_msg(wlan->sdio, 0, SC2331_MSG_PKT, 0,
++					       skb->data, skb->len);
++		if (ret) {
++			wlan->ndev->stats.tx_errors++;
++		} else {
++			wlan->ndev->stats.tx_packets++;
++			wlan->ndev->stats.tx_bytes += skb->len;
++		}
++		dev_kfree_skb(skb);
++
++		if (netif_queue_stopped(wlan->ndev) &&
++		    skb_queue_len(&wlan->tx_q) < SC2331_TX_QUEUE_MAX / 2)
++			netif_wake_queue(wlan->ndev);
++	}
++}
++
++static int sc2331_ensure_mac_open(struct sc2331_wlan *wlan)
++{
++	struct sc2331_cmd_mac_open cmd;
++	int ret;
++
++	mutex_lock(&wlan->state_lock);
++	if (wlan->mac_open) {
++		mutex_unlock(&wlan->state_lock);
++		return 0;
++	}
++	mutex_unlock(&wlan->state_lock);
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.mode = cpu_to_le16(SC2331_MODE_STA);
++	memcpy(cmd.mac, wlan->ndev->dev_addr, ETH_ALEN);
++
++	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_DEV_OPEN, &cmd,
++				   sizeof(cmd), NULL, NULL,
++				   SC2331_OPEN_TIMEOUT_MS);
++	if (!ret) {
++		mutex_lock(&wlan->state_lock);
++		wlan->mac_open = true;
++		mutex_unlock(&wlan->state_lock);
++	}
++	return ret;
++}
++
++/* net_device_ops */
++static int sc2331_ndo_open(struct net_device *ndev)
++{
++	struct sc2331_wlan *wlan = *(struct sc2331_wlan **)netdev_priv(ndev);
++	int ret;
++
++	ret = sc2331_ensure_mac_open(wlan);
++	if (ret) {
++		netdev_err(ndev, "WIFI_CMD_SET_DEV_OPEN failed: %d\n", ret);
++		return ret;
++	}
++
++	netif_start_queue(ndev);
++	return 0;
++}
++
++static int sc2331_ndo_stop(struct net_device *ndev)
++{
++	struct sc2331_wlan *wlan = *(struct sc2331_wlan **)netdev_priv(ndev);
++	struct sc2331_cmd_mac_close cmd = { .mode = SC2331_MODE_STA };
++	bool was_open;
++
++	netif_stop_queue(ndev);
++	netif_carrier_off(ndev);
++	sc2331_finish_scan(wlan, true);
++	skb_queue_purge(&wlan->tx_q);
++
++	mutex_lock(&wlan->state_lock);
++	was_open = wlan->mac_open;
++	wlan->mac_open = false;
++	wlan->conn_state = SC2331_DISCONNECTED;
++	mutex_unlock(&wlan->state_lock);
++
++	if (was_open)
++		sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_DEV_CLOSE, &cmd,
++				     sizeof(cmd), NULL, NULL,
++				     SC2331_CMD_TIMEOUT_MS);
++	return 0;
++}
++
++static netdev_tx_t sc2331_ndo_start_xmit(struct sk_buff *skb,
++					 struct net_device *ndev)
++{
++	struct sc2331_wlan *wlan = *(struct sc2331_wlan **)netdev_priv(ndev);
++
++	if (skb->len > SC2331_TX_BUF_SIZE - 128) {
++		dev_kfree_skb(skb);
++		ndev->stats.tx_dropped++;
++		return NETDEV_TX_OK;
++	}
++
++	skb_queue_tail(&wlan->tx_q, skb);
++	if (skb_queue_len(&wlan->tx_q) >= SC2331_TX_QUEUE_MAX)
++		netif_stop_queue(ndev);
++
++	queue_work(wlan->tx_wq, &wlan->tx_work);
++	return NETDEV_TX_OK;
++}
++
++static const struct net_device_ops sc2331_netdev_ops = {
++	.ndo_open		= sc2331_ndo_open,
++	.ndo_stop		= sc2331_ndo_stop,
++	.ndo_start_xmit		= sc2331_ndo_start_xmit,
++	.ndo_set_mac_address	= eth_mac_addr,
++};
++
++/* cfg80211_ops (Linux 7.x signatures) */
++static int sc2331_cfg_change_iface(struct wiphy *wiphy, struct net_device *dev,
++				   enum nl80211_iftype type,
++				   struct vif_params *params)
++{
++	if (type != NL80211_IFTYPE_STATION)
++		return -EOPNOTSUPP;
++	dev->ieee80211_ptr->iftype = type;
++	return 0;
++}
++
++static int sc2331_cfg_scan(struct wiphy *wiphy,
++			   struct cfg80211_scan_request *request)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	u8 *buf, *p;
++	u8 ch_list[16] = {};
++	size_t ssid_bytes = 0, total, i, nch = 0;
++	int ret;
++
++	ret = sc2331_ensure_mac_open(wlan);
++	if (ret)
++		return ret;
++
++	mutex_lock(&wlan->state_lock);
++	if (wlan->scan_req) {
++		mutex_unlock(&wlan->state_lock);
++		return -EBUSY;
++	}
++	wlan->scan_req = request;
++	mutex_unlock(&wlan->state_lock);
++
++	if (request->ie_len > 0 && request->ie_len <= 255) {
++		struct sc2331_cmd_wps_ie *ie_cmd;
++
++		ie_cmd = kmalloc(sizeof(*ie_cmd) + request->ie_len, GFP_KERNEL);
++		if (ie_cmd) {
++			ie_cmd->type = SC2331_WPS_REQ_IE;
++			ie_cmd->len = (u8)request->ie_len;
++			memcpy(ie_cmd->value, request->ie, request->ie_len);
++			sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_WPS_IE, ie_cmd,
++					     sizeof(*ie_cmd) + request->ie_len,
++					     NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++			kfree(ie_cmd);
++		}
++	}
++
++	for (i = 0; i < request->n_channels && nch < 14; i++) {
++		u16 ch = request->channels[i]->hw_value;
++
++		if (ch >= 1 && ch <= 14)
++			ch_list[++nch] = (u8)ch;
++	}
++	ch_list[0] = (u8)nch;
++
++	for (i = 0; i < min_t(size_t, request->n_ssids, 9); i++) {
++		if (request->ssids[i].ssid_len > 0)
++			ssid_bytes += 1 + request->ssids[i].ssid_len;
++	}
++
++	total = (nch + 1) + sizeof(__le32) + ssid_bytes;
++	buf = kzalloc(total, GFP_KERNEL);
++	if (!buf) {
++		ret = -ENOMEM;
++		goto err_clear;
++	}
++
++	p = buf;
++	memcpy(p, ch_list, nch + 1);
++	p += nch + 1;
++	put_unaligned_le32((u32)ssid_bytes, p);
++	p += sizeof(__le32);
++	for (i = 0; i < min_t(size_t, request->n_ssids, 9); i++) {
++		u8 slen = request->ssids[i].ssid_len;
++
++		if (!slen)
++			continue;
++		*p++ = slen;
++		memcpy(p, request->ssids[i].ssid, slen);
++		p += slen;
++	}
++
++	schedule_delayed_work(&wlan->scan_timeout_work,
++			      msecs_to_jiffies(SC2331_SCAN_TIMEOUT_MS));
++
++	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_SCAN, buf, total,
++				   NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++	kfree(buf);
++	if (ret) {
++		cancel_delayed_work_sync(&wlan->scan_timeout_work);
++		goto err_clear;
++	}
++
++	return 0;
++
++err_clear:
++	mutex_lock(&wlan->state_lock);
++	wlan->scan_req = NULL;
++	mutex_unlock(&wlan->state_lock);
++	return ret;
++}
++
++static void sc2331_cfg_abort_scan(struct wiphy *wiphy, struct wireless_dev *wdev)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++
++	sc2331_finish_scan(wlan, true);
++}
++
++static int sc2331_cfg_connect(struct wiphy *wiphy, struct net_device *ndev,
++			      struct cfg80211_connect_params *sme)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	bool is_wep = (sme->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP40 ||
++		       sme->crypto.cipher_group == WLAN_CIPHER_SUITE_WEP104);
++	u32 auth_type = SC2331_AUTH_OPEN;
++	int cipher, ret;
++	u8 psk_buf[2 + 32];
++	u8 essid_buf[2 + IEEE80211_MAX_SSID_LEN];
++
++	ret = sc2331_ensure_mac_open(wlan);
++	if (ret)
++		return ret;
++
++	/* 1. WPA version */
++	ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_WPA_VERSION,
++			     sme->crypto.wpa_versions);
++	if (ret)
++		return ret;
++
++	/* 2. Auth type */
++	if (sme->auth_type == NL80211_AUTHTYPE_SHARED_KEY ||
++	    (sme->auth_type == NL80211_AUTHTYPE_AUTOMATIC && is_wep))
++		auth_type = SC2331_AUTH_SHARED;
++	ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_AUTH_TYPE, auth_type);
++	if (ret)
++		return ret;
++
++	/* 3. Pairwise cipher */
++	if (sme->crypto.n_ciphers_pairwise > 0) {
++		cipher = sc2331_map_cipher(sme->crypto.ciphers_pairwise[0]);
++		if (cipher < 0)
++			return cipher;
++		ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_PAIRWISE_CIPHER,
++				     (u32)cipher);
++		if (ret)
++			return ret;
++	}
++
++	/* 4. Group cipher */
++	cipher = sc2331_map_cipher(sme->crypto.cipher_group);
++	if (cipher < 0)
++		return cipher;
++	ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_GROUP_CIPHER, (u32)cipher);
++	if (ret)
++		return ret;
++
++	/* 5. Auth type again (firmware quirk preserved from vendor driver) */
++	ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_AUTH_TYPE, auth_type);
++	if (ret)
++		return ret;
++
++	/* 6. AKM suite */
++	if (sme->crypto.n_akm_suites > 0) {
++		u32 akm = 0;
++
++		switch (sme->crypto.akm_suites[0]) {
++		case WLAN_AKM_SUITE_PSK:
++			akm = SC2331_AKM_PSK;
++			break;
++		case WLAN_AKM_SUITE_8021X:
++			akm = SC2331_AKM_8021X;
++			break;
++		case WLAN_AKM_SUITE_FT_8021X:
++			akm = SC2331_AKM_FT_8021X;
++			break;
++		case WLAN_AKM_SUITE_FT_PSK:
++			akm = SC2331_AKM_FT_PSK;
++			break;
++		default:
++			akm = SC2331_AKM_PSK;
++			break;
++		}
++		ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_AKM_SUITE, akm);
++		if (ret)
++			return ret;
++	}
++
++	/* 7. PSK / WEP key */
++	if (!is_wep) {
++		u16 klen = min_t(size_t, sme->key_len, 32);
++
++		put_unaligned_le16(klen, psk_buf);
++		if (klen && sme->key)
++			memcpy(&psk_buf[2], sme->key, klen);
++		ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_PSK, psk_buf,
++					   2 + klen, NULL, NULL,
++					   SC2331_CMD_TIMEOUT_MS);
++		if (ret)
++			return ret;
++	}
++
++	/* 8. Channel */
++	if (sme->channel) {
++		u32 ch = ieee80211_frequency_to_channel(sme->channel->center_freq);
++
++		ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_CHANNEL, ch);
++		if (ret)
++			return ret;
++	}
++
++	/* 9. BSSID */
++	if (sme->bssid) {
++		ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_BSSID, sme->bssid,
++					   ETH_ALEN, NULL, NULL,
++					   SC2331_CMD_TIMEOUT_MS);
++		if (ret)
++			return ret;
++		memcpy(wlan->bssid, sme->bssid, ETH_ALEN);
++	} else {
++		eth_zero_addr(wlan->bssid);
++	}
++
++	/* 10. ESSID (triggers association in firmware) */
++	if (!sme->ssid || !sme->ssid_len || sme->ssid_len > IEEE80211_MAX_SSID_LEN)
++		return -EINVAL;
++
++	mutex_lock(&wlan->state_lock);
++	memcpy(wlan->ssid, sme->ssid, sme->ssid_len);
++	wlan->ssid_len = sme->ssid_len;
++	wlan->conn_state = SC2331_CONNECTING;
++	wlan->local_disconn = false;
++	mutex_unlock(&wlan->state_lock);
++
++	put_unaligned_le16((u16)sme->ssid_len, essid_buf);
++	memcpy(&essid_buf[2], sme->ssid, sme->ssid_len);
++	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_ESSID, essid_buf,
++				   2 + sme->ssid_len, NULL, NULL,
++				   SC2331_CMD_TIMEOUT_MS);
++	if (ret) {
++		mutex_lock(&wlan->state_lock);
++		wlan->conn_state = SC2331_DISCONNECTED;
++		mutex_unlock(&wlan->state_lock);
++	}
++	return ret;
++}
++
++static int sc2331_cfg_disconnect(struct wiphy *wiphy, struct net_device *ndev,
++				 u16 reason_code)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	__le16 reason = cpu_to_le16(reason_code);
++
++	mutex_lock(&wlan->state_lock);
++	wlan->local_disconn = true;
++	mutex_unlock(&wlan->state_lock);
++
++	return sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_DISCONNECT, &reason,
++				    sizeof(reason), NULL, NULL,
++				    SC2331_CMD_TIMEOUT_MS);
++}
++
++static int sc2331_cfg_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			      int link_id, u8 key_index, bool pairwise,
++			      const u8 *mac_addr, struct key_params *params)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	struct sc2331_cmd_add_key *cmd;
++	int cipher, ret;
++	size_t total;
++
++	cipher = sc2331_map_cipher(params->cipher);
++	if (cipher < 0)
++		return cipher;
++
++	total = sizeof(*cmd) + params->key_len;
++	cmd = kzalloc(total, GFP_KERNEL);
++	if (!cmd)
++		return -ENOMEM;
++
++	if (mac_addr)
++		memcpy(cmd->mac, mac_addr, ETH_ALEN);
++	if (params->seq && params->seq_len)
++		memcpy(cmd->keyseq, params->seq,
++		       min_t(size_t, params->seq_len, sizeof(cmd->keyseq)));
++	cmd->pairwise = pairwise ? 1 : 0;
++	cmd->cipher_type = (u8)cipher;
++	cmd->key_index = key_index;
++	cmd->key_len = (u8)params->key_len;
++	if (params->key && params->key_len)
++		memcpy(cmd->value, params->key, params->key_len);
++
++	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_KEY_ADD, cmd, total,
++				   NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++	kfree(cmd);
++	return ret;
++}
++
++static int sc2331_cfg_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++			      int link_id, u8 key_index, bool pairwise,
++			      const u8 *mac_addr)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	struct sc2331_cmd_del_key cmd = {};
++
++	cmd.key_index = key_index;
++	cmd.pairwise = pairwise ? 1 : 0;
++	if (mac_addr)
++		memcpy(cmd.mac, mac_addr, ETH_ALEN);
++
++	return sc2331_cmd_send_recv(wlan, WIFI_CMD_KEY_DEL, &cmd, sizeof(cmd),
++				    NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++}
++
++static int sc2331_cfg_set_default_key(struct wiphy *wiphy,
++				      struct net_device *netdev, int link_id,
++				      u8 key_index, bool unicast, bool multicast)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++
++	return sc2331_cmd_u32(wlan, WIFI_CMD_KEY_SET, key_index);
++}
++
++static int sc2331_cfg_get_station(struct wiphy *wiphy, struct wireless_dev *wdev,
++				  const u8 *mac, struct station_info *sinfo)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	u8 rsp[8] = {};
++	size_t rlen = sizeof(rsp);
++	int ret;
++
++	if (wlan->conn_state != SC2331_CONNECTED)
++		return -ENOENT;
++
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES) |
++			 BIT_ULL(NL80211_STA_INFO_TX_PACKETS) |
++			 BIT_ULL(NL80211_STA_INFO_RX_BYTES) |
++			 BIT_ULL(NL80211_STA_INFO_RX_PACKETS);
++	sinfo->tx_bytes = wlan->ndev->stats.tx_bytes;
++	sinfo->tx_packets = wlan->ndev->stats.tx_packets;
++	sinfo->rx_bytes = wlan->ndev->stats.rx_bytes;
++	sinfo->rx_packets = wlan->ndev->stats.rx_packets;
++
++	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_GET_RSSI, NULL, 0,
++				   rsp, &rlen, SC2331_CMD_TIMEOUT_MS);
++	if (!ret && rlen >= 8) {
++		u32 raw = get_unaligned_le32(&rsp[4]);
++
++		sinfo->signal = (s8)(raw & 0xff);
++		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
++	}
++	return 0;
++}
++
++static int sc2331_cfg_set_pmksa(struct wiphy *wiphy, struct net_device *netdev,
++				struct cfg80211_pmksa *pmksa)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	struct sc2331_cmd_pmksa cmd = {};
++
++	if (pmksa->bssid)
++		memcpy(cmd.bssid, pmksa->bssid, ETH_ALEN);
++	if (pmksa->pmkid)
++		memcpy(cmd.pmkid, pmksa->pmkid, WLAN_PMKID_LEN);
++	return sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_PMKSA, &cmd, sizeof(cmd),
++				    NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++}
++
++static int sc2331_cfg_del_pmksa(struct wiphy *wiphy, struct net_device *netdev,
++				struct cfg80211_pmksa *pmksa)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	struct sc2331_cmd_pmksa cmd = {};
++
++	if (pmksa->bssid)
++		memcpy(cmd.bssid, pmksa->bssid, ETH_ALEN);
++	if (pmksa->pmkid)
++		memcpy(cmd.pmkid, pmksa->pmkid, WLAN_PMKID_LEN);
++	return sc2331_cmd_send_recv(wlan, WIFI_CMD_DEL_PMKSA, &cmd, sizeof(cmd),
++				    NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++}
++
++static int sc2331_cfg_flush_pmksa(struct wiphy *wiphy, struct net_device *netdev)
++{
++	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
++	struct sc2331_cmd_pmksa cmd = {};
++
++	memcpy(cmd.bssid, wlan->bssid, ETH_ALEN);
++	return sc2331_cmd_send_recv(wlan, WIFI_CMD_FLUSH_PMKSA, &cmd, sizeof(cmd),
++				    NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++}
++
++static const struct cfg80211_ops sc2331_cfg_ops = {
++	.change_virtual_intf	= sc2331_cfg_change_iface,
++	.scan			= sc2331_cfg_scan,
++	.abort_scan		= sc2331_cfg_abort_scan,
++	.connect		= sc2331_cfg_connect,
++	.disconnect		= sc2331_cfg_disconnect,
++	.add_key		= sc2331_cfg_add_key,
++	.del_key		= sc2331_cfg_del_key,
++	.set_default_key	= sc2331_cfg_set_default_key,
++	.get_station		= sc2331_cfg_get_station,
++	.set_pmksa		= sc2331_cfg_set_pmksa,
++	.del_pmksa		= sc2331_cfg_del_pmksa,
++	.flush_pmksa		= sc2331_cfg_flush_pmksa,
++};
++
++static void sc2331_ip_work(struct work_struct *work)
++{
++	struct sc2331_wlan *wlan = container_of(work, struct sc2331_wlan, ip_work);
++
++	if (wlan->mac_open)
++		sc2331_cmd_send_recv(wlan, WIFI_CMD_GET_IP, wlan->ipv4_addr, 4,
++				     NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++}
++
++static int sc2331_inetaddr_event(struct notifier_block *nb,
++				 unsigned long event, void *ptr)
++{
++	struct sc2331_wlan *wlan = container_of(nb, struct sc2331_wlan, inetaddr_nb);
++	struct in_ifaddr *ifa = ptr;
++
++	if (!ifa || !ifa->ifa_dev || ifa->ifa_dev->dev != wlan->ndev)
++		return NOTIFY_DONE;
++
++	if (event == NETDEV_UP) {
++		memcpy(wlan->ipv4_addr, &ifa->ifa_address, 4);
++		schedule_work(&wlan->ip_work);
++	}
++	return NOTIFY_DONE;
++}
++
++struct sc2331_wlan *sc2331_wlan_create(struct sc2331_sdio *sdio)
++{
++	struct device *dev = sc2331_sdio_dev(sdio);
++	struct wiphy *wiphy;
++	struct sc2331_wlan *wlan;
++	struct net_device *ndev;
++	struct sc2331_wlan **priv;
++	int ret;
++
++	wiphy = wiphy_new_nm(&sc2331_cfg_ops, sizeof(*wlan), NULL);
++	if (!wiphy)
++		return ERR_PTR(-ENOMEM);
++
++	wlan = wiphy_priv(wiphy);
++	wlan->sdio = sdio;
++	wlan->wiphy = wiphy;
++	mutex_init(&wlan->state_lock);
++	mutex_init(&wlan->cmd_lock);
++	spin_lock_init(&wlan->rsp_lock);
++	init_completion(&wlan->cmd_comp);
++	INIT_DELAYED_WORK(&wlan->scan_timeout_work, sc2331_scan_timeout_work);
++	INIT_WORK(&wlan->tx_work, sc2331_tx_work);
++	INIT_WORK(&wlan->ip_work, sc2331_ip_work);
++	skb_queue_head_init(&wlan->tx_q);
++
++	wlan->tx_wq = alloc_ordered_workqueue("sc2331_tx", WQ_MEM_RECLAIM);
++	if (!wlan->tx_wq) {
++		ret = -ENOMEM;
++		goto err_wiphy;
++	}
++
++	set_wiphy_dev(wiphy, dev);
++	wiphy->interface_modes = BIT(NL80211_IFTYPE_STATION);
++	wiphy->bands[NL80211_BAND_2GHZ] = &sc2331_band_2ghz;
++	wiphy->signal_type = CFG80211_SIGNAL_TYPE_MBM;
++	wiphy->max_scan_ssids = 9;
++	wiphy->max_scan_ie_len = 255;
++	wiphy->max_num_pmkids = 4;
++	wiphy->cipher_suites = sc2331_cipher_suites;
++	wiphy->n_cipher_suites = ARRAY_SIZE(sc2331_cipher_suites);
++
++	ret = wiphy_register(wiphy);
++	if (ret) {
++		dev_err(dev, "wiphy_register failed: %d\n", ret);
++		goto err_wq;
++	}
++
++	ndev = alloc_netdev(sizeof(struct sc2331_wlan *), "wlan%d",
++			    NET_NAME_ENUM, ether_setup);
++	if (!ndev) {
++		ret = -ENOMEM;
++		goto err_unreg_wiphy;
++	}
++
++	priv = netdev_priv(ndev);
++	*priv = wlan;
++	wlan->ndev = ndev;
++
++	wlan->wdev.wiphy = wiphy;
++	wlan->wdev.netdev = ndev;
++	wlan->wdev.iftype = NL80211_IFTYPE_STATION;
++
++	ndev->ieee80211_ptr = &wlan->wdev;
++	ndev->netdev_ops = &sc2331_netdev_ops;
++	SET_NETDEV_DEV(ndev, dev);
++	eth_hw_addr_random(ndev);
++	memcpy(wiphy->perm_addr, ndev->dev_addr, ETH_ALEN);
++	netif_carrier_off(ndev);
++
++	/* Ensure sdio->wlan is visible before userspace opens wlan0 */
++	sc2331_sdio_set_wlan(sdio, wlan);
++
++	ret = register_netdev(ndev);
++	if (ret) {
++		dev_err(dev, "register_netdev failed: %d\n", ret);
++		sc2331_sdio_set_wlan(sdio, NULL);
++		goto err_netdev;
++	}
++
++	wlan->inetaddr_nb.notifier_call = sc2331_inetaddr_event;
++	register_inetaddr_notifier(&wlan->inetaddr_nb);
++
++	dev_info(dev, "registered %s (%pM)\n", ndev->name, ndev->dev_addr);
++	return wlan;
++
++err_netdev:
++	free_netdev(ndev);
++err_unreg_wiphy:
++	wiphy_unregister(wiphy);
++err_wq:
++	destroy_workqueue(wlan->tx_wq);
++err_wiphy:
++	wiphy_free(wiphy);
++	return ERR_PTR(ret);
++}
++
++void sc2331_wlan_destroy(struct sc2331_wlan *wlan)
++{
++	unregister_inetaddr_notifier(&wlan->inetaddr_nb);
++	cancel_work_sync(&wlan->ip_work);
++	cancel_delayed_work_sync(&wlan->scan_timeout_work);
++
++	unregister_netdev(wlan->ndev);
++	skb_queue_purge(&wlan->tx_q);
++	cancel_work_sync(&wlan->tx_work);
++	destroy_workqueue(wlan->tx_wq);
++
++	free_netdev(wlan->ndev);
++	wiphy_unregister(wlan->wiphy);
++	wiphy_free(wlan->wiphy);
++}
+-- 
+2.56.0
+

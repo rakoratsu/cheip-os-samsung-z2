@@ -1,0 +1,26 @@
+From ea12b739b48419fadeb7af03e105a8933c58af18 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 01:15:57 +0700
+Subject: [PATCH 03/15] ARM: sprd: enable crng-hwrng on SC9830i
+
+---
+ arch/arm/mach-sprd/crng-hwrng.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-sprd/crng-hwrng.c b/arch/arm/mach-sprd/crng-hwrng.c
+index f87a85a2e..7418dd1df 100644
+--- a/arch/arm/mach-sprd/crng-hwrng.c
++++ b/arch/arm/mach-sprd/crng-hwrng.c
+@@ -30,7 +30,8 @@ static struct hwrng sc7730_crng = {
+ 
+ static int __init sc7730_crng_init(void)
+ {
+-	if (!of_machine_is_compatible("sprd,sc7730"))
++	if (!of_machine_is_compatible("sprd,sc7730") &&
++	    !of_machine_is_compatible("sprd,sc9830"))
+ 		return 0;
+ 	return hwrng_register(&sc7730_crng);
+ }
+-- 
+2.56.0
+

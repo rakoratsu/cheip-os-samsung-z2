@@ -1,0 +1,970 @@
+From 1e8e5c48b3494e2b06439608d5990c4e3ba11782 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 00:51:04 +0700
+Subject: [PATCH 01/15] ARM: sprd: add Samsung Z2 (SM-Z200F, SC9830i) Phase 1
+ mainline bring-up
+
+---
+ arch/arm/Kconfig.platforms                    |  15 ++
+ arch/arm/boot/dts/unisoc/Makefile             |   3 +-
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts | 148 +++++++++++++++
+ arch/arm/boot/dts/unisoc/sc9830.dtsi          | 174 ++++++++++++++++++
+ arch/arm/mach-sprd/adi.c                      |   3 +-
+ arch/arm/mach-sprd/bootstripes.c              |  19 +-
+ arch/arm/mach-sprd/platsmp.c                  |  16 +-
+ arch/arm/mach-sprd/restart.c                  | 164 +++++++++++++++--
+ arch/arm/mach-sprd/sc7730.c                   |  42 ++++-
+ arch/arm/mach-sprd/usb-bringup.c              |  45 +++--
+ 10 files changed, 580 insertions(+), 49 deletions(-)
+ create mode 100644 arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+ create mode 100644 arch/arm/boot/dts/unisoc/sc9830.dtsi
+
+diff --git a/arch/arm/Kconfig.platforms b/arch/arm/Kconfig.platforms
+index 9b8bd4693..a72d62b87 100644
+--- a/arch/arm/Kconfig.platforms
++++ b/arch/arm/Kconfig.platforms
+@@ -180,6 +180,21 @@ config SPRD_BOOTSTRIPES
+ 	  reserves that buffer and paints a white band for every boot stage
+ 	  it reaches, so a photo of the screen shows where boot stopped.
+ 
++config SPRD_BOOTSTRIPES_WIDTH
++	int "Bootloader framebuffer width in pixels"
++	depends on SPRD_BOOTSTRIPES
++	default 800
++
++config SPRD_BOOTSTRIPES_HEIGHT
++	int "Bootloader framebuffer height in pixels"
++	depends on SPRD_BOOTSTRIPES
++	default 1280
++
++config SPRD_BOOTSTRIPES_DT_LCD_BASE
++	hex "Default bootloader framebuffer physical base address"
++	depends on SPRD_BOOTSTRIPES
++	default 0x9ea44000
++
+ config SPRD_USB_BRINGUP
+ 	bool "Power up the SC7730 USB PHY for dwc2 (bring-up hack)"
+ 	depends on ARCH_SPRD && USB_DWC2
+diff --git a/arch/arm/boot/dts/unisoc/Makefile b/arch/arm/boot/dts/unisoc/Makefile
+index 2d8796d3d..a3aae7c54 100644
+--- a/arch/arm/boot/dts/unisoc/Makefile
++++ b/arch/arm/boot/dts/unisoc/Makefile
+@@ -5,4 +5,5 @@ dtb-$(CONFIG_ARCH_RDA) += \
+ dtb-$(CONFIG_ARCH_SPRD) += \
+ 	sc7730-samsung-gtelwifi.dtb \
+ 	sc7730-samsung-gtelwifi-modem.dtb \
+-	sc7730-samsung-gtel3g.dtb
++	sc7730-samsung-gtel3g.dtb \
++	sc9830-samsung-z2.dtb
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+new file mode 100644
+index 000000000..05c43f96f
+--- /dev/null
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Samsung Z2 (SM-Z200F/DD, Spreadtrum SC9830i / scx35l, hwrev 02)
++ *
++ * Phase 1 mainline bring-up DTS:
++ *   - 480x800 simple-framebuffer (bootloader splash buffer @ 0x9effc000)
++ *   - DWC2 USB peripheral gadget (CDC-ACM serial + CDC-NCM ethernet)
++ *   - eMMC (read-only protected by initramfs) + microSD (SDIO0 + SC2723 LDOs)
++ *   - ramoops persistent kernel log @ 0x9f200000
++ *   - SC2723 PMIC hardware watchdog failsafe -> Download Mode
++ */
++
++/dts-v1/;
++
++#include "sc9830.dtsi"
++#include <dt-bindings/gpio/gpio.h>
++
++/ {
++	model = "Samsung Z2 (SM-Z200F)";
++	compatible = "samsung,z2", "sprd,sc9830";
++
++	/* Matched by sboot against SPRD dt.img; mkdzimage.py replicates for rev 0,1,2 */
++	sprd,sc-id = <0x2666 0x02 0x20000>;
++	sprd,board-id = <0x2666 0x02 0x20000>;
++
++	/* Fixed indices: internal eMMC = mmcblk0, external microSD = mmcblk1 */
++	aliases {
++		mmc0 = &emmc;
++		mmc1 = &sdio0;
++		serial1 = &uart1;
++	};
++
++	chosen {
++		bootargs = "";
++	};
++
++	/* 1 GiB DDR at 0x80000000 */
++	memory@80000000 {
++		device_type = "memory";
++		reg = <0x80000000 0x40000000>;
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/* sec_log carveout seen in stock /proc/iomem (86a00000-86bfffff) */
++		sec-log@86a00000 {
++			reg = <0x86a00000 0x200000>;
++			no-map;
++		};
++
++		/* SIPC shared memory */
++		smem@87800000 {
++			reg = <0x87800000 0x500000>;
++			no-map;
++		};
++
++		/* Modem CP + tlfixnv/tlruntimenv loaded by sboot */
++		cp-modem@89600000 {
++			reg = <0x89600000 0x4280000>;
++			no-map;
++		};
++
++		/* Bootloader display scanout buffer (lcd_base=9effc000, 480x800x4) */
++		framebuffer@9effc000 {
++			reg = <0x9effc000 0x177000>;
++			no-map;
++		};
++
++		/* Persistent kernel log across warm reboots (below sboot @ 0x9f600000) */
++		ramoops@9f200000 {
++			compatible = "ramoops";
++			reg = <0x9f200000 0x100000>;
++			record-size = <0x20000>;
++			console-size = <0x40000>;
++			pmsg-size = <0x20000>;
++		};
++	};
++
++	/* Scanout buffer left active by sboot (MIPI DSI video mode, S6D77A1A01) */
++	framebuffer@9effc000 {
++		compatible = "simple-framebuffer";
++		reg = <0x9effc000 (480 * 800 * 4)>;
++		width = <480>;
++		height = <800>;
++		stride = <(480 * 4)>;
++		format = "x8r8g8b8";
++	};
++
++	/* SC2723 LDO_SDCORE: microSD card VDD (3.0 V) */
++	vddsdcore: regulator-vddsdcore {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddsdcore";
++		sprd,pd-reg = <0x814 10>;
++		sprd,vsel-reg = <0x830 0xff00>;
++		regulator-min-microvolt = <3000000>;
++		regulator-max-microvolt = <3000000>;
++	};
++
++	/* SC2723 LDO_SDIO: microSD I/O pad rail (3.0 V, no 1.8 V switch) */
++	vddsdio: regulator-vddsdio {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddsdio";
++		sprd,pd-reg = <0x814 0>;
++		sprd,vsel-reg = <0x828 0xff>;
++		regulator-min-microvolt = <3000000>;
++		regulator-max-microvolt = <3000000>;
++		regulator-always-on;
++	};
++};
++
++&usb {
++	status = "okay";
++};
++
++&emmc {
++	bus-width = <8>;
++	non-removable;
++	no-sd;
++	no-sdio;
++	no-1-8-v;
++	cap-mmc-highspeed;
++	mmc-ddr-3_3v;
++	max-frequency = <52000000>;
++	sprd,write-delay = <0x34>;
++	sprd,read-pos-delay = <0x08>;
++	sprd,read-neg-delay = <0x08>;
++	status = "okay";
++};
++
++&sdio0 {
++	bus-width = <4>;
++	cd-gpios = <&gpio 144 GPIO_ACTIVE_LOW>;
++	cd-debounce-delay-ms = <200>;
++	disable-wp;
++	cap-sd-highspeed;
++	max-frequency = <50000000>;
++	no-1-8-v;
++	sdhci-caps-mask = <0x0 0x05000000>;
++	vmmc-supply = <&vddsdcore>;
++	status = "okay";
++};
++
++&uart1 {
++	status = "okay";
++};
+diff --git a/arch/arm/boot/dts/unisoc/sc9830.dtsi b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+new file mode 100644
+index 000000000..c713e679f
+--- /dev/null
++++ b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Spreadtrum SC9830i ("scx35l", "sharkl") SoC, 4x Cortex-A7, Mali-400 MP2.
++ *
++ * Physical addresses verified directly from Samsung Z2 (SM-Z200F, Z200FDDU0BQD2)
++ * stock DTB and Tizen 3.10.65 chip_x35l headers.
++ *
++ * Key differences from SC7730 ("scx35"):
++ *   - AP_AHB base is 0x20e00000 (0x20d00000 is hwspinlock0)
++ *   - AP_CLK base is 0x21500000 (0x71200000 on SC7730)
++ *   - USB PHY tune/ctrl live in AP_AHB (+0x3020/+0x3028), not AP_APB
++ *   - CA7_TS_CFG is at 0x402d005c (0x402d004c on SC7730)
++ *   - CA7_STANDBY_STATUS is at AP_AHB + 0x3008 (+0x3034 on SC7730)
++ */
++
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++
++/ {
++	#address-cells = <1>;
++	#size-cells = <1>;
++	interrupt-parent = <&intc>;
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		/*
++		 * Phase 1 bring-up: boot single-core on CPU0 using the verified
++		 * AON timer (0x40050000). Cores 1-3 + architected timer will be
++		 * enabled in Phase 2 once USB shell is up.
++		 */
++		cpu0: cpu@f00 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a7";
++			reg = <0xf00>;
++			clock-frequency = <1500000000>;
++		};
++	};
++
++	ext_32k: clock-32k {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <32768>;
++		clock-output-names = "ext-32k";
++	};
++
++	ext_26m: clock-26m {
++		compatible = "fixed-clock";
++		#clock-cells = <0>;
++		clock-frequency = <26000000>;
++		clock-output-names = "ext-26m";
++	};
++
++	soc {
++		compatible = "simple-bus";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		gic: interrupt-controller@12001000 {
++			compatible = "arm,cortex-a7-gic";
++			#interrupt-cells = <3>;
++			interrupt-controller;
++			interrupt-parent = <&gic>;
++			reg = <0x12001000 0x1000>,
++			      <0x12002000 0x2000>;
++		};
++
++		/* Wake-up gates in front of GIC; AP_APB EB bits 19..22 enable INTC0..3 */
++		intc: interrupt-controller@71400000 {
++			compatible = "sprd,sc8830-intc";
++			#interrupt-cells = <3>;
++			interrupt-controller;
++			interrupt-parent = <&gic>;
++			reg = <0x71400000 0x1000>, <0x71500000 0x1000>,
++			      <0x71600000 0x1000>, <0x71700000 0x1000>,
++			      <0x71300000 0x4>;
++		};
++
++		/* AON 32.768 kHz timer (channel 0 clockevent, channel 1 clocksource) */
++		timer@40050000 {
++			compatible = "sprd,sc8830-timer";
++			reg = <0x40050000 0x60>,
++			      <0x402e0000 0x10>;
++			reg-names = "timer", "aon-apb";
++			interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
++			clock-frequency = <32768>;
++		};
++
++		/* SC9830i AP AHB enable register at 0x20e00000 */
++		ap_ahb_gates: clock-controller@20e00000 {
++			compatible = "sprd,sc7730-gates";
++			reg = <0x20e00000 0x4>;
++			clocks = <&ext_26m>;
++			#clock-cells = <1>;
++		};
++
++		/* SC9830i AP APB enable register at 0x71300000 */
++		ap_apb_gates: clock-controller@71300000 {
++			compatible = "sprd,sc7730-gates";
++			reg = <0x71300000 0x4>;
++			clocks = <&ext_26m>;
++			#clock-cells = <1>;
++		};
++
++		gpio: gpio@40280000 {
++			compatible = "sprd,sc9860-gpio";
++			reg = <0x40280000 0x1000>;
++			interrupts = <GIC_SPI 35 IRQ_TYPE_LEVEL_HIGH>;
++			gpio-controller;
++			#gpio-cells = <2>;
++			interrupt-controller;
++			#interrupt-cells = <2>;
++		};
++
++		/*
++		 * Synopsys DWC2 USB OTG controller in peripheral mode.
++		 * PHY power/clock/resets/tune handled by mach-sprd/usb-bringup.c.
++		 * FIFOs match vendor Z2 dwc_otg_driver.c for SCX35L.
++		 */
++		usb: usb@20200000 {
++			compatible = "snps,dwc2";
++			reg = <0x20200000 0x40000>;
++			interrupts = <GIC_SPI 55 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ap_ahb_gates 4>;
++			clock-names = "otg";
++			dr_mode = "peripheral";
++			usb-role-switch;
++			role-switch-default-mode = "peripheral";
++			sprd,phy-tune = <0x78e33>;
++			g-rx-fifo-size = <0x214>;
++			g-np-tx-fifo-size = <0x10>;
++			g-tx-fifo-size = <0x40 0x40 0x100 0x100 0x100 0x100 0x100
++					  0x80 0x80 0x80 0x80 0x80 0x80 0x80 0x100>;
++			status = "disabled";
++		};
++
++		/* eMMC host: AP_CLK_EMMC_CFG = 0x21500048, parents 26/256/307.2/384 MHz */
++		emmc: mmc@20600000 {
++			compatible = "sprd,sc7730-sdhci";
++			reg = <0x20600000 0x1000>, <0x21500048 0x4>;
++			reg-names = "sdhci", "clk-cfg";
++			interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
++			sprd,clk-parent-rates = <26000000 256000000 307200000 384000000>;
++			status = "disabled";
++		};
++
++		/* microSD host (SDIO0): AP_CLK_SDIO0_CFG = 0x2150003c, AP_AHB = 0x20e00000 */
++		sdio0: mmc@20300000 {
++			compatible = "sprd,sc7730-sdhci";
++			reg = <0x20300000 0x1000>, <0x2150003c 0x4>,
++			      <0x20e00000 0x8>;
++			reg-names = "sdhci", "clk-cfg", "ap-ahb";
++			interrupts = <GIC_SPI 57 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ap_ahb_gates 8>;
++			clock-names = "ahb";
++			sprd,clk-parent-rates = <26000000 256000000 307200000 384000000>;
++			sprd,clk-sel = <3>;
++			sprd,clk-has-div;
++			sprd,ahb-eb-bit = <8>;
++			sprd,ahb-rst-bit = <11>;
++			status = "disabled";
++		};
++
++		uart1: serial@70100000 {
++			compatible = "sprd,sc9836-uart";
++			reg = <0x70100000 0x100>;
++			interrupts = <GIC_SPI 3 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ap_apb_gates 14>, <&ext_26m>;
++			clock-names = "enable", "uart";
++			status = "disabled";
++		};
++	};
++};
+diff --git a/arch/arm/mach-sprd/adi.c b/arch/arm/mach-sprd/adi.c
+index fee6c592f..b4a77b1fd 100644
+--- a/arch/arm/mach-sprd/adi.c
++++ b/arch/arm/mach-sprd/adi.c
+@@ -108,7 +108,8 @@ int sprd_adi_update(u32 reg, u32 clr, u32 set)
+ 
+ static int __init sprd_adi_init(void)
+ {
+-	if (!of_machine_is_compatible("sprd,sc7730"))
++	if (!of_machine_is_compatible("sprd,sc7730") &&
++	    !of_machine_is_compatible("sprd,sc9830"))
+ 		return 0;
+ 	adi = ioremap(ADI_PHYS, 0x100);
+ 	slave = ioremap(ADI_SLAVE_PHYS, ADI_SLAVE_SIZE);
+diff --git a/arch/arm/mach-sprd/bootstripes.c b/arch/arm/mach-sprd/bootstripes.c
+index 2daaf80b2..af2ea25b2 100644
+--- a/arch/arm/mach-sprd/bootstripes.c
++++ b/arch/arm/mach-sprd/bootstripes.c
+@@ -21,14 +21,23 @@
+ #include <linux/panic_notifier.h>
+ #include <linux/sprd-bootstripes.h>
+ 
+-#define FB_W		800
+-#define FB_H		1280
++#define FB_W		CONFIG_SPRD_BOOTSTRIPES_WIDTH
++#define FB_H		CONFIG_SPRD_BOOTSTRIPES_HEIGHT
+ #define FB_SIZE		(FB_W * FB_H * 4)
++#if FB_H <= 800
++#define BAND_Y(n)	(24 + (n) * 68)
++#define BAND_H		44
++#define PANIC_H		112
++#define TILE_SZ		32
++#else
+ #define BAND_Y(n)	(64 + (n) * 112)
+ #define BAND_H		80
++#define PANIC_H		160
++#define TILE_SZ		40
++#endif
+ 
+ /* Fallback: buffer reserved for the display by the vendor device tree */
+-#define DT_LCD_BASE	0x9ea44000
++#define DT_LCD_BASE	((phys_addr_t)CONFIG_SPRD_BOOTSTRIPES_DT_LCD_BASE)
+ static phys_addr_t lcd_base = DT_LCD_BASE;
+ static u32 __iomem *fb;
+ 
+@@ -62,7 +71,7 @@ static void fill_rows(int y0, int h, u32 pat_a, u32 pat_b)
+ 
+ 	for (y = y0; y < y0 + h && y < FB_H; y++)
+ 		for (x = 0; x < FB_W; x++)
+-			writel_relaxed(((x / 40 + y / 40) & 1) ? pat_b : pat_a,
++			writel_relaxed(((x / TILE_SZ + y / TILE_SZ) & 1) ? pat_b : pat_a,
+ 				       fb + y * FB_W + x);
+ 	wmb();
+ }
+@@ -99,7 +108,7 @@ static int sprd_bootstripe_panic(struct notifier_block *nb,
+ 				 unsigned long event, void *unused)
+ {
+ 	if (sprd_fb_map())
+-		fill_rows(FB_H - 160, 160, ~0U, 0);
++		fill_rows(FB_H - PANIC_H, PANIC_H, ~0U, 0);
+ 	return NOTIFY_DONE;
+ }
+ 
+diff --git a/arch/arm/mach-sprd/platsmp.c b/arch/arm/mach-sprd/platsmp.c
+index 0235b76eb..3737f865f 100644
+--- a/arch/arm/mach-sprd/platsmp.c
++++ b/arch/arm/mach-sprd/platsmp.c
+@@ -16,6 +16,7 @@
+ #include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
++#include <linux/of.h>
+ #include <linux/smp.h>
+ #include <linux/spinlock.h>
+ 
+@@ -26,10 +27,12 @@
+ #include "sc7730.h"
+ 
+ #define AP_AHB_PHYS		0x20d00000
++#define SC9830_AP_AHB_PHYS	0x20e00000
+ #define AHB_CA7_RST_SET		0x0008		/* bits 3:0 core reset */
+ #define AHB_HOLDING_PEN		0x0014		/* bit n releases core n */
+ #define AHB_JMP_ADDR(n)		(0x0018 + 4 * (n))
+ #define AHB_CA7_STANDBY		0x3034		/* bits 3:0 STANDBYWFI */
++#define SC9830_AHB_CA7_STANDBY	0x3008		/* bits 3:0 STANDBYWFI */
+ 
+ #define PMU_PHYS		0x402b0000
+ #define PMU_PD_CA7_C(n)		(0x0004 + 4 * (n))
+@@ -42,6 +45,7 @@
+ #define PD_STATE_OFF		7
+ 
+ static void __iomem *ap_ahb, *pmu;
++static u32 ahb_ca7_standby_off = AHB_CA7_STANDBY;
+ static DEFINE_SPINLOCK(sc7730_smp_lock);
+ 
+ static unsigned int sc7730_core(unsigned int cpu)
+@@ -51,8 +55,13 @@ static unsigned int sc7730_core(unsigned int cpu)
+ 
+ static void __init sc7730_smp_prepare_cpus(unsigned int max_cpus)
+ {
++	bool is_sc9830 = of_machine_is_compatible("sprd,sc9830");
++	phys_addr_t ahb_phys = is_sc9830 ? SC9830_AP_AHB_PHYS : AP_AHB_PHYS;
++
++	ahb_ca7_standby_off = is_sc9830 ? SC9830_AHB_CA7_STANDBY : AHB_CA7_STANDBY;
++
+ 	/* shared with other users of these blocks, no request_mem_region */
+-	ap_ahb = ioremap(AP_AHB_PHYS, 0x4000);
++	ap_ahb = ioremap(ahb_phys, 0x4000);
+ 	pmu = ioremap(PMU_PHYS, 0x100);
+ 	if (!ap_ahb || !pmu)
+ 		pr_err("sc7730-smp: cannot map AP AHB/PMU\n");
+@@ -116,11 +125,11 @@ static int sc7730_cpu_kill(unsigned int cpu)
+ 
+ 	/* never cut power to a core that has not reached WFI */
+ 	for (i = 0; i < 100; i++) {
+-		if (readl(ap_ahb + AHB_CA7_STANDBY) & BIT(n))
++		if (readl(ap_ahb + ahb_ca7_standby_off) & BIT(n))
+ 			break;
+ 		usleep_range(100, 200);
+ 	}
+-	if (!(readl(ap_ahb + AHB_CA7_STANDBY) & BIT(n)))
++	if (!(readl(ap_ahb + ahb_ca7_standby_off) & BIT(n)))
+ 		return 0;
+ 
+ 	spin_lock(&sc7730_smp_lock);
+@@ -147,3 +156,4 @@ static const struct smp_operations sc7730_smp_ops __initconst = {
+ #endif
+ };
+ CPU_METHOD_OF_DECLARE(sc7730_smp, "sprd,sc7730-smp", &sc7730_smp_ops);
++CPU_METHOD_OF_DECLARE(sc9830_smp, "sprd,sc9830-smp", &sc7730_smp_ops);
+diff --git a/arch/arm/mach-sprd/restart.c b/arch/arm/mach-sprd/restart.c
+index 7449990d3..9af617a9d 100644
+--- a/arch/arm/mach-sprd/restart.c
++++ b/arch/arm/mach-sprd/restart.c
+@@ -23,14 +23,18 @@
+  * the PMIC rails like the vendor sc8830_power_off() in pm-scx35.c.
+  */
+ 
++#include <linux/bits.h>
+ #include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
++#include <linux/moduleparam.h>
+ #include <linux/notifier.h>
+ #include <linux/of.h>
++#include <linux/panic_notifier.h>
+ #include <linux/printk.h>
+ #include <linux/reboot.h>
+ #include <linux/string.h>
++#include <linux/sysfs.h>
+ 
+ #include "adi.h"
+ 
+@@ -72,16 +76,128 @@
+ #define WDG_LD_BUSY		BIT(4)
+ #define WDG_LOCK		SC2723_WDG(0x20)
+ #define WDG_UNLOCK_KEY		0xe551
+-#define WDG_TICKS_50MS		(32768 * 50 / 1000)
++#define WDG_CLK_HZ		32768U
++#define WDG_TICKS_50MS		(WDG_CLK_HZ * 50 / 1000)
+ 
+ static void __iomem *sec_debug;
++static char restart_mode[16];
++static int failsafe = -1; /* -1 = auto (120s on sc9830, 0 on sc7730) */
++static bool failsafe_initialized;
++
++static void sprd_wdg_arm(u32 ticks)
++{
++	u32 v;
++	int i;
++
++	sprd_adi_update(GLB_ARM_MODULE_EN, 0, GLB_WDG_EN);
++	sprd_adi_update(GLB_RTC_CLK_EN, 0, GLB_WDG_EN);
++	sprd_adi_write(WDG_LOCK, WDG_UNLOCK_KEY);
++	sprd_adi_update(WDG_CTRL, 0, WDG_NEW_VER_EN);
++	sprd_adi_write(WDG_LOAD_HIGH, ticks >> 16);
++	sprd_adi_write(WDG_LOAD_LOW, ticks & 0xffff);
++	for (i = 0; i < 10000; i++)
++		if (sprd_adi_read(WDG_INT_RAW, &v) || !(v & WDG_LD_BUSY))
++			break;
++	sprd_adi_update(WDG_CTRL, 0, WDG_CNT_EN | WDG_RST_EN);
++	sprd_adi_write(WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
++}
++
++static void sprd_wdg_disarm(void)
++{
++	sprd_adi_write(WDG_LOCK, WDG_UNLOCK_KEY);
++	sprd_adi_update(WDG_CTRL, WDG_CNT_EN | WDG_RST_EN, 0);
++	sprd_adi_write(WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
++}
++
++static void sprd_failsafe_apply(int secs)
++{
++	if (secs <= 0) {
++		sprd_wdg_disarm();
++		if (sec_debug) {
++			writel(0, sec_debug + SEC_UPLOAD_MAGIC);
++			writel(SEC_NO_LPM, sec_debug + SEC_INFORM2);
++			writel(SEC_MODE(SEC_MODE_NONE), sec_debug + SEC_INFORM3);
++		}
++		failsafe = 0;
++		pr_info("sprd-restart: hardware download-mode failsafe disarmed\n");
++		return;
++	}
++
++	if (secs > 3600)
++		secs = 3600;
++	if (sec_debug) {
++		writel(0, sec_debug + SEC_UPLOAD_MAGIC);
++		writel(SEC_NO_LPM, sec_debug + SEC_INFORM2);
++		writel(SEC_MODE(SEC_MODE_DOWNLOAD), sec_debug + SEC_INFORM3);
++	}
++	sprd_adi_write(GLB_POR_RST_MONITOR, HWRST_NORMAL);
++	sprd_wdg_arm((u32)secs * WDG_CLK_HZ);
++	failsafe = secs;
++	pr_info("sprd-restart: hardware download-mode failsafe armed (%d s)\n", secs);
++}
++
++static int sprd_mode_set(const char *val, const struct kernel_param *kp)
++{
++	size_t len;
++
++	strscpy(restart_mode, val, sizeof(restart_mode));
++	len = strlen(restart_mode);
++	while (len > 0 && (restart_mode[len - 1] == '\n' ||
++			   restart_mode[len - 1] == '\r' ||
++			   restart_mode[len - 1] == ' '))
++		restart_mode[--len] = '\0';
++	return 0;
++}
++
++static int sprd_mode_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%s\n", restart_mode);
++}
++
++static const struct kernel_param_ops sprd_mode_ops = {
++	.set = sprd_mode_set,
++	.get = sprd_mode_get,
++};
++module_param_cb(mode, &sprd_mode_ops, NULL, 0644);
++MODULE_PARM_DESC(mode, "Default reboot mode when reboot command is empty (e.g. download, recovery)");
++
++static int sprd_failsafe_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int secs;
++	int ret = kstrtouint(val, 0, &secs);
++
++	if (ret)
++		return ret;
++	if (secs > 3600)
++		secs = 3600;
++	if (!failsafe_initialized) {
++		failsafe = (int)secs;
++		return 0;
++	}
++	sprd_failsafe_apply((int)secs);
++	return 0;
++}
++
++static int sprd_failsafe_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%d\n", failsafe);
++}
++
++static const struct kernel_param_ops sprd_failsafe_ops = {
++	.set = sprd_failsafe_set,
++	.get = sprd_failsafe_get,
++};
++module_param_cb(failsafe, &sprd_failsafe_ops, NULL, 0644);
++MODULE_PARM_DESC(failsafe, "Hardware PMIC watchdog download-mode failsafe timeout in seconds (0 = disarmed)");
+ 
+ static int sprd_restart(struct notifier_block *nb, unsigned long mode,
+ 			void *data)
+ {
+ 	const char *cmd = data;
+-	u32 hwrst = HWRST_SPECIAL, sec = SEC_MODE_NONE, v;
+-	int i;
++	u32 hwrst = HWRST_SPECIAL, sec = SEC_MODE_NONE;
++
++	if ((!cmd || !cmd[0]) && restart_mode[0])
++		cmd = restart_mode;
+ 
+ 	if (cmd && !strcmp(cmd, "recovery")) {
+ 		hwrst = HWRST_RECOVERY;
+@@ -89,7 +205,7 @@ static int sprd_restart(struct notifier_block *nb, unsigned long mode,
+ 	} else if (cmd && !strcmp(cmd, "download")) {
+ 		hwrst = HWRST_NORMAL;
+ 		sec = SEC_MODE_DOWNLOAD;
+-	} else if (cmd) {
++	} else if (cmd && cmd[0]) {
+ 		hwrst = HWRST_NORMAL;
+ 	}
+ 	pr_emerg("sprd-restart: cmd %s, upload magic was %08x\n",
+@@ -101,24 +217,29 @@ static int sprd_restart(struct notifier_block *nb, unsigned long mode,
+ 		writel(SEC_MODE(sec), sec_debug + SEC_INFORM3);
+ 	}
+ 	sprd_adi_write(GLB_POR_RST_MONITOR, hwrst);
+-
+-	sprd_adi_update(GLB_ARM_MODULE_EN, 0, GLB_WDG_EN);
+-	sprd_adi_update(GLB_RTC_CLK_EN, 0, GLB_WDG_EN);
+-	sprd_adi_write(WDG_LOCK, WDG_UNLOCK_KEY);
+-	sprd_adi_update(WDG_CTRL, 0, WDG_NEW_VER_EN);
+-	sprd_adi_write(WDG_LOAD_HIGH, WDG_TICKS_50MS >> 16);
+-	sprd_adi_write(WDG_LOAD_LOW, WDG_TICKS_50MS & 0xffff);
+-	for (i = 0; i < 10000; i++)
+-		if (sprd_adi_read(WDG_INT_RAW, &v) || !(v & WDG_LD_BUSY))
+-			break;
+-	sprd_adi_update(WDG_CTRL, 0, WDG_CNT_EN | WDG_RST_EN);
+-	sprd_adi_write(WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
++	sprd_wdg_arm(WDG_TICKS_50MS);
+ 
+ 	mdelay(1000);
+ 	pr_emerg("sprd-restart: PMIC watchdog did not reset the system\n");
+ 	return NOTIFY_DONE;
+ }
+ 
++static int sprd_restart_panic(struct notifier_block *nb, unsigned long event,
++			      void *unused)
++{
++	if (failsafe > 0) {
++		pr_emerg("sprd-restart: panic with failsafe active -> download mode in 8s\n");
++		mdelay(8000);
++		sprd_restart(NULL, 0, "download");
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block sprd_restart_panic_nb = {
++	.notifier_call = sprd_restart_panic,
++	.priority = -10, /* let bootstripes paint the panic checkerboard first */
++};
++
+ /*
+  * Vendor sequence (arch/arm/mach-sc/pm-scx35.c, sc8830_power_off()):
+  * LDO_PD_CTRL = 0x1fff, unlock with 0x6e7f and wait for BIT(15), then
+@@ -155,9 +276,18 @@ static struct notifier_block sprd_restart_nb = {
+ 
+ static int __init sprd_restart_init(void)
+ {
+-	if (!of_machine_is_compatible("sprd,sc7730"))
++	bool is_sc9830 = of_machine_is_compatible("sprd,sc9830");
++
++	if (!is_sc9830 && !of_machine_is_compatible("sprd,sc7730"))
+ 		return 0;
+ 	sec_debug = ioremap(SEC_DEBUG_PHYS, 0x20);
++	failsafe_initialized = true;
++	if (failsafe < 0)
++		failsafe = is_sc9830 ? 120 : 0;
++	if (failsafe > 0)
++		sprd_failsafe_apply(failsafe);
++	atomic_notifier_chain_register(&panic_notifier_list,
++				       &sprd_restart_panic_nb);
+ 	register_platform_power_off(sprd_power_off);
+ 	return register_restart_handler(&sprd_restart_nb);
+ }
+diff --git a/arch/arm/mach-sprd/sc7730.c b/arch/arm/mach-sprd/sc7730.c
+index 68bd88d0a..60631261c 100644
+--- a/arch/arm/mach-sprd/sc7730.c
++++ b/arch/arm/mach-sprd/sc7730.c
+@@ -66,10 +66,12 @@
+ #define AON_APB_TS_CFG		0x28
+ #define TS_CFG_CSYSREQ		(BIT(8) | BIT(10) | BIT(12))
+ #define AON_CLK_CA7_TS_CFG	0x402d004c
++#define SC9830_AON_CLK_CA7_TS	0x402d005c
+ #define CA7_TS_SEL_26M		1
+ #define CA7_TS1_PHYS		0x40410000
+ #define TS_CNTCR_EN		BIT(0)
+ #define AP_AHB_PHYS		0x20d00000
++#define SC9830_AP_AHB_PHYS	0x20e00000
+ #define UMCTL2_PHYS		0x30000000
+ #define UMCTL2_PWRCTL		0x30
+ #define PWRCTL_SELFREF_EN	BIT(0)
+@@ -83,12 +85,23 @@ void sc7730_set_cntfrq(void)
+ 	isb();
+ }
+ 
++static bool __init sc_has_arch_timer(void)
++{
++	struct device_node *np = of_find_compatible_node(NULL, NULL, "arm,armv7-timer");
++	bool avail = np && of_device_is_available(np);
++
++	of_node_put(np);
++	return avail;
++}
++
+ static void __init sc7730_counter_init(void)
+ {
++	bool is_sc9830 = of_machine_is_compatible("sprd,sc9830");
++	phys_addr_t ahb_phys = is_sc9830 ? SC9830_AP_AHB_PHYS : AP_AHB_PHYS;
++	phys_addr_t ts_clk_phys = is_sc9830 ? SC9830_AON_CLK_CA7_TS : AON_CLK_CA7_TS_CFG;
+ 	void __iomem *aon = ioremap(AON_APB_PHYS, 0x30);
+-	void __iomem *clk = ioremap(AON_CLK_CA7_TS_CFG, 4);
+-	void __iomem *ts1 = ioremap(CA7_TS1_PHYS, 0x10);
+-	void __iomem *ahb = ioremap(AP_AHB_PHYS, 0x20);
++	void __iomem *ahb = ioremap(ahb_phys, 0x20);
++	void __iomem *clk = NULL, *ts1 = NULL;
+ 
+ 	if (ahb) {
+ 		writel_relaxed(readl_relaxed(ahb + AP_SYS_AUTO_SLEEP_CFG) &
+@@ -96,9 +109,21 @@ static void __init sc7730_counter_init(void)
+ 		iounmap(ahb);
+ 	}
+ 
+-	if (aon && clk && ts1) {
++	if (aon) {
+ 		/* the IPI block hangs the bus when its clock is off (SIPC, modem) */
+-		writel_relaxed(readl_relaxed(aon + AON_APB_EB0) | AON_EB0_CA7_TS1 | AON_EB0_IPI,
++		writel_relaxed(readl_relaxed(aon + AON_APB_EB0) | AON_EB0_IPI,
++			       aon + AON_APB_EB0);
++	}
++
++	if (is_sc9830 && !sc_has_arch_timer()) {
++		pr_info("sc9830: armv7-timer disabled in DT, skipping TS1 init\n");
++		goto out;
++	}
++
++	clk = ioremap(ts_clk_phys, 4);
++	ts1 = ioremap(CA7_TS1_PHYS, 0x10);
++	if (aon && clk && ts1) {
++		writel_relaxed(readl_relaxed(aon + AON_APB_EB0) | AON_EB0_CA7_TS1,
+ 			       aon + AON_APB_EB0);
+ 		writel_relaxed((readl_relaxed(clk) & ~3) | CA7_TS_SEL_26M, clk);
+ 		writel_relaxed(readl_relaxed(aon + AON_APB_TS_CFG) | TS_CFG_CSYSREQ,
+@@ -109,6 +134,7 @@ static void __init sc7730_counter_init(void)
+ 		pr_err("sc7730: cannot map the system counter\n");
+ 	}
+ 
++out:
+ 	if (ts1)
+ 		iounmap(ts1);
+ 	if (clk)
+@@ -225,7 +251,8 @@ static struct notifier_block sc7730_cpufreq_nb = {
+ /* before cpufreq-dt probes at device_initcall */
+ static int __init sc7730_cpufreq_limit_init(void)
+ {
+-	if (!of_machine_is_compatible("sprd,sc7730"))
++	if (!of_machine_is_compatible("sprd,sc7730") &&
++	    !of_machine_is_compatible("sprd,sc9830"))
+ 		return 0;
+ 	return cpufreq_register_notifier(&sc7730_cpufreq_nb,
+ 					 CPUFREQ_POLICY_NOTIFIER);
+@@ -235,10 +262,11 @@ arch_initcall(sc7730_cpufreq_limit_init);
+ 
+ static const char *const sc7730_dt_compat[] __initconst = {
+ 	"sprd,sc7730",
++	"sprd,sc9830",
+ 	NULL
+ };
+ 
+-DT_MACHINE_START(SPRD_SC7730, "Spreadtrum SC7730")
++DT_MACHINE_START(SPRD_SC7730, "Spreadtrum SC7730/SC9830")
+ 	.dt_compat	= sc7730_dt_compat,
+ 	.init_time	= sc7730_init_time,
+ 	.init_late	= sc7730_init_late,
+diff --git a/arch/arm/mach-sprd/usb-bringup.c b/arch/arm/mach-sprd/usb-bringup.c
+index c997c5263..c011745d6 100644
+--- a/arch/arm/mach-sprd/usb-bringup.c
++++ b/arch/arm/mach-sprd/usb-bringup.c
+@@ -38,14 +38,16 @@
+ #define AON_USB_PHY_PD		BIT(0)
+ 
+ #define AP_AHB_PHYS		0x20d00000
++#define SC9830_AP_AHB_PHYS	0x20e00000
+ #define AP_AHB_EB		0x00
+ #define AP_AHB_USB_EB		BIT(4)
+ #define AP_AHB_RST		0x04
+ #define AP_AHB_USB_RSTS		(BIT(5) | BIT(6) | BIT(7))
++#define SC9830_AP_AHB_USB_RSTS	(BIT(4) | BIT(5) | BIT(6))
+ 
+ #define AP_APB_PHYS		0x71300000
+ #define AP_APB_USB_PHY_TUNE	0x3000
+-#define AP_APB_USB_PHY_CTRL	0x3008
++#define SC9830_OTG_PHY_TUNE	0x3020	/* offset inside SC9830 AP_AHB; CTRL is +8 */
+ #define AP_APB_PHY_CTRL_BIT9	BIT(9)
+ 
+ #define USB_PHYS		0x20200000
+@@ -55,8 +57,9 @@
+ #define DWC2_GHWCFG(n)		(0x44 + 4 * ((n) - 1))
+ #define DWC2_DPTXFSIZN(n)	(0x104 + 4 * ((n) - 1))
+ 
+-/* "tune_value" of the vendor usb@f5116000 node for gtelwifi */
++/* "tune_value" of the vendor usb node */
+ #define GTELWIFI_PHY_TUNE	0x44076e33
++#define SAMSUNG_Z2_PHY_TUNE	0x00078e33
+ 
+ static void __init rmw(void __iomem *reg, u32 clr, u32 set)
+ {
+@@ -65,33 +68,44 @@ static void __init rmw(void __iomem *reg, u32 clr, u32 set)
+ 
+ static int __init sprd_usb_bringup(void)
+ {
+-	void __iomem *aon, *ahb, *apb, *usb;
++	void __iomem *aon, *ahb, *phy, *usb;
+ 	struct device_node *np;
++	bool is_sc9830;
++	phys_addr_t ahb_phys, phy_phys;
++	u32 usb_rsts, phy_tune;
+ 	u32 pd = 0, pd_new = 0, vusb = 0;
+ 	int ret;
+ 
+-	if (!of_machine_is_compatible("sprd,sc7730"))
++	is_sc9830 = of_machine_is_compatible("sprd,sc9830");
++	if (!is_sc9830 && !of_machine_is_compatible("sprd,sc7730"))
+ 		return 0;
+ 	np = of_find_compatible_node(NULL, NULL, "snps,dwc2");
+ 	if (!np)
+ 		return 0;
+ 	ret = of_device_is_available(np);
++	phy_tune = is_sc9830 ? SAMSUNG_Z2_PHY_TUNE : GTELWIFI_PHY_TUNE;
++	of_property_read_u32(np, "sprd,phy-tune", &phy_tune);
+ 	of_node_put(np);
+ 	if (!ret)
+ 		return 0;
+ 
++	ahb_phys = is_sc9830 ? SC9830_AP_AHB_PHYS : AP_AHB_PHYS;
++	phy_phys = is_sc9830 ? (SC9830_AP_AHB_PHYS + SC9830_OTG_PHY_TUNE)
++			     : (AP_APB_PHYS + AP_APB_USB_PHY_TUNE);
++	usb_rsts = is_sc9830 ? SC9830_AP_AHB_USB_RSTS : AP_AHB_USB_RSTS;
++
+ 	aon = ioremap(AON_APB_PHYS, 0x100);
+-	ahb = ioremap(AP_AHB_PHYS, 0x100);
+-	apb = ioremap(AP_APB_PHYS + AP_APB_USB_PHY_TUNE, 0x10);
++	ahb = ioremap(ahb_phys, 0x100);
++	phy = ioremap(phy_phys, 0x10);
+ 	usb = ioremap(USB_PHYS, 0x200);
+-	if (!aon || !ahb || !apb || !usb) {
++	if (!aon || !ahb || !phy || !usb) {
+ 		pr_err("sprd-usb: ioremap failed\n");
+ 		goto out;
+ 	}
+ 
+ 	pr_info("sprd-usb: before: AON_EB0 %08x PWR_CTRL %08x AHB_EB %08x PHY_CTRL %08x TUNE %08x\n",
+ 		readl(aon + AON_APB_EB0), readl(aon + AON_APB_PWR_CTRL),
+-		readl(ahb + AP_AHB_EB), readl(apb + 8), readl(apb));
++		readl(ahb + AP_AHB_EB), readl(phy + 8), readl(phy));
+ 
+ 	/* 1. LDO_USB */
+ 	ret = sprd_adi_read(ANA_LDO_PD_CTRL, &pd);
+@@ -108,18 +122,19 @@ static int __init sprd_usb_bringup(void)
+ 	rmw(aon + AON_APB_PWR_CTRL, AON_USB_PHY_PD, 0);
+ 	rmw(ahb + AP_AHB_EB, 0, AP_AHB_USB_EB);
+ 	mdelay(2);
+-	rmw(ahb + AP_AHB_RST, 0, AP_AHB_USB_RSTS);
++	rmw(ahb + AP_AHB_RST, 0, usb_rsts);
+ 	mdelay(5);
+-	rmw(ahb + AP_AHB_RST, AP_AHB_USB_RSTS, 0);
++	rmw(ahb + AP_AHB_RST, usb_rsts, 0);
++	rmw(ahb + AP_AHB_EB, 0, AP_AHB_USB_EB);
+ 	mdelay(3);
+ 
+ 	/* 5. PHY control and tune */
+-	rmw(apb + 8, 0, AP_APB_PHY_CTRL_BIT9);
+-	writel(GTELWIFI_PHY_TUNE, apb);
++	rmw(phy + 8, 0, AP_APB_PHY_CTRL_BIT9);
++	writel(phy_tune, phy);
+ 
+ 	pr_info("sprd-usb: after: PWR_CTRL %08x AHB_EB %08x PHY_CTRL %08x TUNE %08x GSNPSID %08x\n",
+ 		readl(aon + AON_APB_PWR_CTRL), readl(ahb + AP_AHB_EB),
+-		readl(apb + 8), readl(apb), readl(usb + DWC2_GSNPSID));
++		readl(phy + 8), readl(phy), readl(usb + DWC2_GSNPSID));
+ 
+ 	/* Reset values = what the core was synthesized with (FIFO maxima) */
+ 	pr_info("sprd-usb: GHWCFG1-4 %08x %08x %08x %08x GRXFSIZ %08x GNPTXFSIZ %08x\n",
+@@ -138,8 +153,8 @@ static int __init sprd_usb_bringup(void)
+ out:
+ 	if (usb)
+ 		iounmap(usb);
+-	if (apb)
+-		iounmap(apb);
++	if (phy)
++		iounmap(phy);
+ 	if (ahb)
+ 		iounmap(ahb);
+ 	if (aon)
+-- 
+2.56.0
+

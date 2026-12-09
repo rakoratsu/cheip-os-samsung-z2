@@ -1,0 +1,1157 @@
+From 3cf0dff4af11c079858a58fff606633a5ef81e13 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 20:15:53 +0700
+Subject: [PATCH 11/15] wifi: sprd: sc2331: add Marlin Bluetooth HCI driver and
+ harden Wi-Fi/BT SDIO coexistence
+
+Add the SC2331 Marlin Bluetooth HCI driver (sc2331_bt.c) over serdev
+UART0 at 3.25 Mbps with hardware RTS/CTS flow control, PSKEY vendor
+command upload (0xFCA0) parsed from connectivity_configure.ini, and
+Marlin chip wake coordination. Raise SPRD_BAUD_IO_LIMIT to 3250000 in
+sprd_serial.c so 3.25 Mbps baud is accepted.
+
+Split wakeup into blocking sc2331_wakeup_locked() for SDIO and
+non-blocking sc2331_bt_wake() (with 100 ms safety timer) for BT TX,
+issue SDIO_CCCR_ABORT on CMD53 failures, and apply exponential backoff
+in sc2331_sdio_rx_work() so concurrent Wi-Fi + Bluetooth A2DP runs
+cleanly with zero SDIO error storms.
+---
+ drivers/net/wireless/sprd/Makefile      |   1 +
+ drivers/net/wireless/sprd/sc2331.h      |  26 ++
+ drivers/net/wireless/sprd/sc2331_boot.c |  65 +++
+ drivers/net/wireless/sprd/sc2331_bt.c   | 526 ++++++++++++++++++++++++
+ drivers/net/wireless/sprd/sc2331_cali.c |  60 +++
+ drivers/net/wireless/sprd/sc2331_sdio.c | 157 ++++++-
+ drivers/tty/serial/sprd_serial.c        |   2 +-
+ 7 files changed, 821 insertions(+), 16 deletions(-)
+ create mode 100644 drivers/net/wireless/sprd/sc2331_bt.c
+
+diff --git a/drivers/net/wireless/sprd/Makefile b/drivers/net/wireless/sprd/Makefile
+index 78b625cf8..92765b74c 100644
+--- a/drivers/net/wireless/sprd/Makefile
++++ b/drivers/net/wireless/sprd/Makefile
+@@ -1,3 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-$(CONFIG_SPRD_SC2331)	+= sprd_sc2331.o
+ sprd_sc2331-y			:= sc2331_boot.o sc2331_cali.o sc2331_sdio.o sc2331_wlan.o
++sprd_sc2331-$(CONFIG_BT)	+= sc2331_bt.o
+diff --git a/drivers/net/wireless/sprd/sc2331.h b/drivers/net/wireless/sprd/sc2331.h
+index 582c87b86..200a74746 100644
+--- a/drivers/net/wireless/sprd/sc2331.h
++++ b/drivers/net/wireless/sprd/sc2331.h
+@@ -37,6 +37,8 @@
+ #define SC2331_CALI_SIZE		0x1000U
+ #define SC2331_CALI_CONFIG_OFF		0x0000U
+ #define SC2331_CALI_DATA_OFF		0x0268U
++#define SC2331_BT_PSKEY_SIZE		0x00e4U
++#define SC2331_BT_PSKEY_BDADDR_OFF	0x004cU
+ 
+ /* SDIO Function 0 channel status and length registers */
+ #define SC2331_F0_CHN_LEN_BASE		0x800
+@@ -155,14 +157,24 @@ struct sc2331_platform_data {
+ 
+ struct sc2331_sdio;
+ struct sc2331_wlan;
++struct sc2331_bt;
++struct serdev_device;
++
++typedef size_t (*sc2331_bt_rx_fn)(void *ctx, const u8 *data, size_t count);
+ 
+ /* sc2331_boot.c */
+ struct sc2331_platform_data *sc2331_get_pdata(void);
++void sc2331_boot_notify_fw_ready(struct sc2331_sdio *sdio);
++void sc2331_boot_notify_fw_down(void);
++void sc2331_boot_set_bt_rx(sc2331_bt_rx_fn cb, void *ctx);
+ 
+ /* sc2331_cali.c */
+ int sc2331_load_cali(struct device *dev, u8 *buf, size_t size);
++int sc2331_load_bt_pskey(struct device *dev, u8 *buf, size_t size);
+ 
+ /* sc2331_sdio.c */
++int sc2331_sdio_wake(struct sc2331_sdio *sdio);
++void sc2331_bt_wake(struct sc2331_sdio *sdio);
+ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 			 u8 subtype, const void *data, size_t len);
+ struct device *sc2331_sdio_dev(struct sc2331_sdio *sdio);
+@@ -175,4 +187,18 @@ struct sc2331_wlan *sc2331_wlan_create(struct sc2331_sdio *sdio);
+ void sc2331_wlan_destroy(struct sc2331_wlan *wlan);
+ void sc2331_wlan_rx_frame(struct sc2331_wlan *wlan, const u8 *buf, size_t len);
+ 
++/* sc2331_bt.c */
++#if IS_ENABLED(CONFIG_BT)
++struct sc2331_bt *sc2331_bt_attach(struct serdev_device *serdev,
++				   struct sc2331_sdio *sdio);
++void sc2331_bt_detach(struct sc2331_bt *bt);
++#else
++static inline struct sc2331_bt *sc2331_bt_attach(struct serdev_device *serdev,
++						 struct sc2331_sdio *sdio)
++{
++	return NULL;
++}
++static inline void sc2331_bt_detach(struct sc2331_bt *bt) {}
++#endif
++
+ #endif /* _SPRD_SC2331_H */
+diff --git a/drivers/net/wireless/sprd/sc2331_boot.c b/drivers/net/wireless/sprd/sc2331_boot.c
+index 078b50aca..18c3ace30 100644
+--- a/drivers/net/wireless/sprd/sc2331_boot.c
++++ b/drivers/net/wireless/sprd/sc2331_boot.c
+@@ -61,6 +61,10 @@ struct sc2331_boot {
+ 	u8 rx_ring[UART_RX_RING_SIZE];
+ 	unsigned int rx_head;
+ 	unsigned int rx_tail;
++
++	struct sc2331_bt *bt;
++	sc2331_bt_rx_fn bt_rx_cb;
++	void *bt_rx_ctx;
+ };
+ 
+ static struct sc2331_boot *g_sc2331_boot;
+@@ -70,6 +74,57 @@ struct sc2331_platform_data *sc2331_get_pdata(void)
+ 	return g_sc2331_boot ? &g_sc2331_boot->pdata : NULL;
+ }
+ 
++void sc2331_boot_set_bt_rx(sc2331_bt_rx_fn cb, void *ctx)
++{
++	struct sc2331_boot *boot = g_sc2331_boot;
++	unsigned long flags;
++
++	if (!boot)
++		return;
++
++	spin_lock_irqsave(&boot->rx_lock, flags);
++	boot->bt_rx_cb = cb;
++	boot->bt_rx_ctx = ctx;
++	spin_unlock_irqrestore(&boot->rx_lock, flags);
++}
++
++void sc2331_boot_notify_fw_ready(struct sc2331_sdio *sdio)
++{
++	struct sc2331_boot *boot = g_sc2331_boot;
++	struct sc2331_bt *bt;
++
++	if (!boot)
++		return;
++
++	mutex_lock(&boot->boot_lock);
++	if (!boot->bt) {
++		bt = sc2331_bt_attach(boot->serdev, sdio);
++		if (IS_ERR(bt))
++			dev_warn(&boot->serdev->dev,
++				 "Marlin BT attach failed: %ld\n", PTR_ERR(bt));
++		else
++			boot->bt = bt;
++	}
++	mutex_unlock(&boot->boot_lock);
++}
++
++void sc2331_boot_notify_fw_down(void)
++{
++	struct sc2331_boot *boot = g_sc2331_boot;
++	struct sc2331_bt *bt = NULL;
++
++	if (!boot)
++		return;
++
++	mutex_lock(&boot->boot_lock);
++	bt = boot->bt;
++	boot->bt = NULL;
++	mutex_unlock(&boot->boot_lock);
++
++	if (bt)
++		sc2331_bt_detach(bt);
++}
++
+ static u16 sc2331_crc16(const u8 *buf, size_t len)
+ {
+ 	u16 crc = 0;
+@@ -97,10 +152,18 @@ static size_t sc2331_serdev_receive(struct serdev_device *serdev,
+ 				    const u8 *data, size_t count)
+ {
+ 	struct sc2331_boot *boot = serdev_device_get_drvdata(serdev);
++	sc2331_bt_rx_fn bt_cb;
++	void *bt_ctx;
+ 	unsigned long flags;
+ 	size_t i;
+ 
+ 	spin_lock_irqsave(&boot->rx_lock, flags);
++	bt_cb = boot->bt_rx_cb;
++	bt_ctx = boot->bt_rx_ctx;
++	if (bt_cb) {
++		spin_unlock_irqrestore(&boot->rx_lock, flags);
++		return bt_cb(bt_ctx, data, count);
++	}
+ 	for (i = 0; i < count; i++) {
+ 		unsigned int next = (boot->rx_head + 1) % UART_RX_RING_SIZE;
+ 
+@@ -510,6 +573,7 @@ static ssize_t reload_store(struct device *dev, struct device_attribute *attr,
+ 	struct sc2331_boot *boot = dev_get_drvdata(dev);
+ 
+ 	cancel_delayed_work_sync(&boot->boot_work);
++	sc2331_boot_notify_fw_down();
+ 	mutex_lock(&boot->boot_lock);
+ 	sc2331_power_off(boot);
+ 	msleep(20);
+@@ -596,6 +660,7 @@ static void sc2331_boot_remove(struct serdev_device *serdev)
+ 
+ 	device_remove_file(&serdev->dev, &dev_attr_reload);
+ 	cancel_delayed_work_sync(&boot->boot_work);
++	sc2331_boot_notify_fw_down();
+ 	mutex_lock(&boot->boot_lock);
+ 	sc2331_power_off(boot);
+ 	mutex_unlock(&boot->boot_lock);
+diff --git a/drivers/net/wireless/sprd/sc2331_bt.c b/drivers/net/wireless/sprd/sc2331_bt.c
+new file mode 100644
+index 000000000..78ab9be8a
+--- /dev/null
++++ b/drivers/net/wireless/sprd/sc2331_bt.c
+@@ -0,0 +1,526 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Spreadtrum SC2331 ("Marlin") Bluetooth HCI H4 driver over UART0 serdev.
++ *
++ * Shares the Marlin combo chip booted by sc2331_boot (Stage-1 UART0 FDL)
++ * and sc2331_sdio (Stage-2 main firmware + RF calibration):
++ *   - UART0 runs at 3,250,000 bps (26 MHz / 8) with hardware RTS/CTS flow
++ *     control once Marlin's Bluetooth controller is running.
++ *   - Before TX, Marlin is woken via the shared wake_out / wake_ack GPIO
++ *     handshake in sc2331_sdio_wake().
++ *   - Vendor setup sends HCI VSC 0xFCA0 (228-byte PSKEY block parsed from
++ *     connectivity_configure.ini [SETCTION 6] with a unique BD_ADDR) and
++ *     HCI VSC 0xFCA1 (00 00 01 = BT RF enable; 00 00 00 on shutdown).
++ */
++
++#include <linux/delay.h>
++#include <linux/etherdevice.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/mutex.h>
++#include <linux/serdev.h>
++#include <linux/skbuff.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++#include <net/bluetooth/bluetooth.h>
++#include <net/bluetooth/hci_core.h>
++
++#include "sc2331.h"
++
++#define SC2331_BT_BAUD_PRIMARY		3250000
++#define SC2331_BT_BAUD_FALLBACK		115200
++
++#define SC2331_HCI_VSC_PSKEY		0xfca0
++#define SC2331_HCI_VSC_RF_ENABLE	0xfca1
++
++struct sc2331_bt {
++	struct serdev_device *serdev;
++	struct sc2331_sdio *sdio;
++	struct hci_dev *hdev;
++
++	struct workqueue_struct *tx_wq;
++	struct work_struct tx_work;
++	struct sk_buff_head tx_q;
++
++	spinlock_t rx_lock;
++	struct sk_buff *rx_skb;
++	u8 rx_type;
++	u16 rx_hdr_len;
++	u16 rx_rem;
++	bool rx_got_hdr;
++
++	bool opened;
++};
++
++static void sc2331_bt_derive_bdaddr(u8 addr[6])
++{
++	const char *p;
++	unsigned long long lo = 0, hi = 0;
++
++	/* Derive a stable, unique BD_ADDR from SoC chip.uid if present */
++	p = strstr(saved_command_line, "chip.uid=");
++	if (p && sscanf(p + 9, "0x%llx,0x%llx", &lo, &hi) == 2 && (lo || hi)) {
++		u64 v = lo ^ (hi << 17) ^ 0x5a324254ULL;
++
++		addr[0] = (u8)(v & 0xff);
++		addr[1] = (u8)((v >> 8) & 0xff);
++		addr[2] = (u8)((v >> 16) & 0xff);
++		addr[3] = (u8)((v >> 24) & 0xff);
++		addr[4] = (u8)((v >> 32) & 0xff);
++		/* Clear multicast bit, set locally-administered bit (MSB = addr[5] in LE BD_ADDR) */
++		addr[5] = (u8)(((v >> 40) & 0xfe) | 0x02);
++		return;
++	}
++
++	eth_random_addr(addr);
++	/* Swap to Bluetooth little-endian order */
++	swap(addr[0], addr[5]);
++	swap(addr[1], addr[4]);
++	swap(addr[2], addr[3]);
++}
++
++static void sc2331_bt_rx_reset_locked(struct sc2331_bt *bt)
++{
++	kfree_skb(bt->rx_skb);
++	bt->rx_skb = NULL;
++	bt->rx_type = 0;
++	bt->rx_hdr_len = 0;
++	bt->rx_rem = 0;
++	bt->rx_got_hdr = false;
++}
++
++static size_t sc2331_bt_rx(void *ctx, const u8 *data, size_t count)
++{
++	struct sc2331_bt *bt = ctx;
++	struct hci_dev *hdev = bt->hdev;
++	unsigned long flags;
++	size_t off = 0;
++
++	spin_lock_irqsave(&bt->rx_lock, flags);
++
++	while (off < count) {
++		if (!bt->rx_skb) {
++			u8 pkt_type = data[off++];
++			u16 hdr_len;
++
++			switch (pkt_type) {
++			case HCI_EVENT_PKT:
++				hdr_len = HCI_EVENT_HDR_SIZE;
++				break;
++			case HCI_ACLDATA_PKT:
++				hdr_len = HCI_ACL_HDR_SIZE;
++				break;
++			case HCI_SCODATA_PKT:
++				hdr_len = HCI_SCO_HDR_SIZE;
++				break;
++			case HCI_ISODATA_PKT:
++				hdr_len = HCI_ISO_HDR_SIZE;
++				break;
++			default:
++				hdev->stat.err_rx++;
++				dev_dbg_ratelimited(&bt->serdev->dev,
++						    "BT H4 unknown pkt type 0x%02x\n",
++						    pkt_type);
++				continue;
++			}
++
++			bt->rx_skb = bt_skb_alloc(HCI_MAX_FRAME_SIZE, GFP_ATOMIC);
++			if (!bt->rx_skb) {
++				hdev->stat.err_rx++;
++				break;
++			}
++			hci_skb_pkt_type(bt->rx_skb) = pkt_type;
++			bt->rx_type = pkt_type;
++			bt->rx_hdr_len = hdr_len;
++			bt->rx_rem = hdr_len;
++			bt->rx_got_hdr = false;
++			hdev->stat.byte_rx++;
++			continue;
++		}
++
++		if (bt->rx_rem > 0) {
++			size_t chunk = min_t(size_t, count - off, bt->rx_rem);
++
++			if (skb_tailroom(bt->rx_skb) < chunk) {
++				hdev->stat.err_rx++;
++				sc2331_bt_rx_reset_locked(bt);
++				continue;
++			}
++
++			skb_put_data(bt->rx_skb, data + off, chunk);
++			off += chunk;
++			bt->rx_rem -= chunk;
++			hdev->stat.byte_rx += chunk;
++		}
++
++		if (bt->rx_rem > 0)
++			continue;
++
++		if (!bt->rx_got_hdr) {
++			const u8 *hdr = bt->rx_skb->data;
++			u16 dlen = 0;
++
++			switch (bt->rx_type) {
++			case HCI_EVENT_PKT:
++				dlen = hdr[1];
++				break;
++			case HCI_ACLDATA_PKT:
++				dlen = get_unaligned_le16(&hdr[2]);
++				break;
++			case HCI_SCODATA_PKT:
++				dlen = hdr[2];
++				break;
++			case HCI_ISODATA_PKT:
++				dlen = get_unaligned_le16(&hdr[2]) & 0x3fff;
++				break;
++			}
++
++			bt->rx_got_hdr = true;
++			bt->rx_rem = dlen;
++			if (dlen > skb_tailroom(bt->rx_skb)) {
++				hdev->stat.err_rx++;
++				dev_warn_ratelimited(&bt->serdev->dev,
++						     "BT H4 oversized frame type=0x%02x len=%u\n",
++						     bt->rx_type, dlen);
++				sc2331_bt_rx_reset_locked(bt);
++				continue;
++			}
++			if (dlen > 0)
++				continue;
++		}
++
++		/* Full H4 packet assembled */
++		{
++			struct sk_buff *skb = bt->rx_skb;
++
++			bt->rx_skb = NULL;
++			bt->rx_type = 0;
++			bt->rx_hdr_len = 0;
++			bt->rx_rem = 0;
++			bt->rx_got_hdr = false;
++
++			spin_unlock_irqrestore(&bt->rx_lock, flags);
++			hci_recv_frame(hdev, skb);
++			spin_lock_irqsave(&bt->rx_lock, flags);
++		}
++	}
++
++	spin_unlock_irqrestore(&bt->rx_lock, flags);
++	return count;
++}
++
++static void sc2331_bt_tx_work(struct work_struct *work)
++{
++	struct sc2331_bt *bt = container_of(work, struct sc2331_bt, tx_work);
++	struct hci_dev *hdev = bt->hdev;
++	struct sk_buff *skb;
++
++	while ((skb = skb_dequeue(&bt->tx_q)) != NULL) {
++		size_t sent = 0;
++
++		sc2331_bt_wake(bt->sdio);
++
++		while (sent < skb->len) {
++			ssize_t wr;
++
++			wr = serdev_device_write(bt->serdev,
++						 skb->data + sent,
++						 skb->len - sent,
++						 msecs_to_jiffies(2000));
++			if (wr <= 0) {
++				hdev->stat.err_tx++;
++				dev_warn_ratelimited(&bt->serdev->dev,
++						     "BT UART write err %zd (%zu/%u)\n",
++						     wr, sent, skb->len);
++				break;
++			}
++			sent += (size_t)wr;
++			hdev->stat.byte_tx += (u32)wr;
++		}
++		kfree_skb(skb);
++	}
++}
++
++static int sc2331_bt_open(struct hci_dev *hdev)
++{
++	struct sc2331_bt *bt = hci_get_drvdata(hdev);
++	struct device *dev = &bt->serdev->dev;
++	unsigned int actual_baud;
++	unsigned long flags;
++	int ret;
++
++	ret = serdev_device_open(bt->serdev);
++	if (ret) {
++		dev_err(dev, "BT serdev_device_open failed: %d\n", ret);
++		return ret;
++	}
++
++	actual_baud = serdev_device_set_baudrate(bt->serdev, SC2331_BT_BAUD_PRIMARY);
++	serdev_device_set_parity(bt->serdev, SERDEV_PARITY_NONE);
++	serdev_device_set_flow_control(bt->serdev, true);
++
++	spin_lock_irqsave(&bt->rx_lock, flags);
++	sc2331_bt_rx_reset_locked(bt);
++	spin_unlock_irqrestore(&bt->rx_lock, flags);
++
++	sc2331_boot_set_bt_rx(sc2331_bt_rx, bt);
++	bt->opened = true;
++
++	dev_info(dev, "Marlin BT UART0 opened (baud=%u, RTS/CTS=on)\n", actual_baud);
++	return 0;
++}
++
++static int sc2331_bt_flush(struct hci_dev *hdev)
++{
++	struct sc2331_bt *bt = hci_get_drvdata(hdev);
++
++	skb_queue_purge(&bt->tx_q);
++	return 0;
++}
++
++static int sc2331_bt_close(struct hci_dev *hdev)
++{
++	struct sc2331_bt *bt = hci_get_drvdata(hdev);
++	unsigned long flags;
++
++	if (!bt->opened)
++		return 0;
++
++	bt->opened = false;
++	sc2331_boot_set_bt_rx(NULL, NULL);
++
++	skb_queue_purge(&bt->tx_q);
++	flush_work(&bt->tx_work);
++
++	spin_lock_irqsave(&bt->rx_lock, flags);
++	sc2331_bt_rx_reset_locked(bt);
++	spin_unlock_irqrestore(&bt->rx_lock, flags);
++
++	serdev_device_close(bt->serdev);
++	return 0;
++}
++
++static int sc2331_bt_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
++{
++	struct sc2331_bt *bt = hci_get_drvdata(hdev);
++	u8 pkt_type = hci_skb_pkt_type(skb);
++
++	switch (pkt_type) {
++	case HCI_COMMAND_PKT:
++		hdev->stat.cmd_tx++;
++		break;
++	case HCI_ACLDATA_PKT:
++		hdev->stat.acl_tx++;
++		break;
++	case HCI_SCODATA_PKT:
++		hdev->stat.sco_tx++;
++		break;
++	case HCI_ISODATA_PKT:
++		break;
++	default:
++		kfree_skb(skb);
++		return -EILSEQ;
++	}
++
++	memcpy(skb_push(skb, 1), &pkt_type, 1);
++	skb_queue_tail(&bt->tx_q, skb);
++	queue_work(bt->tx_wq, &bt->tx_work);
++	return 0;
++}
++
++static int sc2331_bt_send_pskey(struct sc2331_bt *bt, const u8 *pskey)
++{
++	struct hci_dev *hdev = bt->hdev;
++	struct sk_buff *skb;
++	int ret = 0;
++
++	skb = __hci_cmd_sync(hdev, SC2331_HCI_VSC_PSKEY,
++			     SC2331_BT_PSKEY_SIZE, pskey,
++			     msecs_to_jiffies(2000));
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++
++	if (skb->len >= 1 && skb->data[0] != 0)
++		ret = -EIO;
++	kfree_skb(skb);
++	return ret;
++}
++
++static int sc2331_bt_rf_enable(struct sc2331_bt *bt, bool enable)
++{
++	static const u8 cmd_on[3]  = { 0x00, 0x00, 0x01 };
++	static const u8 cmd_off[3] = { 0x00, 0x00, 0x00 };
++	struct sk_buff *skb;
++	int ret = 0;
++
++	skb = __hci_cmd_sync(bt->hdev, SC2331_HCI_VSC_RF_ENABLE, 3,
++			     enable ? cmd_on : cmd_off,
++			     msecs_to_jiffies(2000));
++	if (IS_ERR(skb))
++		return PTR_ERR(skb);
++
++	if (skb->len >= 1 && skb->data[0] != 0)
++		ret = -EIO;
++	kfree_skb(skb);
++	return ret;
++}
++
++static int sc2331_bt_setup(struct hci_dev *hdev)
++{
++	static const struct {
++		unsigned int baud;
++		bool flow;
++	} modes[] = {
++		{ SC2331_BT_BAUD_PRIMARY,  true  },
++		{ SC2331_BT_BAUD_PRIMARY,  false },
++		{ SC2331_BT_BAUD_FALLBACK, false },
++	};
++	struct sc2331_bt *bt = hci_get_drvdata(hdev);
++	struct device *dev = &bt->serdev->dev;
++	u8 *pskey;
++	u8 bdaddr[6];
++	unsigned long flags;
++	int i, ret;
++
++	pskey = kzalloc(SC2331_BT_PSKEY_SIZE, GFP_KERNEL);
++	if (!pskey)
++		return -ENOMEM;
++
++	ret = sc2331_load_bt_pskey(dev, pskey, SC2331_BT_PSKEY_SIZE);
++	if (ret) {
++		kfree(pskey);
++		return ret;
++	}
++
++	sc2331_bt_derive_bdaddr(bdaddr);
++	memcpy(pskey + SC2331_BT_PSKEY_BDADDR_OFF, bdaddr, sizeof(bdaddr));
++
++	/* Wake Marlin before first UART0 HCI command */
++	sc2331_sdio_wake(bt->sdio);
++	msleep(20);
++
++	for (i = 0; i < ARRAY_SIZE(modes); i++) {
++		if (i > 0) {
++			unsigned int actual;
++
++			dev_warn(dev, "Marlin BT PSKEY failed (%d), trying baud=%u flow=%d\n",
++				 ret, modes[i].baud, modes[i].flow);
++			spin_lock_irqsave(&bt->rx_lock, flags);
++			sc2331_bt_rx_reset_locked(bt);
++			spin_unlock_irqrestore(&bt->rx_lock, flags);
++
++			actual = serdev_device_set_baudrate(bt->serdev, modes[i].baud);
++			serdev_device_set_flow_control(bt->serdev, modes[i].flow);
++			dev_info(dev, "Marlin BT UART0 switched to baud=%u flow=%d\n",
++				 actual, modes[i].flow);
++			msleep(20);
++		}
++
++		ret = sc2331_bt_send_pskey(bt, pskey);
++		if (!ret)
++			break;
++	}
++	kfree(pskey);
++
++	if (ret) {
++		dev_err(dev, "Marlin BT PSKEY (0xFCA0) failed: %d\n", ret);
++		return ret;
++	}
++
++	msleep(10);
++
++	ret = sc2331_bt_rf_enable(bt, true);
++	if (ret) {
++		dev_err(dev, "Marlin BT RF enable (0xFCA1) failed: %d\n", ret);
++		return ret;
++	}
++
++	dev_info(dev, "SC2331 Marlin Bluetooth ready (BD_ADDR %02x:%02x:%02x:%02x:%02x:%02x)\n",
++		 bdaddr[5], bdaddr[4], bdaddr[3], bdaddr[2], bdaddr[1], bdaddr[0]);
++	return 0;
++}
++
++static int sc2331_bt_shutdown(struct hci_dev *hdev)
++{
++	struct sc2331_bt *bt = hci_get_drvdata(hdev);
++	int ret;
++
++	ret = sc2331_bt_rf_enable(bt, false);
++	if (ret)
++		dev_dbg(&bt->serdev->dev, "Marlin BT RF disable failed: %d\n", ret);
++	return 0;
++}
++
++struct sc2331_bt *sc2331_bt_attach(struct serdev_device *serdev,
++				   struct sc2331_sdio *sdio)
++{
++	struct device *dev = &serdev->dev;
++	struct sc2331_bt *bt;
++	struct hci_dev *hdev;
++	int ret;
++
++	bt = kzalloc(sizeof(*bt), GFP_KERNEL);
++	if (!bt)
++		return ERR_PTR(-ENOMEM);
++
++	bt->serdev = serdev;
++	bt->sdio = sdio;
++	spin_lock_init(&bt->rx_lock);
++	skb_queue_head_init(&bt->tx_q);
++	INIT_WORK(&bt->tx_work, sc2331_bt_tx_work);
++
++	bt->tx_wq = alloc_ordered_workqueue("sc2331_bt_tx", WQ_MEM_RECLAIM);
++	if (!bt->tx_wq) {
++		kfree(bt);
++		return ERR_PTR(-ENOMEM);
++	}
++
++	hdev = hci_alloc_dev();
++	if (!hdev) {
++		destroy_workqueue(bt->tx_wq);
++		kfree(bt);
++		return ERR_PTR(-ENOMEM);
++	}
++
++	bt->hdev = hdev;
++	hci_set_drvdata(hdev, bt);
++	hdev->bus = HCI_UART;
++	SET_HCIDEV_DEV(hdev, dev);
++
++	hdev->open = sc2331_bt_open;
++	hdev->close = sc2331_bt_close;
++	hdev->flush = sc2331_bt_flush;
++	hdev->setup = sc2331_bt_setup;
++	hdev->shutdown = sc2331_bt_shutdown;
++	hdev->send = sc2331_bt_send_frame;
++
++	hci_set_quirk(hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
++
++	ret = hci_register_dev(hdev);
++	if (ret) {
++		dev_err(dev, "hci_register_dev failed: %d\n", ret);
++		hci_free_dev(hdev);
++		destroy_workqueue(bt->tx_wq);
++		kfree(bt);
++		return ERR_PTR(ret);
++	}
++
++	dev_info(dev, "registered SC2331 Marlin Bluetooth HCI (%s)\n", hdev->name);
++	return bt;
++}
++
++void sc2331_bt_detach(struct sc2331_bt *bt)
++{
++	if (!bt)
++		return;
++
++	hci_unregister_dev(bt->hdev);
++	sc2331_bt_close(bt->hdev);
++	hci_free_dev(bt->hdev);
++	destroy_workqueue(bt->tx_wq);
++	kfree(bt);
++}
+diff --git a/drivers/net/wireless/sprd/sc2331_cali.c b/drivers/net/wireless/sprd/sc2331_cali.c
+index 09e3f4750..bc9cfa516 100644
+--- a/drivers/net/wireless/sprd/sc2331_cali.c
++++ b/drivers/net/wireless/sprd/sc2331_cali.c
+@@ -272,6 +272,44 @@ static int sc2331_parse_ini(const u8 *data, size_t len,
+ 	return matched;
+ }
+ 
++static const struct sc2331_nvm_entry sc2331_bt_pskey_table[] = {
++	{ "g_dbg_source_sink_syn_test_data",     0x0000, 1 },
++	{ "g_sys_sleep_in_standby_supported",    0x0001, 1 },
++	{ "g_sys_sleep_master_supported",        0x0002, 1 },
++	{ "g_sys_sleep_slave_supported",         0x0003, 1 },
++	{ "default_ahb_clk",                     0x0004, 4 },
++	{ "device_class",                        0x0008, 4 },
++	{ "win_ext",                             0x000c, 4 },
++	{ "g_aGainValue",                        0x0010, 4 },
++	{ "g_aPowerValue",                       0x0028, 4 },
++	{ "feature_set",                         0x003c, 1 },
++	{ "device_addr",                         0x004c, 1 },
++	{ "g_sys_sco_transmit_mode",             0x0052, 1 },
++	{ "g_sys_uart0_communication_supported", 0x0053, 1 },
++	{ "edr_tx_edr_delay",                    0x0054, 1 },
++	{ "edr_rx_edr_delay",                    0x0055, 1 },
++	{ "g_wbs_nv_117",                        0x0056, 2 },
++	{ "is_wdg_supported",                    0x0058, 4 },
++	{ "share_memo_rx_base_addr",             0x005c, 4 },
++	{ "g_wbs_nv_118",                        0x0060, 2 },
++	{ "g_nbv_nv_117",                        0x0062, 2 },
++	{ "share_memo_tx_packet_num_addr",       0x0064, 4 },
++	{ "share_memo_tx_data_base_addr",        0x0068, 4 },
++	{ "g_PrintLevel",                        0x006c, 4 },
++	{ "share_memo_tx_block_length",          0x0070, 2 },
++	{ "share_memo_rx_block_length",          0x0072, 2 },
++	{ "share_memo_tx_water_mark",            0x0074, 2 },
++	{ "g_nbv_nv_118",                        0x0076, 2 },
++	{ "uart_rx_watermark",                   0x0078, 2 },
++	{ "uart_flow_control_thld",              0x007a, 2 },
++	{ "comp_id",                             0x007c, 4 },
++	{ "pcm_clk_divd",                        0x0080, 2 },
++	{ "br_edr_diff_reserved",                0x0082, 2 },
++	{ "g_aBRChannelpwrvalue",                0x0084, 4 },
++	{ "g_aEDRChannelpwrvalue",               0x00a4, 4 },
++	{ "bt_reserved",                         0x00c4, 4 },
++};
++
+ int sc2331_load_cali(struct device *dev, u8 *buf, size_t size)
+ {
+ 	const struct firmware *fw;
+@@ -303,3 +341,25 @@ int sc2331_load_cali(struct device *dev, u8 *buf, size_t size)
+ 		 ncfg, ncal);
+ 	return 0;
+ }
++
++int sc2331_load_bt_pskey(struct device *dev, u8 *buf, size_t size)
++{
++	const struct firmware *fw;
++	int ret, nbt;
++
++	memset(buf, 0, size);
++
++	ret = request_firmware(&fw, SC2331_INI_CONFIG, dev);
++	if (ret) {
++		dev_err(dev, "failed to load %s for BT PSKEY: %d\n",
++			SC2331_INI_CONFIG, ret);
++		return ret;
++	}
++	nbt = sc2331_parse_ini(fw->data, fw->size, sc2331_bt_pskey_table,
++			       ARRAY_SIZE(sc2331_bt_pskey_table),
++			       buf, 0, size);
++	release_firmware(fw);
++
++	dev_info(dev, "parsed Marlin BT PSKEY (%d entries, %zu B)\n", nbt, size);
++	return 0;
++}
+diff --git a/drivers/net/wireless/sprd/sc2331_sdio.c b/drivers/net/wireless/sprd/sc2331_sdio.c
+index 6137072c8..a4d482ea7 100644
+--- a/drivers/net/wireless/sprd/sc2331_sdio.c
++++ b/drivers/net/wireless/sprd/sc2331_sdio.c
+@@ -22,6 +22,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/jiffies.h>
+ #include <linux/mmc/card.h>
++#include <linux/mmc/sdio.h>
+ #include <linux/mmc/sdio_func.h>
+ #include <linux/mmc/sdio_ids.h>
+ #include <linux/module.h>
+@@ -40,6 +41,7 @@
+ 
+ #define MARLIN_WAKE_MS		1200
+ #define MARLIN_ACK_HIGH_MS	300
++#define MARLIN_BT_PULLDOWN_MS	100
+ 
+ struct sc2331_sdio {
+ 	struct sdio_func *func;
+@@ -59,12 +61,15 @@ struct sc2331_sdio {
+ 
+ 	spinlock_t wake_lock;
+ 	bool awake;
+-	bool waiting_wake;
++	bool need_pulldown;
++	bool sdio_waiting;
+ 	struct timer_list sleep_timer;
++	struct timer_list bt_wake_timer;
+ 
+ 	struct workqueue_struct *wq;
+ 	struct work_struct init_work;
+ 	struct delayed_work rx_work;
++	unsigned int rx_err_cnt;
+ 
+ 	int last_rx_chn;
+ 	u32 tx_cnt;
+@@ -125,6 +130,14 @@ static int sc2331_get_chn_datalen_locked(struct sc2331_sdio *sdio, u32 chn)
+ 	return (int)((u32)b0 | ((u32)b1 << 8) | ((u32)b2 << 16));
+ }
+ 
++static void sc2331_sdio_abort_locked(struct sc2331_sdio *sdio)
++{
++	int err = 0;
++
++	/* Reset Marlin's SDIO function 1 state after a failed CMD53 */
++	sdio_f0_writeb(sdio->func, sdio->func->num, SDIO_CCCR_ABORT, &err);
++}
++
+ static void sc2331_invalidate_awake(struct sc2331_sdio *sdio)
+ {
+ 	unsigned long flags;
+@@ -151,6 +164,25 @@ static void sc2331_sleep_timer_fn(struct timer_list *t)
+ 	spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ }
+ 
++/* Safety net: release wake_out if a non-blocking BT wake missed its ack edge */
++static void sc2331_bt_wake_timer_fn(struct timer_list *t)
++{
++	struct sc2331_sdio *sdio = timer_container_of(sdio, t, bt_wake_timer);
++	unsigned long flags;
++
++	spin_lock_irqsave(&sdio->wake_lock, flags);
++	if (sdio->need_pulldown && !sdio->sdio_waiting) {
++		sdio->need_pulldown = false;
++		gpiod_set_value(sdio->pdata->wake_out, 0);
++		if (gpiod_get_value(sdio->pdata->wake_ack)) {
++			sdio->awake = true;
++			mod_timer(&sdio->sleep_timer,
++				  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
++		}
++	}
++	spin_unlock_irqrestore(&sdio->wake_lock, flags);
++}
++
+ static irqreturn_t sc2331_wake_ack_isr(int irq, void *data)
+ {
+ 	struct sc2331_sdio *sdio = data;
+@@ -173,13 +205,17 @@ static irqreturn_t sc2331_wake_ack_isr(int irq, void *data)
+ 
+ 	if (val) {
+ 		spin_lock_irqsave(&sdio->wake_lock, flags);
+-		if (sdio->waiting_wake) {
++		if (sdio->need_pulldown) {
+ 			sdio->awake = true;
+-			sdio->waiting_wake = false;
++			sdio->need_pulldown = false;
+ 			gpiod_set_value(sdio->pdata->wake_out, 0);
++			timer_delete(&sdio->bt_wake_timer);
+ 			mod_timer(&sdio->sleep_timer,
+ 				  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
+-			complete(&sdio->wake_comp);
++			if (sdio->sdio_waiting) {
++				sdio->sdio_waiting = false;
++				complete(&sdio->wake_comp);
++			}
+ 		}
+ 		spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ 	}
+@@ -214,19 +250,40 @@ static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
+ 		spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ 
+ 		/*
+-		 * If wake_ack is currently HIGH from the tail of an earlier
+-		 * ~250 ms pulse, wait for it to drop LOW so our wake_out pulse
+-		 * produces a guaranteed fresh rising edge and full wake window.
++		 * Wait for any active wake_ack pulse (e.g. autonomous BT REQ)
++		 * or in-flight BT wakeup request to settle before driving
++		 * wake_out HIGH so Marlin sees a clean rising edge.
+ 		 */
+ 		for (wait_lo = 0; wait_lo < 70; wait_lo++) {
+-			if (!gpiod_get_value_cansleep(sdio->pdata->wake_ack))
++			bool ready;
++
++			spin_lock_irqsave(&sdio->wake_lock, flags);
++			if (sdio->awake) {
++				spin_unlock_irqrestore(&sdio->wake_lock, flags);
++				return 0;
++			}
++			ready = !sdio->need_pulldown &&
++				!gpiod_get_value(sdio->pdata->wake_ack);
++			spin_unlock_irqrestore(&sdio->wake_lock, flags);
++			if (ready)
+ 				break;
+ 			msleep(5);
+ 		}
+ 
+ 		spin_lock_irqsave(&sdio->wake_lock, flags);
++		if (sdio->awake) {
++			spin_unlock_irqrestore(&sdio->wake_lock, flags);
++			return 0;
++		}
++		if (sdio->need_pulldown) {
++			spin_unlock_irqrestore(&sdio->wake_lock, flags);
++			msleep(10);
++			continue;
++		}
+ 		reinit_completion(&sdio->wake_comp);
+-		sdio->waiting_wake = true;
++		sdio->sdio_waiting = true;
++		sdio->need_pulldown = true;
++		timer_delete(&sdio->bt_wake_timer);
+ 		gpiod_set_value(sdio->pdata->wake_out, 1);
+ 		spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ 
+@@ -236,7 +293,8 @@ static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
+ 			return 0;
+ 
+ 		spin_lock_irqsave(&sdio->wake_lock, flags);
+-		sdio->waiting_wake = false;
++		sdio->sdio_waiting = false;
++		sdio->need_pulldown = false;
+ 		gpiod_set_value(sdio->pdata->wake_out, 0);
+ 		if (gpiod_get_value(sdio->pdata->wake_ack)) {
+ 			sdio->awake = true;
+@@ -253,6 +311,32 @@ static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
+ 	return -ETIMEDOUT;
+ }
+ 
++/*
++ * Non-blocking Bluetooth wakeup (matches vendor set_marlin_wakeup user_id=2):
++ * does not take bus_lock or block waiting on wake_ack so BT UART TX never
++ * contends with Wi-Fi SDIO traffic; UART0 HW RTS/CTS paces TX until Marlin
++ * is ready, and wake_ack ISR (or bt_wake_timer fallback) releases wake_out.
++ */
++void sc2331_bt_wake(struct sc2331_sdio *sdio)
++{
++	unsigned long flags;
++
++	if (!sdio || !sdio->download_fin)
++		return;
++
++	spin_lock_irqsave(&sdio->wake_lock, flags);
++	if (sdio->awake || sdio->need_pulldown ||
++	    gpiod_get_value(sdio->pdata->wake_ack)) {
++		spin_unlock_irqrestore(&sdio->wake_lock, flags);
++		return;
++	}
++	sdio->need_pulldown = true;
++	gpiod_set_value(sdio->pdata->wake_out, 1);
++	mod_timer(&sdio->bt_wake_timer,
++		  jiffies + msecs_to_jiffies(MARLIN_BT_PULLDOWN_MS));
++	spin_unlock_irqrestore(&sdio->wake_lock, flags);
++}
++
+ static int sc2331_dl_write_chn(struct sc2331_sdio *sdio, u32 chn,
+ 			       const void *buf, size_t len)
+ {
+@@ -489,10 +573,12 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ 
+ static void sc2331_sdio_rx_work(struct work_struct *work)
+ {
++	static const unsigned int err_backoff_ms[] = { 20, 50, 100, 250, 500 };
+ 	struct sc2331_sdio *sdio = container_of(to_delayed_work(work),
+ 						struct sc2331_sdio, rx_work);
+ 	int budget = 64;
+ 	int empty_retries = 0;
++	bool had_err = false;
+ 
+ 	while (budget-- > 0 && gpiod_get_value_cansleep(sdio->pdata->data_irq)) {
+ 		u8 rx_mask = 0;
+@@ -501,12 +587,14 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		mutex_lock(&sdio->bus_lock);
+ 		ret = sc2331_wakeup_locked(sdio);
+ 		if (ret) {
++			had_err = true;
+ 			mutex_unlock(&sdio->bus_lock);
+ 			break;
+ 		}
+ 
+ 		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY, &rx_mask);
+ 		if (ret || rx_mask == 0xff) {
++			had_err = true;
+ 			sc2331_invalidate_awake(sdio);
+ 			mutex_unlock(&sdio->bus_lock);
+ 			break;
+@@ -535,6 +623,7 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 
+ 		dlen = sc2331_get_chn_datalen_locked(sdio, chn);
+ 		if (dlen <= 0 || dlen > SC2331_RX_BUF_SIZE) {
++			had_err = true;
+ 			if (dlen < 0)
+ 				sc2331_invalidate_awake(sdio);
+ 			dev_warn_ratelimited(&sdio->func->dev,
+@@ -546,9 +635,13 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 
+ 		sdio_claim_host(sdio->func);
+ 		ret = sdio_readsb(sdio->func, sdio->rx_buf, chn, dlen);
+-		sdio_release_host(sdio->func);
+ 		if (ret)
++			sc2331_sdio_abort_locked(sdio);
++		sdio_release_host(sdio->func);
++		if (ret) {
++			had_err = true;
+ 			sc2331_invalidate_awake(sdio);
++		}
+ 		mutex_unlock(&sdio->bus_lock);
+ 
+ 		if (ret) {
+@@ -558,6 +651,8 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 			break;
+ 		}
+ 
++		sdio->rx_err_cnt = 0;
++
+ 		if ((chn == SC2331_CHN_WIFI_RX0 || chn == SC2331_CHN_WIFI_RX1) &&
+ 		    sdio->wlan) {
+ 			sdio->last_rx_chn = chn;
+@@ -574,12 +669,37 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 
+ 	/*
+ 	 * data_irq is edge-rising: if it is still HIGH (either budget exhausted
+-	 * or a transient bus/wake error occurred), re-arm via delayed work so
+-	 * RX can never deadlock waiting for a rising edge that won't come.
++	 * or a transient bus/wake error occurred), re-arm via delayed work with
++	 * backoff on errors so RX can never deadlock or flood the bus.
+ 	 */
+-	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
++	if (gpiod_get_value_cansleep(sdio->pdata->data_irq)) {
++		unsigned int delay_ms = 0;
++
++		if (had_err) {
++			unsigned int idx = min_t(unsigned int, sdio->rx_err_cnt,
++						 ARRAY_SIZE(err_backoff_ms) - 1);
++			delay_ms = err_backoff_ms[idx];
++			if (sdio->rx_err_cnt < ARRAY_SIZE(err_backoff_ms) - 1)
++				sdio->rx_err_cnt++;
++		} else if (budget > 0) {
++			delay_ms = 20;
++		}
+ 		queue_delayed_work(sdio->wq, &sdio->rx_work,
+-				   budget <= 0 ? 0 : msecs_to_jiffies(20));
++				   msecs_to_jiffies(delay_ms));
++	}
++}
++
++int sc2331_sdio_wake(struct sc2331_sdio *sdio)
++{
++	int ret;
++
++	if (!sdio || !sdio->download_fin)
++		return -ENODEV;
++
++	mutex_lock(&sdio->bus_lock);
++	ret = sc2331_wakeup_locked(sdio);
++	mutex_unlock(&sdio->bus_lock);
++	return ret;
+ }
+ 
+ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+@@ -658,6 +778,8 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 
+ 		sdio_claim_host(sdio->func);
+ 		ret = sdio_writesb(sdio->func, chn, sdio->tx_buf, aligned_len);
++		if (ret)
++			sc2331_sdio_abort_locked(sdio);
+ 		sdio_release_host(sdio->func);
+ 		if (!ret) {
+ 			sdio->tx_cnt++;
+@@ -717,6 +839,8 @@ static void sc2331_sdio_init_work(struct work_struct *work)
+ 	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
+ 		queue_delayed_work(sdio->wq, &sdio->rx_work, 0);
+ 
++	sc2331_boot_notify_fw_ready(sdio);
++
+ 	dev_info(dev, "SC2331 Marlin Wi-Fi ready!\n");
+ }
+ 
+@@ -745,6 +869,7 @@ static int sc2331_sdio_probe(struct sdio_func *func,
+ 	init_completion(&sdio->dl_rx_ready);
+ 	init_completion(&sdio->wake_comp);
+ 	timer_setup(&sdio->sleep_timer, sc2331_sleep_timer_fn, 0);
++	timer_setup(&sdio->bt_wake_timer, sc2331_bt_wake_timer_fn, 0);
+ 	INIT_WORK(&sdio->init_work, sc2331_sdio_init_work);
+ 	INIT_DELAYED_WORK(&sdio->rx_work, sc2331_sdio_rx_work);
+ 
+@@ -827,6 +952,7 @@ static void sc2331_sdio_remove(struct sdio_func *func)
+ 	struct sc2331_sdio *sdio = sdio_get_drvdata(func);
+ 
+ 	cancel_work_sync(&sdio->init_work);
++	sc2331_boot_notify_fw_down();
+ 	if (sdio->wlan) {
+ 		sc2331_wlan_destroy(sdio->wlan);
+ 		sdio->wlan = NULL;
+@@ -834,6 +960,7 @@ static void sc2331_sdio_remove(struct sdio_func *func)
+ 
+ 	free_irq(sdio->data_irq_num, sdio);
+ 	free_irq(sdio->wake_ack_irq, sdio);
++	timer_delete_sync(&sdio->bt_wake_timer);
+ 	timer_delete_sync(&sdio->sleep_timer);
+ 	cancel_delayed_work_sync(&sdio->rx_work);
+ 	destroy_workqueue(sdio->wq);
+diff --git a/drivers/tty/serial/sprd_serial.c b/drivers/tty/serial/sprd_serial.c
+index 3fdf5939a..6ad832500 100644
+--- a/drivers/tty/serial/sprd_serial.c
++++ b/drivers/tty/serial/sprd_serial.c
+@@ -26,7 +26,7 @@
+ #define SPRD_TTY_NAME		"ttyS"
+ #define SPRD_FIFO_SIZE		128
+ #define SPRD_DEF_RATE		26000000
+-#define SPRD_BAUD_IO_LIMIT	3000000
++#define SPRD_BAUD_IO_LIMIT	3250000
+ #define SPRD_TIMEOUT		256000
+ 
+ /* the offset of serial registers and BITs for them */
+-- 
+2.56.0
+

@@ -1,0 +1,680 @@
+From eba4052439808d61072ab1d645b0f4ee00e4c77f Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 02:25:41 +0700
+Subject: [PATCH 04/15] ARM: sprd: sc9830: enable audio (VBC/SC2723), vibrator,
+ cpufreq, and 400kHz I2C1
+
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts |  45 ++++++
+ arch/arm/boot/dts/unisoc/sc9830.dtsi          | 131 +++++++++++++++++
+ arch/arm/mach-sprd/clk-cpu.c                  | 138 +++++++++++++-----
+ drivers/i2c/busses/i2c-sprd-sc8830.c          |   6 +
+ drivers/input/misc/Kconfig                    |   2 +-
+ drivers/input/misc/sc27xx-vibra.c             |   7 +
+ sound/soc/sprd/sprd-vbc-sc7730.c              |  34 ++++-
+ 7 files changed, 319 insertions(+), 44 deletions(-)
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index a846261a7..5c136d71b 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -159,6 +159,33 @@ key-volume-down {
+ 		};
+ 	};
+ 
++	/* Audio card: VBC r2p0 + AP DMA + SC2723 internal speaker/headphone/mic codec */
++	sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "samsung-z2";
++		simple-audio-card,widgets = "Speaker", "Speaker",
++					    "Headphone", "Headphones",
++					    "Microphone", "Internal Mic";
++		simple-audio-card,routing = "Speaker", "SPK",
++					    "Headphones", "HPOL",
++					    "Headphones", "HPOR",
++					    "MIC", "Internal Mic";
++		simple-audio-card,pin-switches = "Speaker", "Headphones";
++		simple-audio-card,hp-det-gpios = <&pmic_eic 8 GPIO_ACTIVE_HIGH>;
++
++		simple-audio-card,cpu {
++			sound-dai = <&vbc>;
++		};
++
++		simple-audio-card,plat {
++			sound-dai = <&audio_pcm>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&sc2723_codec>;
++		};
++	};
++
+ 	/* SM5504 MUIC on bit-banged I2C (SDA GPIO 155, SCL GPIO 154, IRQ GPIO 52) */
+ 	i2c-muic {
+ 		compatible = "i2c-gpio";
+@@ -215,6 +242,8 @@ fuel-gauge {
+ 
+ /* Melfas MIP4 (MCS8040L) touchscreen + capacitive keys */
+ &i2c1 {
++	clock-frequency = <400000>;
++	sprd,pull-up-mode;
+ 	status = "okay";
+ 
+ 	touchscreen@48 {
+@@ -294,6 +323,22 @@ &sdio0 {
+ 	status = "okay";
+ };
+ 
++&ap_dma {
++	status = "okay";
++};
++
++&vbc {
++	status = "okay";
++};
++
++&audio_pcm {
++	status = "okay";
++};
++
++&sc2723_codec {
++	status = "okay";
++};
++
+ &uart1 {
+ 	status = "okay";
+ };
+diff --git a/arch/arm/boot/dts/unisoc/sc9830.dtsi b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+index ebd955a28..c03967392 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830.dtsi
++++ b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+@@ -24,6 +24,10 @@ cpu0: cpu@f00 {
+ 			compatible = "arm,cortex-a7";
+ 			reg = <0xf00>;
+ 			clock-frequency = <1500000000>;
++			clocks = <&cpu_clk>;
++			operating-points-v2 = <&cpu_opp>;
++			cpu-supply = <&vddarm>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu1: cpu@f01 {
+@@ -31,6 +35,10 @@ cpu1: cpu@f01 {
+ 			compatible = "arm,cortex-a7";
+ 			reg = <0xf01>;
+ 			clock-frequency = <1500000000>;
++			clocks = <&cpu_clk>;
++			operating-points-v2 = <&cpu_opp>;
++			cpu-supply = <&vddarm>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu2: cpu@f02 {
+@@ -38,6 +46,10 @@ cpu2: cpu@f02 {
+ 			compatible = "arm,cortex-a7";
+ 			reg = <0xf02>;
+ 			clock-frequency = <1500000000>;
++			clocks = <&cpu_clk>;
++			operating-points-v2 = <&cpu_opp>;
++			cpu-supply = <&vddarm>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu3: cpu@f03 {
+@@ -45,9 +57,63 @@ cpu3: cpu@f03 {
+ 			compatible = "arm,cortex-a7";
+ 			reg = <0xf03>;
+ 			clock-frequency = <1500000000>;
++			clocks = <&cpu_clk>;
++			operating-points-v2 = <&cpu_opp>;
++			cpu-supply = <&vddarm>;
++			#cooling-cells = <2>;
+ 		};
+ 	};
+ 
++	/*
++	 * Factory SC9830i OPP table (from stock cpufreq-scx35.c sc9630 table &
++	 * z2-rev02.dts vddarm_update0). 768 MHz runs from TDPLL, higher steps from MPLL.
++	 */
++	cpu_opp: opp-table-cpu {
++		compatible = "operating-points-v2";
++		opp-shared;
++
++		opp-768000000 {
++			opp-hz = /bits/ 64 <768000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <300000>;
++			opp-suspend;
++		};
++
++		opp-900000000 {
++			opp-hz = /bits/ 64 <900000000>;
++			opp-microvolt = <900000>;
++			clock-latency-ns = <300000>;
++		};
++
++		opp-1100000000 {
++			opp-hz = /bits/ 64 <1100000000>;
++			opp-microvolt = <1000000>;
++			clock-latency-ns = <300000>;
++		};
++
++		opp-1350000000 {
++			opp-hz = /bits/ 64 <1350000000>;
++			opp-microvolt = <1050000>;
++			clock-latency-ns = <300000>;
++		};
++
++		opp-1500000000 {
++			opp-hz = /bits/ 64 <1500000000>;
++			opp-microvolt = <1100000>;
++			clock-latency-ns = <300000>;
++		};
++	};
++
++	/* SC2723 DCDC_ARM, Cortex-A7 cluster supply (mach-sprd/sc2723-dcdc-arm.c) */
++	vddarm: regulator-vddarm {
++		compatible = "sprd,sc2723-dcdc-arm";
++		regulator-name = "vddarm";
++		regulator-min-microvolt = <900000>;
++		regulator-max-microvolt = <1200000>;
++		regulator-always-on;
++		regulator-boot-on;
++	};
++
+ 	/*
+ 	 * CoreSight TS1 @ 0x40410000 running at 26 MHz (verified live on Z2).
+ 	 * Started in mach-sprd/sc7730.c using SC9830 AON_CLK_CA7_TS (0x402d005c).
+@@ -78,6 +144,18 @@ rtc@80 {
+ 			interrupts = <2 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
++		sc2723_codec: audio-codec@600 {
++			compatible = "sprd,sc2723-codec";
++			reg = <0x600>;
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
++		vibrator: vibrator@8f8 {
++			compatible = "sprd,sc2723-vibrator";
++			reg = <0x8f8>;
++		};
++
+ 		pmic_eic: gpio@100 {
+ 			compatible = "sprd,sc2731-eic";
+ 			reg = <0x100>;
+@@ -90,6 +168,15 @@ pmic_eic: gpio@100 {
+ 		};
+ 	};
+ 
++	/* Spreadtrum PCM platform: AP DMA channels fed by VBC FIFO requests (UID 29..32) */
++	audio_pcm: audio-platform {
++		compatible = "sprd,pcm-platform";
++		dmas = <&ap_dma 29>, <&ap_dma 30>, <&ap_dma 31>, <&ap_dma 32>;
++		dma-names = "normal_p_l", "normal_p_r", "normal_c_l", "normal_c_r";
++		#sound-dai-cells = <0>;
++		status = "disabled";
++	};
++
+ 	/* SC2723 auxiliary ADC (mach-sprd/sc2723-adc.c) */
+ 	pmic_adc: adc {
+ 		compatible = "sprd,sc2723-adc-polled";
+@@ -103,6 +190,12 @@ cpu-thermal {
+ 			thermal-sensors = <&ap_thm>;
+ 
+ 			trips {
++				cpu_alert: cpu-alert {
++					temperature = <75000>;
++					hysteresis = <5000>;
++					type = "passive";
++				};
++
+ 				cpu-hot {
+ 					temperature = <100000>;
+ 					hysteresis = <5000>;
+@@ -115,6 +208,14 @@ cpu-critical {
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cpu_alert>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT
++							  THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 	};
+ 
+@@ -192,6 +293,14 @@ timer@40050000 {
+ 			clock-frequency = <32768>;
+ 		};
+ 
++		/* SC9830i Cortex-A7 cluster clock (CA7_CKG_DIV/SEL + MPLL_CFG1/2) */
++		cpu_clk: clock-controller@20e00038 {
++			compatible = "sprd,sc9830-cpu-clk";
++			reg = <0x20e00038 0x20>, <0x402e0044 0x8>;
++			reg-names = "ckg", "mpll";
++			#clock-cells = <0>;
++		};
++
+ 		/* SC9830i AP AHB enable register at 0x20e00000 */
+ 		ap_ahb_gates: clock-controller@20e00000 {
+ 			compatible = "sprd,sc7730-gates";
+@@ -200,6 +309,28 @@ ap_ahb_gates: clock-controller@20e00000 {
+ 			#clock-cells = <1>;
+ 		};
+ 
++		/* AP DMA controller (r4p0), gate AP_AHB bit 5, audio UIDs 29..32 */
++		ap_dma: dma-controller@20100000 {
++			compatible = "sprd,sc7730-dma";
++			reg = <0x20100000 0x4000>;
++			interrupts = <GIC_SPI 50 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&ap_ahb_gates 5>;
++			clock-names = "enable";
++			#dma-cells = <1>;
++			dma-channels = <32>;
++			status = "disabled";
++		};
++
++		/* Voice Band Codec r2p0 + digital audio DP (SC9830i AON WPROT offsets) */
++		vbc: audio-controller@40020000 {
++			compatible = "sprd,sc9830-vbc";
++			reg = <0x40020000 0x1000>, <0x40000000 0x1000>,
++			      <0x402e0000 0x4000>;
++			reg-names = "vbc", "dp", "aon-apb";
++			#sound-dai-cells = <0>;
++			status = "disabled";
++		};
++
+ 		/* SC9830i AP APB enable register at 0x71300000 */
+ 		ap_apb_gates: clock-controller@71300000 {
+ 			compatible = "sprd,sc7730-gates";
+diff --git a/arch/arm/mach-sprd/clk-cpu.c b/arch/arm/mach-sprd/clk-cpu.c
+index 069f65aaf..cf09870c4 100644
+--- a/arch/arm/mach-sprd/clk-cpu.c
++++ b/arch/arm/mach-sprd/clk-cpu.c
+@@ -29,17 +29,28 @@
+ #define CA7_CKG_SEL		GENMASK(2, 0)
+ #define  CKG_SEL_26M		0
+ #define  CKG_SEL_TDPLL		3
++#define  SC9830_CKG_SEL_TDPLL	2
+ #define  CKG_SEL_MPLL		6
+ #define CA7_CKG_DIV		GENMASK(6, 4)
+ #define CA7_AXI_DIV		GENMASK(10, 8)
+ #define  AXI_DIV_3		2
+ #define  AXI_DIV_4		3
+ 
++#define SC9830_CKG_SEL_OFF	0x1c	/* 0x20e00054 relative to 0x20e00038 */
++
++/* SC7730: single MPLL_CFG1 register */
+ #define MPLL_NINT		GENMASK(5, 0)
+ #define MPLL_SDM_EN		BIT(6)
+ #define MPLL_DIV_S		BIT(10)
+ #define MPLL_KINT		GENMASK(31, 12)
+ 
++/* SC9830i (scx35l): MPLL_CFG1 (+0x00) and MPLL_CFG2 (+0x04) */
++#define SC9830_MPLL_CFG2	0x04
++#define SC9830_MPLL_SDM_EN	BIT(24)
++#define SC9830_MPLL_DIV_S	BIT(26)
++#define SC9830_MPLL_NINT	GENMASK(29, 24)
++#define SC9830_MPLL_KINT	GENMASK(19, 0)
++
+ #define REF_HZ			26000000UL
+ #define TDPLL_HZ		768000000UL
+ #define MPLL_MIN_HZ		(REF_HZ * 30)	/* 780 MHz */
+@@ -50,18 +61,33 @@ struct sc7730_cpu_clk {
+ 	struct clk_hw hw;
+ 	void __iomem *ckg;
+ 	void __iomem *mpll;
++	bool is_sc9830;
+ };
+ 
+ #define to_cpu_clk(_hw) container_of(_hw, struct sc7730_cpu_clk, hw)
+ 
+-static unsigned long sc7730_mpll_rate(u32 cfg1)
++static unsigned long sc7730_mpll_rate(struct sc7730_cpu_clk *cc)
+ {
+-	u64 rate = (u64)REF_HZ * FIELD_GET(MPLL_NINT, cfg1);
++	if (cc->is_sc9830) {
++		u32 cfg1 = readl(cc->mpll);
++		u32 cfg2 = readl(cc->mpll + SC9830_MPLL_CFG2);
++		u64 rate = (u64)REF_HZ * FIELD_GET(SC9830_MPLL_NINT, cfg2);
+ 
+-	if (cfg1 & MPLL_SDM_EN)
+-		rate += div_u64((u64)REF_HZ * FIELD_GET(MPLL_KINT, cfg1),
+-				1 << 20);
+-	return rate;
++		if (cfg1 & SC9830_MPLL_SDM_EN)
++			rate += div_u64((u64)REF_HZ *
++					FIELD_GET(SC9830_MPLL_KINT, cfg2),
++					1 << 20);
++		return rate;
++	} else {
++		u32 cfg1 = readl(cc->mpll);
++		u64 rate = (u64)REF_HZ * FIELD_GET(MPLL_NINT, cfg1);
++
++		if (cfg1 & MPLL_SDM_EN)
++			rate += div_u64((u64)REF_HZ *
++					FIELD_GET(MPLL_KINT, cfg1),
++					1 << 20);
++		return rate;
++	}
+ }
+ 
+ /* to the kHz: KINT leaves odd Hz that cpufreq would not find in the table */
+@@ -69,23 +95,22 @@ static unsigned long sc7730_cpu_clk_recalc_rate(struct clk_hw *hw,
+ 						unsigned long parent_rate)
+ {
+ 	struct sc7730_cpu_clk *cc = to_cpu_clk(hw);
+-	u32 ckg = readl(cc->ckg);
++	u32 div_reg = readl(cc->ckg);
++	u32 sel_reg = cc->is_sc9830 ? readl(cc->ckg + SC9830_CKG_SEL_OFF) : div_reg;
++	u32 sel = FIELD_GET(CA7_CKG_SEL, sel_reg);
++	u32 tdpll_sel = cc->is_sc9830 ? SC9830_CKG_SEL_TDPLL : CKG_SEL_TDPLL;
+ 	unsigned long rate;
+ 
+-	switch (FIELD_GET(CA7_CKG_SEL, ckg)) {
+-	case CKG_SEL_MPLL:
+-		rate = sc7730_mpll_rate(readl(cc->mpll));
+-		break;
+-	case CKG_SEL_TDPLL:
++	if (sel == CKG_SEL_MPLL)
++		rate = sc7730_mpll_rate(cc);
++	else if (sel == tdpll_sel)
+ 		rate = TDPLL_HZ;
+-		break;
+-	case CKG_SEL_26M:
++	else if (sel == CKG_SEL_26M)
+ 		rate = REF_HZ;
+-		break;
+-	default:
++	else
+ 		return 0;
+-	}
+-	rate /= FIELD_GET(CA7_CKG_DIV, ckg) + 1;
++
++	rate /= FIELD_GET(CA7_CKG_DIV, div_reg) + 1;
+ 	return DIV_ROUND_CLOSEST(rate, 1000) * 1000;
+ }
+ 
+@@ -102,39 +127,75 @@ static int sc7730_cpu_clk_determine_rate(struct clk_hw *hw,
+ static void sc7730_cpu_clk_select(struct sc7730_cpu_clk *cc, u32 sel,
+ 				  u32 axi_div)
+ {
+-	u32 ckg = readl(cc->ckg);
++	if (cc->is_sc9830) {
++		u32 div = readl(cc->ckg);
++		u32 s = readl(cc->ckg + SC9830_CKG_SEL_OFF);
++
++		div &= ~(CA7_CKG_DIV | CA7_AXI_DIV);
++		writel(div | FIELD_PREP(CA7_AXI_DIV, axi_div), cc->ckg);
++		s &= ~CA7_CKG_SEL;
++		writel(s | FIELD_PREP(CA7_CKG_SEL, sel),
++		       cc->ckg + SC9830_CKG_SEL_OFF);
++	} else {
++		u32 ckg = readl(cc->ckg);
+ 
+-	ckg &= ~(CA7_CKG_SEL | CA7_CKG_DIV | CA7_AXI_DIV);
+-	writel(ckg | FIELD_PREP(CA7_CKG_SEL, sel) |
+-	       FIELD_PREP(CA7_AXI_DIV, axi_div), cc->ckg);
++		ckg &= ~(CA7_CKG_SEL | CA7_CKG_DIV | CA7_AXI_DIV);
++		writel(ckg | FIELD_PREP(CA7_CKG_SEL, sel) |
++		       FIELD_PREP(CA7_AXI_DIV, axi_div), cc->ckg);
++	}
+ }
+ 
+ static int sc7730_cpu_clk_set_rate(struct clk_hw *hw, unsigned long rate,
+ 				   unsigned long parent_rate)
+ {
+ 	struct sc7730_cpu_clk *cc = to_cpu_clk(hw);
+-	u32 axi_div = rate > AXI_DIV3_MAX_HZ ? AXI_DIV_4 : AXI_DIV_3;
+-	u32 cfg1 = readl(cc->mpll), new;
++	u32 tdpll_sel = cc->is_sc9830 ? SC9830_CKG_SEL_TDPLL : CKG_SEL_TDPLL;
++	u32 axi_div;
+ 	unsigned long old_hz, nint, kint, delta;
+ 
+-	sc7730_cpu_clk_select(cc, CKG_SEL_TDPLL, AXI_DIV_3);
++	if (cc->is_sc9830)
++		axi_div = rate > 1000000000UL ? AXI_DIV_4 : AXI_DIV_3;
++	else
++		axi_div = rate > AXI_DIV3_MAX_HZ ? AXI_DIV_4 : AXI_DIV_3;
++
++	sc7730_cpu_clk_select(cc, tdpll_sel, AXI_DIV_3);
+ 	if (rate == TDPLL_HZ)
+ 		return 0;
+ 
+ 	nint = rate / REF_HZ;
+ 	kint = DIV_ROUND_CLOSEST_ULL((u64)(rate - nint * REF_HZ) << 20,
+ 				     REF_HZ);
+-	new = cfg1 & ~(MPLL_NINT | MPLL_KINT | MPLL_SDM_EN);
+-	new |= FIELD_PREP(MPLL_NINT, nint) | MPLL_DIV_S;
+-	if (kint)
+-		new |= FIELD_PREP(MPLL_KINT, kint) | MPLL_SDM_EN;
+-
+-	if (new != cfg1) {
+-		old_hz = sc7730_mpll_rate(cfg1);
+-		writel(new, cc->mpll);
+-		delta = abs_diff(old_hz, sc7730_mpll_rate(new)) / 1000000;
+-		/* vendor: 50 us per 100 MHz; never less than 100 us */
+-		fsleep(max(100UL, delta / 2));
++	old_hz = sc7730_mpll_rate(cc);
++
++	if (cc->is_sc9830) {
++		u32 cfg1 = readl(cc->mpll);
++		u32 cfg2 = readl(cc->mpll + SC9830_MPLL_CFG2);
++		u32 new1 = (cfg1 & ~SC9830_MPLL_SDM_EN) | SC9830_MPLL_DIV_S |
++			   (kint ? SC9830_MPLL_SDM_EN : 0);
++		u32 new2 = (cfg2 & ~(SC9830_MPLL_NINT | SC9830_MPLL_KINT)) |
++			   FIELD_PREP(SC9830_MPLL_NINT, nint) |
++			   FIELD_PREP(SC9830_MPLL_KINT, kint);
++
++		if (new1 != cfg1 || new2 != cfg2) {
++			writel(new2, cc->mpll + SC9830_MPLL_CFG2);
++			writel(new1, cc->mpll);
++			delta = abs_diff(old_hz, sc7730_mpll_rate(cc)) / 1000000;
++			fsleep(max(100UL, delta / 2));
++		}
++	} else {
++		u32 cfg1 = readl(cc->mpll), new;
++
++		new = cfg1 & ~(MPLL_NINT | MPLL_KINT | MPLL_SDM_EN);
++		new |= FIELD_PREP(MPLL_NINT, nint) | MPLL_DIV_S;
++		if (kint)
++			new |= FIELD_PREP(MPLL_KINT, kint) | MPLL_SDM_EN;
++
++		if (new != cfg1) {
++			writel(new, cc->mpll);
++			delta = abs_diff(old_hz, sc7730_mpll_rate(cc)) / 1000000;
++			/* vendor: 50 us per 100 MHz; never less than 100 us */
++			fsleep(max(100UL, delta / 2));
++		}
+ 	}
+ 
+ 	sc7730_cpu_clk_select(cc, CKG_SEL_MPLL, axi_div);
+@@ -159,6 +220,8 @@ static int sc7730_cpu_clk_probe(struct platform_device *pdev)
+ 	cc = devm_kzalloc(dev, sizeof(*cc), GFP_KERNEL);
+ 	if (!cc)
+ 		return -ENOMEM;
++	cc->is_sc9830 = of_device_is_compatible(dev->of_node,
++						"sprd,sc9830-cpu-clk");
+ 
+ 	/* both registers sit in blocks shared with other drivers */
+ 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ckg");
+@@ -171,7 +234,7 @@ static int sc7730_cpu_clk_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, -EINVAL, "missing ckg/mpll\n");
+ 
+ 	cfg1 = readl(cc->mpll);
+-	if (!(cfg1 & MPLL_DIV_S))
++	if (!(cfg1 & (cc->is_sc9830 ? SC9830_MPLL_DIV_S : MPLL_DIV_S)))
+ 		return dev_err_probe(dev, -ENODEV,
+ 				     "MPLL not in NINT/KINT mode (%#x)\n", cfg1);
+ 
+@@ -189,6 +252,7 @@ static int sc7730_cpu_clk_probe(struct platform_device *pdev)
+ 
+ static const struct of_device_id sc7730_cpu_clk_of_match[] = {
+ 	{ .compatible = "sprd,sc7730-cpu-clk" },
++	{ .compatible = "sprd,sc9830-cpu-clk" },
+ 	{ }
+ };
+ 
+diff --git a/drivers/i2c/busses/i2c-sprd-sc8830.c b/drivers/i2c/busses/i2c-sprd-sc8830.c
+index 8fb9cdb88..d813cd956 100644
+--- a/drivers/i2c/busses/i2c-sprd-sc8830.c
++++ b/drivers/i2c/busses/i2c-sprd-sc8830.c
+@@ -28,6 +28,7 @@
+ #define I2C_CTL_INT		BIT(0)
+ #define I2C_CTL_IE		BIT(3)
+ #define I2C_CTL_EN		BIT(4)
++#define I2C_CTL_PULLUP_MODE	BIT(10)
+ #define I2C_CMD			0x04
+ #define I2C_CMD_INT_ACK		BIT(0)
+ #define I2C_CMD_TX_ACK		BIT(1)	/* send NACK after this read */
+@@ -51,6 +52,7 @@ struct sc8830_i2c {
+ 	void __iomem *base;
+ 	unsigned long src_rate;
+ 	u32 bus_rate;
++	bool pull_up_mode;
+ };
+ 
+ static void sc8830_i2c_hw_init(struct sc8830_i2c *i2c)
+@@ -61,6 +63,8 @@ static void sc8830_i2c_hw_init(struct sc8830_i2c *i2c)
+ 	writel(ctl & ~(I2C_CTL_EN | I2C_CTL_IE), i2c->base + I2C_CTL);
+ 	writel(div & 0xffff, i2c->base + I2C_CLKD0);
+ 	writel(div >> 16, i2c->base + I2C_CLKD1);
++	if (i2c->pull_up_mode)
++		ctl |= I2C_CTL_PULLUP_MODE;
+ 	/* IE as in the vendor driver; we poll and never request the IRQ */
+ 	writel(ctl | I2C_CTL_EN | I2C_CTL_IE, i2c->base + I2C_CTL);
+ 	writel(I2C_CMD_INT_ACK, i2c->base + I2C_CMD);
+@@ -195,6 +199,8 @@ static int sc8830_i2c_probe(struct platform_device *pdev)
+ 
+ 	i2c->bus_rate = I2C_MAX_STANDARD_MODE_FREQ;
+ 	of_property_read_u32(dev->of_node, "clock-frequency", &i2c->bus_rate);
++	i2c->pull_up_mode = of_property_read_bool(dev->of_node,
++						  "sprd,pull-up-mode");
+ 	if (!i2c->src_rate || !i2c->bus_rate ||
+ 	    i2c->src_rate < 4 * i2c->bus_rate)
+ 		return dev_err_probe(dev, -EINVAL, "bad clock rates\n");
+diff --git a/drivers/input/misc/Kconfig b/drivers/input/misc/Kconfig
+index 169768e3d..d86411327 100644
+--- a/drivers/input/misc/Kconfig
++++ b/drivers/input/misc/Kconfig
+@@ -995,7 +995,7 @@ config INPUT_RAVE_SP_PWRBUTTON
+ 
+ config INPUT_SC27XX_VIBRA
+ 	tristate "Spreadtrum sc27xx vibrator support"
+-	depends on MFD_SC27XX_PMIC || COMPILE_TEST
++	depends on MFD_SC27XX_PMIC || SPRD_SC2723_PMIC || COMPILE_TEST
+ 	select INPUT_FF_MEMLESS
+ 	help
+ 	  This option enables support for Spreadtrum sc27xx vibrator driver.
+diff --git a/drivers/input/misc/sc27xx-vibra.c b/drivers/input/misc/sc27xx-vibra.c
+index 7590f3a91..6339686e9 100644
+--- a/drivers/input/misc/sc27xx-vibra.c
++++ b/drivers/input/misc/sc27xx-vibra.c
+@@ -52,6 +52,12 @@ static const struct sc27xx_vibra_data sc2721_data = {
+ 	.ldo_pd = LDO_VIBR_PD,
+ };
+ 
++static const struct sc27xx_vibra_data sc2723_data = {
++	.cur_drv_cal_sel = 0,
++	.slp_pd_en = SLP_LDOVIBR_PD_EN,
++	.ldo_pd = LDO_VIBR_PD,
++};
++
+ static void sc27xx_vibra_set(struct vibra_info *info, bool on)
+ {
+ 	const struct sc27xx_vibra_data *data = info->data;
+@@ -179,6 +185,7 @@ static int sc27xx_vibra_probe(struct platform_device *pdev)
+ 
+ static const struct of_device_id sc27xx_vibra_of_match[] = {
+ 	{ .compatible = "sprd,sc2721-vibrator", .data = &sc2721_data },
++	{ .compatible = "sprd,sc2723-vibrator", .data = &sc2723_data },
+ 	{ .compatible = "sprd,sc2730-vibrator", .data = &sc2730_data },
+ 	{ .compatible = "sprd,sc2731-vibrator", .data = &sc2731_data },
+ 	{}
+diff --git a/sound/soc/sprd/sprd-vbc-sc7730.c b/sound/soc/sprd/sprd-vbc-sc7730.c
+index aa80f2010..da41d7d6c 100644
+--- a/sound/soc/sprd/sprd-vbc-sc7730.c
++++ b/sound/soc/sprd/sprd-vbc-sc7730.c
+@@ -24,6 +24,7 @@
+ #include <linux/io.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/spinlock.h>
+ 
+@@ -107,10 +108,26 @@
+ #define AON_VBC_CTRL		0x20
+ #define  VBC_AUDIF_CKG_AUTO	BIT(20)
+ #define  VBC_SYS_SEL		GENMASK(19, 0)	/* 0 = AP for all */
+-#define AON_AP_WPROT_EN		0x3040
+-#define AON_CP_WPROT_EN(n)	(0x3044 + 4 * (n))
+ #define  WPROT_VBC		BIT(6)
+ 
++struct sprd_vbc_soc_data {
++	u32 ap_wprot;
++	u32 cp_wprot[3];
++	unsigned int num_cp;
++};
++
++static const struct sprd_vbc_soc_data sc7730_vbc_data = {
++	.ap_wprot = 0x3040,
++	.cp_wprot = { 0x3044, 0x3048, 0x304c },
++	.num_cp = 3,
++};
++
++static const struct sprd_vbc_soc_data sc9830_vbc_data = {
++	.ap_wprot = 0x3018,
++	.cp_wprot = { 0x3020, 0x3024 },
++	.num_cp = 2,
++};
++
+ static const struct {
+ 	unsigned int rate;
+ 	u32 code;
+@@ -425,10 +442,14 @@ static void __iomem *sprd_vbc_map(struct platform_device *pdev,
+ static int sprd_vbc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	const struct sprd_vbc_soc_data *soc = of_device_get_match_data(dev);
+ 	struct resource *res;
+ 	struct sprd_vbc *v;
+ 	int i;
+ 
++	if (!soc)
++		soc = &sc7730_vbc_data;
++
+ 	v = devm_kzalloc(dev, sizeof(*v), GFP_KERNEL);
+ 	if (!v)
+ 		return -ENOMEM;
+@@ -445,9 +466,9 @@ static int sprd_vbc_probe(struct platform_device *pdev)
+ 	sprd_vbc_aon_rmw(v, AON_EB0, 0, EB0_VBC | EB0_AUD);
+ 	/* take VBC, codec interrupts and DMA requests from the modem side */
+ 	sprd_vbc_aon_rmw(v, AON_VBC_CTRL, VBC_SYS_SEL, VBC_AUDIF_CKG_AUTO);
+-	sprd_vbc_aon_rmw(v, AON_AP_WPROT_EN, WPROT_VBC, 0);
+-	for (i = 0; i < 3; i++)
+-		sprd_vbc_aon_rmw(v, AON_CP_WPROT_EN(i), 0, WPROT_VBC);
++	sprd_vbc_aon_rmw(v, soc->ap_wprot, WPROT_VBC, 0);
++	for (i = 0; i < soc->num_cp; i++)
++		sprd_vbc_aon_rmw(v, soc->cp_wprot[i], 0, WPROT_VBC);
+ 	sprd_vbc_aon_rmw(v, AON_SINDRV_CTRL, 0, SINDRV_ENA);
+ 	sprd_vbc_aon_rmw(v, AON_RST0, 0, RST0_AUD);
+ 	udelay(10);
+@@ -497,7 +518,8 @@ static int sprd_vbc_probe(struct platform_device *pdev)
+ }
+ 
+ static const struct of_device_id sprd_vbc_of_match[] = {
+-	{ .compatible = "sprd,sc7730-vbc" },
++	{ .compatible = "sprd,sc7730-vbc", .data = &sc7730_vbc_data },
++	{ .compatible = "sprd,sc9830-vbc", .data = &sc9830_vbc_data },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, sprd_vbc_of_match);
+-- 
+2.56.0
+

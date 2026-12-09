@@ -1,0 +1,2005 @@
+From 548900bc41a2c3f2006002e4f1b982692bbb3690 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Thu, 10 Dec 2026 04:07:51 +0700
+Subject: [PATCH 15/15] media: sprd: add HI544 5MP rear camera, SC9830i DCAM
+ RAW10 path, and Z2 DT
+
+Add Hynix HI544 5MP CSI-2 rear camera sensor driver (1296x972 2x2 binned
+preview and 2592x1944 full capture, SBGGR10) and extend sc7730-dcam with
+SC9830i DCAM Path 0 RAW10 capture, CSI2PHY/CCIR clock setup, and zero-wait
+frame cycling. Wire HI544, CSI-2 receiver, and DCAM in sc9830/samsung-z2 DT.
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts |   69 +
+ arch/arm/boot/dts/unisoc/sc9830.dtsi          |   38 +
+ drivers/media/i2c/Kconfig                     |   14 +
+ drivers/media/i2c/Makefile                    |    1 +
+ drivers/media/i2c/hi544.c                     | 1159 +++++++++++++++++
+ drivers/media/platform/sprd/sc7730-dcam.c     |  357 +++--
+ 6 files changed, 1558 insertions(+), 80 deletions(-)
+ create mode 100644 drivers/media/i2c/hi544.c
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index 1dc5c24d0..dda391c3a 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -163,6 +163,38 @@ vddwifipa: regulator-vddwifipa {
+ 		regulator-max-microvolt = <3300000>;
+ 	};
+ 
++	/* SC2723 LDO_CAMA: Rear/front camera analog supply (2.8 V) */
++	vddcama: regulator-vddcama {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddcama";
++		sprd,pd-reg = <0x814 4>;
++		sprd,vsel-reg = <0x830 0xff>;
++		regulator-min-microvolt = <2800000>;
++		regulator-max-microvolt = <2800000>;
++	};
++
++	/* SC2723 LDO_CAMD: Rear camera HI544 digital core supply (1.2 V) */
++	vddcamd: regulator-vddcamd {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddcamd";
++		sprd,pd-reg = <0x814 5>;
++		sprd,vsel-reg = <0x81c 0x7f>;
++		sprd,min-microvolt = <1150000>;
++		sprd,step-microvolt = <6250>;
++		regulator-min-microvolt = <1200000>;
++		regulator-max-microvolt = <1200000>;
++	};
++
++	/* SC2723 LDO_CAMMOT: Rear camera HI544 I/O supply on Z2 (1.8 V) */
++	vddcammot: regulator-vddcammot {
++		compatible = "sprd,sc2723-ldo";
++		regulator-name = "vddcammot";
++		sprd,pd-reg = <0x814 7>;
++		sprd,vsel-reg = <0x834 0xff>;
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++	};
++
+ 	/* Power (PBINT) and Volume Down (EXT_RSTN) on PMIC EIC */
+ 	gpio-keys {
+ 		compatible = "gpio-keys";
+@@ -307,6 +339,32 @@ ap-critical {
+ 	};
+ };
+ 
++/* Rear 5 MP camera sensor (SK Hynix HI544 / SR544) on I2C0 */
++&i2c0 {
++	clock-frequency = <400000>;
++	status = "okay";
++
++	camera@28 {
++		compatible = "hynix,hi544";
++		reg = <0x28>;
++		clocks = <&dcam>;
++		dovdd-supply = <&vddcammot>;
++		avdd-supply = <&vddcama>;
++		dvdd-supply = <&vddcamd>;
++		reset-gpios = <&gpio 44 GPIO_ACTIVE_LOW>;
++		powerdown-gpios = <&gpio 46 GPIO_ACTIVE_LOW>;
++		orientation = <1>;
++		rotation = <270>;
++
++		port {
++			rear_camera_out: endpoint {
++				remote-endpoint = <&dcam_rear_in>;
++				data-lanes = <1 2>;
++			};
++		};
++	};
++};
++
+ /* Melfas MIP4 (MCS8040L) touchscreen + capacitive keys */
+ &i2c1 {
+ 	clock-frequency = <400000>;
+@@ -373,6 +431,17 @@ &gpu {
+ 	status = "okay";
+ };
+ 
++&dcam {
++	status = "okay";
++};
++
++&dcam_phy_a {
++	dcam_rear_in: endpoint {
++		remote-endpoint = <&rear_camera_out>;
++		data-lanes = <1 2>;
++	};
++};
++
+ &vsp {
+ 	status = "okay";
+ };
+diff --git a/arch/arm/boot/dts/unisoc/sc9830.dtsi b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+index 4ef36f64e..bf40b7102 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830.dtsi
++++ b/arch/arm/boot/dts/unisoc/sc9830.dtsi
+@@ -386,6 +386,32 @@ mm_ahb: syscon@60d00000 {
+ 			reg = <0x60d00000 0x100>;
+ 		};
+ 
++		/* Camera capture engine (DCAM + Synopsys CSI-2 host, IRQ SPI 45) */
++		dcam: camera@60800000 {
++			compatible = "sprd,sc9830-dcam";
++			reg = <0x60800000 0x2000>, <0x60c00000 0x1000>,
++			      <0x60e00000 0x100>, <0x402e0000 0x100>;
++			reg-names = "dcam", "csi", "mm-clk", "aon-apb";
++			sprd,mm-ahb = <&mm_ahb>;
++			interrupts = <GIC_SPI 45 IRQ_TYPE_LEVEL_HIGH>;
++			power-domains = <&pmu_domains 1>;
++			#clock-cells = <0>;
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				dcam_phy_a: port@0 {
++					reg = <0>;
++				};
++
++				dcam_phy_b: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
+ 		/* Video Signal Processor (H.264/MPEG4/VP8 HW decoder, IRQ SPI 43) */
+ 		vsp: video-codec@60900000 {
+ 			compatible = "sprd,sc7730-vsp";
+@@ -408,6 +434,18 @@ gpio: gpio@40280000 {
+ 			#interrupt-cells = <2>;
+ 		};
+ 
++		i2c0: i2c@70500000 {
++			compatible = "sprd,sc8830-i2c";
++			reg = <0x70500000 0x1000>, <0x71300000 0x8>;
++			reg-names = "i2c", "ap-apb";
++			sprd,ap-apb-bit = <8>;
++			clocks = <&ext_26m>;
++			clock-frequency = <100000>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
+ 		i2c1: i2c@70600000 {
+ 			compatible = "sprd,sc8830-i2c";
+ 			reg = <0x70600000 0x1000>, <0x71300000 0x8>;
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index dfb806e56..fd6a93bee 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -110,6 +110,20 @@ config VIDEO_GC2145
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called gc2145.
+ 
++config VIDEO_HI544
++	tristate "SK Hynix Hi-544 (SR544) sensor support"
++	depends on OF && GPIOLIB && VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select V4L2_CCI_I2C
++	select V4L2_FWNODE
++	select VIDEO_V4L2_SUBDEV_API
++	help
++	  This is a Video4Linux2 sensor driver for the SK Hynix / SiliconFile
++	  Hi-544 (SR544) 5 MP RAW10 MIPI CSI-2 camera sensor.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called hi544.
++
+ config VIDEO_HI556
+ 	tristate "Hynix Hi-556 sensor support"
+ 	help
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index b099146f5..a43ec7f74 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -42,6 +42,7 @@ obj-$(CONFIG_VIDEO_GC0310) += gc0310.o
+ obj-$(CONFIG_VIDEO_GC05A2) += gc05a2.o
+ obj-$(CONFIG_VIDEO_GC08A3) += gc08a3.o
+ obj-$(CONFIG_VIDEO_GC2145) += gc2145.o
++obj-$(CONFIG_VIDEO_HI544) += hi544.o
+ obj-$(CONFIG_VIDEO_HI556) += hi556.o
+ obj-$(CONFIG_VIDEO_HI846) += hi846.o
+ obj-$(CONFIG_VIDEO_HI847) += hi847.o
+diff --git a/drivers/media/i2c/hi544.c b/drivers/media/i2c/hi544.c
+new file mode 100644
+index 000000000..af4683ce0
+--- /dev/null
++++ b/drivers/media/i2c/hi544.c
+@@ -0,0 +1,1159 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * SK Hynix / SiliconFile HI544 (SR544) 5 MP RAW10 camera sensor driver
++ * (rear camera of Samsung Z2 / SM-Z200F, 2-lane MIPI CSI-2, 24 MHz MCLK).
++ *
++ * Register initialization and internal MCU SRAM firmware table derived from
++ * the GPL-2.0 Samsung Z2 Tizen kernel (drivers/media/sprd_sensor/otp/sensor_hi544_otp.c),
++ * with PLL register 0x0b14 set to 0x360b for 864 Mbit/s per lane (432 MHz DDR).
++ */
++
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/regulator/consumer.h>
++
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++
++#define HI544_REG_EXPOSURE		CCI_REG16(0x0004)
++#define HI544_REG_VTS			CCI_REG16(0x0006)
++#define HI544_REG_HTS			CCI_REG16(0x0008)
++#define HI544_REG_ANALOG_GAIN		CCI_REG16(0x003a)
++#define HI544_REG_GROUP_HOLD		CCI_REG16(0x0046)
++#define HI544_REG_STREAM		CCI_REG16(0x0118)
++#define  HI544_STREAM_OFF		0x0000
++#define  HI544_STREAM_ON		0x0100
++#define HI544_REG_TEST_PATTERN		CCI_REG8(0x0201)
++#define HI544_REG_ISP_EN		CCI_REG16(0x0a04)
++#define  HI544_ISP_EN_DEFAULT		0x011a
++#define  HI544_ISP_EN_TPG		BIT(0)
++#define HI544_REG_CHIP_ID		CCI_REG16(0x0f16)
++#define  HI544_CHIP_ID			0x4405
++
++#define HI544_MCLK_HZ			24000000
++#define HI544_LANES			2
++#define HI544_LINK_FREQ_HZ		432000000LL	/* 864 Mbit/s per lane */
++#define HI544_PIXEL_RATE		172800000ULL	/* 864M * 2 / 10 */
++
++#define HI544_WIDTH			2592U
++#define HI544_HEIGHT			1944U
++#define HI544_HTS			2880U
++#define HI544_VTS_MIN			1984U		/* 0x07c0, ~30 fps */
++#define HI544_VTS_MAX			16384U
++#define HI544_EXPOSURE_MIN		4U
++#define HI544_EXPOSURE_DEF		0x0729U
++#define HI544_EXPOSURE_MARGIN		4U
++#define HI544_GAIN_MIN			16		/* 1.0x (1/16x units) */
++#define HI544_GAIN_MAX			256		/* 16.0x */
++#define HI544_GAIN_DEF			16
++
++struct hi544_reg {
++	u16 addr;
++	u16 val;
++};
++
++static const s64 hi544_link_freqs[] = { HI544_LINK_FREQ_HZ };
++
++static const char * const hi544_test_pattern_menu[] = {
++	"Disabled",
++	"Solid Color",
++	"100% Color Bars",
++	"Fade to Grey Color Bars",
++	"PN9",
++};
++
++/* Full HI544 init + internal MCU SRAM firmware (2022 writes, standby at end) */
++static const struct hi544_reg hi544_init_regs[] = {
++	{ 0x0014, 0x0042 }, { 0x0015, 0x000c }, { 0x0016, 0x0000 }, { 0x0017, 0x002b },
++	{ 0x0019, 0x0004 }, { 0x0002, 0x0019 }, { 0x0003, 0x0000 }, { 0x0004, 0x0002 },
++	{ 0x0005, 0x0003 }, { 0x0006, 0x0001 }, { 0x0009, 0x0001 }, { 0x000a, 0x0001 },
++	{ 0x0118, 0x0000 }, { 0x0e00, 0x0101 }, { 0x0e02, 0x0101 }, { 0x0e04, 0x0101 },
++	{ 0x0e06, 0x0101 }, { 0x0e08, 0x0101 }, { 0x0e0a, 0x0101 }, { 0x0e0c, 0x0101 },
++	{ 0x0e0e, 0x0101 }, { 0x2000, 0x4031 }, { 0x2002, 0x83f8 }, { 0x2004, 0x4104 },
++	{ 0x2006, 0x4307 }, { 0x2008, 0x4382 }, { 0x200a, 0x80d0 }, { 0x200c, 0x4382 },
++	{ 0x200e, 0x8070 }, { 0x2010, 0x43a2 }, { 0x2012, 0x0b80 }, { 0x2014, 0x0c0a },
++	{ 0x2016, 0x4382 }, { 0x2018, 0x0b90 }, { 0x201a, 0x0c0a }, { 0x201c, 0x4382 },
++	{ 0x201e, 0x0b9c }, { 0x2020, 0x0c0a }, { 0x2022, 0x93d2 }, { 0x2024, 0x003d },
++	{ 0x2026, 0x2002 }, { 0x2028, 0x4030 }, { 0x202a, 0xf6f0 }, { 0x202c, 0x43c2 },
++	{ 0x202e, 0x0f82 }, { 0x2030, 0x425f }, { 0x2032, 0x0118 }, { 0x2034, 0xf37f },
++	{ 0x2036, 0x930f }, { 0x2038, 0x2002 }, { 0x203a, 0x0cc8 }, { 0x203c, 0x3ff9 },
++	{ 0x203e, 0x4f82 }, { 0x2040, 0x809a }, { 0x2042, 0x43d2 }, { 0x2044, 0x0a80 },
++	{ 0x2046, 0x43d2 }, { 0x2048, 0x0180 }, { 0x204a, 0x43d2 }, { 0x204c, 0x019a },
++	{ 0x204e, 0x40f2 }, { 0x2050, 0x0009 }, { 0x2052, 0x019b }, { 0x2054, 0x12b0 },
++	{ 0x2056, 0xfe56 }, { 0x2058, 0x4382 }, { 0x205a, 0x8094 }, { 0x205c, 0x93d2 },
++	{ 0x205e, 0x003e }, { 0x2060, 0x2002 }, { 0x2062, 0x4030 }, { 0x2064, 0xf5a0 },
++	{ 0x2066, 0x4308 }, { 0x2068, 0x5038 }, { 0x206a, 0x0030 }, { 0x206c, 0x480f },
++	{ 0x206e, 0x12b0 }, { 0x2070, 0xfe68 }, { 0x2072, 0x403b }, { 0x2074, 0x7606 },
++	{ 0x2076, 0x4b29 }, { 0x2078, 0x5318 }, { 0x207a, 0x480f }, { 0x207c, 0x12b0 },
++	{ 0x207e, 0xfe68 }, { 0x2080, 0x4b2a }, { 0x2082, 0x5318 }, { 0x2084, 0x480f },
++	{ 0x2086, 0x12b0 }, { 0x2088, 0xfe68 }, { 0x208a, 0x4a0d }, { 0x208c, 0xf03d },
++	{ 0x208e, 0x000f }, { 0x2090, 0x108d }, { 0x2092, 0x4b2e }, { 0x2094, 0x5e0e },
++	{ 0x2096, 0x5e0e }, { 0x2098, 0x5e0e }, { 0x209a, 0x5e0e }, { 0x209c, 0x4a0f },
++	{ 0x209e, 0xc312 }, { 0x20a0, 0x100f }, { 0x20a2, 0x110f }, { 0x20a4, 0x110f },
++	{ 0x20a6, 0x110f }, { 0x20a8, 0x590d }, { 0x20aa, 0x4d87 }, { 0x20ac, 0x5000 },
++	{ 0x20ae, 0x5f0e }, { 0x20b0, 0x4e87 }, { 0x20b2, 0x6000 }, { 0x20b4, 0x5327 },
++	{ 0x20b6, 0x5038 }, { 0x20b8, 0xffd1 }, { 0x20ba, 0x9038 }, { 0x20bc, 0x0300 },
++	{ 0x20be, 0x2bd4 }, { 0x20c0, 0x0261 }, { 0x20c2, 0x0000 }, { 0x20c4, 0x43a2 },
++	{ 0x20c6, 0x0384 }, { 0x20c8, 0x42b2 }, { 0x20ca, 0x0386 }, { 0x20cc, 0x43c2 },
++	{ 0x20ce, 0x0180 }, { 0x20d0, 0x43d2 }, { 0x20d2, 0x003d }, { 0x20d4, 0x40b2 },
++	{ 0x20d6, 0x808b }, { 0x20d8, 0x0b88 }, { 0x20da, 0x0c0a }, { 0x20dc, 0x40b2 },
++	{ 0x20de, 0x1009 }, { 0x20e0, 0x0b8a }, { 0x20e2, 0x0c0a }, { 0x20e4, 0x40b2 },
++	{ 0x20e6, 0xc40c }, { 0x20e8, 0x0b8c }, { 0x20ea, 0x0c0a }, { 0x20ec, 0x40b2 },
++	{ 0x20ee, 0xc9e1 }, { 0x20f0, 0x0b8e }, { 0x20f2, 0x0c0a }, { 0x20f4, 0x40b2 },
++	{ 0x20f6, 0x0c1e }, { 0x20f8, 0x0b92 }, { 0x20fa, 0x0c0a }, { 0x20fc, 0x43d2 },
++	{ 0x20fe, 0x0f82 }, { 0x2100, 0x0c3c }, { 0x2102, 0x0c3c }, { 0x2104, 0x0c3c },
++	{ 0x2106, 0x0c3c }, { 0x2108, 0x421f }, { 0x210a, 0x00a6 }, { 0x210c, 0x503f },
++	{ 0x210e, 0x07d0 }, { 0x2110, 0x3811 }, { 0x2112, 0x4f82 }, { 0x2114, 0x7100 },
++	{ 0x2116, 0x0004 }, { 0x2118, 0x0c0d }, { 0x211a, 0x0005 }, { 0x211c, 0x0c04 },
++	{ 0x211e, 0x000d }, { 0x2120, 0x0c09 }, { 0x2122, 0x003d }, { 0x2124, 0x0c1d },
++	{ 0x2126, 0x003c }, { 0x2128, 0x0c13 }, { 0x212a, 0x0004 }, { 0x212c, 0x0c09 },
++	{ 0x212e, 0x0004 }, { 0x2130, 0x533f }, { 0x2132, 0x37ef }, { 0x2134, 0x4392 },
++	{ 0x2136, 0x8096 }, { 0x2138, 0x4382 }, { 0x213a, 0x809e }, { 0x213c, 0x4382 },
++	{ 0x213e, 0x80b6 }, { 0x2140, 0x4382 }, { 0x2142, 0x80be }, { 0x2144, 0x4382 },
++	{ 0x2146, 0x80a2 }, { 0x2148, 0x40b2 }, { 0x214a, 0x0028 }, { 0x214c, 0x7000 },
++	{ 0x214e, 0x43a2 }, { 0x2150, 0x80a0 }, { 0x2152, 0xb3e2 }, { 0x2154, 0x00b4 },
++	{ 0x2156, 0x2402 }, { 0x2158, 0x4392 }, { 0x215a, 0x80a0 }, { 0x215c, 0x4326 },
++	{ 0x215e, 0xb3d2 }, { 0x2160, 0x00b4 }, { 0x2162, 0x2002 }, { 0x2164, 0x4030 },
++	{ 0x2166, 0xf590 }, { 0x2168, 0x4306 }, { 0x216a, 0x4384 }, { 0x216c, 0x0002 },
++	{ 0x216e, 0x4384 }, { 0x2170, 0x0006 }, { 0x2172, 0x4382 }, { 0x2174, 0x809c },
++	{ 0x2176, 0x4382 }, { 0x2178, 0x8098 }, { 0x217a, 0x40b2 }, { 0x217c, 0x0005 },
++	{ 0x217e, 0x7320 }, { 0x2180, 0x4392 }, { 0x2182, 0x7326 }, { 0x2184, 0x12b0 },
++	{ 0x2186, 0xf982 }, { 0x2188, 0x4392 }, { 0x218a, 0x731c }, { 0x218c, 0x9382 },
++	{ 0x218e, 0x8096 }, { 0x2190, 0x200a }, { 0x2192, 0x0b00 }, { 0x2194, 0x7302 },
++	{ 0x2196, 0x02bc }, { 0x2198, 0x4382 }, { 0x219a, 0x7004 }, { 0x219c, 0x430f },
++	{ 0x219e, 0x12b0 }, { 0x21a0, 0xf782 }, { 0x21a2, 0x12b0 }, { 0x21a4, 0xf982 },
++	{ 0x21a6, 0x4392 }, { 0x21a8, 0x80bc }, { 0x21aa, 0x4382 }, { 0x21ac, 0x740e },
++	{ 0x21ae, 0xb3e2 }, { 0x21b0, 0x0080 }, { 0x21b2, 0x2402 }, { 0x21b4, 0x4392 },
++	{ 0x21b6, 0x740e }, { 0x21b8, 0x431f }, { 0x21ba, 0x12b0 }, { 0x21bc, 0xf782 },
++	{ 0x21be, 0x4392 }, { 0x21c0, 0x7004 }, { 0x21c2, 0x4682 }, { 0x21c4, 0x7110 },
++	{ 0x21c6, 0x9382 }, { 0x21c8, 0x8092 }, { 0x21ca, 0x2005 }, { 0x21cc, 0x9392 },
++	{ 0x21ce, 0x7110 }, { 0x21d0, 0x2402 }, { 0x21d2, 0x4030 }, { 0x21d4, 0xf494 },
++	{ 0x21d6, 0x9392 }, { 0x21d8, 0x7110 }, { 0x21da, 0x20a4 }, { 0x21dc, 0x0b00 },
++	{ 0x21de, 0x7302 }, { 0x21e0, 0x0032 }, { 0x21e2, 0x4382 }, { 0x21e4, 0x7004 },
++	{ 0x21e6, 0x0b00 }, { 0x21e8, 0x7302 }, { 0x21ea, 0x03e8 }, { 0x21ec, 0x0800 },
++	{ 0x21ee, 0x7114 }, { 0x21f0, 0x425f }, { 0x21f2, 0x0c9c }, { 0x21f4, 0x4f4e },
++	{ 0x21f6, 0x430f }, { 0x21f8, 0x4e0d }, { 0x21fa, 0x430c }, { 0x21fc, 0x421f },
++	{ 0x21fe, 0x0c9a }, { 0x2200, 0xdf0c }, { 0x2202, 0x1204 }, { 0x2204, 0x440f },
++	{ 0x2206, 0x532f }, { 0x2208, 0x120f }, { 0x220a, 0x1212 }, { 0x220c, 0x0ca2 },
++	{ 0x220e, 0x403e }, { 0x2210, 0x80c0 }, { 0x2212, 0x403f }, { 0x2214, 0x8072 },
++	{ 0x2216, 0x12b0 }, { 0x2218, 0xf7ea }, { 0x221a, 0x4f07 }, { 0x221c, 0x425f },
++	{ 0x221e, 0x0ca0 }, { 0x2220, 0x4f4e }, { 0x2222, 0x430f }, { 0x2224, 0x4e0d },
++	{ 0x2226, 0x430c }, { 0x2228, 0x421f }, { 0x222a, 0x0c9e }, { 0x222c, 0xdf0c },
++	{ 0x222e, 0x440f }, { 0x2230, 0x522f }, { 0x2232, 0x120f }, { 0x2234, 0x532f },
++	{ 0x2236, 0x120f }, { 0x2238, 0x1212 }, { 0x223a, 0x0ca4 }, { 0x223c, 0x403e },
++	{ 0x223e, 0x80a4 }, { 0x2240, 0x403f }, { 0x2242, 0x8050 }, { 0x2244, 0x12b0 },
++	{ 0x2246, 0xf7ea }, { 0x2248, 0x4f08 }, { 0x224a, 0x430d }, { 0x224c, 0x441e },
++	{ 0x224e, 0x0004 }, { 0x2250, 0x442f }, { 0x2252, 0x5031 }, { 0x2254, 0x000c },
++	{ 0x2256, 0x9e0f }, { 0x2258, 0x2c01 }, { 0x225a, 0x431d }, { 0x225c, 0x8e0f },
++	{ 0x225e, 0x930f }, { 0x2260, 0x3402 }, { 0x2262, 0xe33f }, { 0x2264, 0x531f },
++	{ 0x2266, 0x421e }, { 0x2268, 0x0ca2 }, { 0x226a, 0xc312 }, { 0x226c, 0x100e },
++	{ 0x226e, 0x9e0f }, { 0x2270, 0x2804 }, { 0x2272, 0x930d }, { 0x2274, 0x2001 },
++	{ 0x2276, 0x5317 }, { 0x2278, 0x5d08 }, { 0x227a, 0x403b }, { 0x227c, 0x0196 },
++	{ 0x227e, 0x403d }, { 0x2280, 0x0040 }, { 0x2282, 0x4d0f }, { 0x2284, 0x8b2f },
++	{ 0x2286, 0x470a }, { 0x2288, 0x4f0c }, { 0x228a, 0x12b0 }, { 0x228c, 0xfe88 },
++	{ 0x228e, 0x4e09 }, { 0x2290, 0xc312 }, { 0x2292, 0x1009 }, { 0x2294, 0x1109 },
++	{ 0x2296, 0x1109 }, { 0x2298, 0x1109 }, { 0x229a, 0x1109 }, { 0x229c, 0x1109 },
++	{ 0x229e, 0x4d0f }, { 0x22a0, 0x8b2f }, { 0x22a2, 0x480a }, { 0x22a4, 0x4f0c },
++	{ 0x22a6, 0x12b0 }, { 0x22a8, 0xfe88 }, { 0x22aa, 0x4e0f }, { 0x22ac, 0xc312 },
++	{ 0x22ae, 0x100f }, { 0x22b0, 0x110f }, { 0x22b2, 0x110f }, { 0x22b4, 0x110f },
++	{ 0x22b6, 0x110f }, { 0x22b8, 0x110f }, { 0x22ba, 0x5f09 }, { 0x22bc, 0xc312 },
++	{ 0x22be, 0x1009 }, { 0x22c0, 0x92b2 }, { 0x22c2, 0x80be }, { 0x22c4, 0x280c },
++	{ 0x22c6, 0x90b2 }, { 0x22c8, 0x0096 }, { 0x22ca, 0x80b6 }, { 0x22cc, 0x2408 },
++	{ 0x22ce, 0x0900 }, { 0x22d0, 0x710e }, { 0x22d2, 0x0b00 }, { 0x22d4, 0x7302 },
++	{ 0x22d6, 0x0320 }, { 0x22d8, 0x12b0 }, { 0x22da, 0xf722 }, { 0x22dc, 0x3f74 },
++	{ 0x22de, 0x470a }, { 0x22e0, 0x580a }, { 0x22e2, 0xc312 }, { 0x22e4, 0x100a },
++	{ 0x22e6, 0x890a }, { 0x22e8, 0xb3e2 }, { 0x22ea, 0x0c81 }, { 0x22ec, 0x2418 },
++	{ 0x22ee, 0x425f }, { 0x22f0, 0x0c92 }, { 0x22f2, 0xf37f }, { 0x22f4, 0x9f0a },
++	{ 0x22f6, 0x280e }, { 0x22f8, 0x425f }, { 0x22fa, 0x0c92 }, { 0x22fc, 0xf37f },
++	{ 0x22fe, 0x4a0e }, { 0x2300, 0x8f0e }, { 0x2302, 0x4e82 }, { 0x2304, 0x0cac },
++	{ 0x2306, 0x425f }, { 0x2308, 0x0c92 }, { 0x230a, 0xf37f }, { 0x230c, 0x8f0a },
++	{ 0x230e, 0x4a82 }, { 0x2310, 0x0cae }, { 0x2312, 0x3fdd }, { 0x2314, 0x4382 },
++	{ 0x2316, 0x0cac }, { 0x2318, 0x4382 }, { 0x231a, 0x0cae }, { 0x231c, 0x3fd8 },
++	{ 0x231e, 0x4a82 }, { 0x2320, 0x0cac }, { 0x2322, 0x3ff5 }, { 0x2324, 0x0b00 },
++	{ 0x2326, 0x7302 }, { 0x2328, 0x0002 }, { 0x232a, 0x069a }, { 0x232c, 0x0c1f },
++	{ 0x232e, 0x0403 }, { 0x2330, 0x0c05 }, { 0x2332, 0x0001 }, { 0x2334, 0x0c01 },
++	{ 0x2336, 0x0003 }, { 0x2338, 0x0c03 }, { 0x233a, 0x000b }, { 0x233c, 0x0c33 },
++	{ 0x233e, 0x0003 }, { 0x2340, 0x0c03 }, { 0x2342, 0x0653 }, { 0x2344, 0x0c03 },
++	{ 0x2346, 0x065b }, { 0x2348, 0x0c13 }, { 0x234a, 0x065f }, { 0x234c, 0x0c43 },
++	{ 0x234e, 0x0657 }, { 0x2350, 0x0c03 }, { 0x2352, 0x0653 }, { 0x2354, 0x0c03 },
++	{ 0x2356, 0x0643 }, { 0x2358, 0x0c0f }, { 0x235a, 0x067d }, { 0x235c, 0x0c01 },
++	{ 0x235e, 0x077f }, { 0x2360, 0x0c01 }, { 0x2362, 0x0677 }, { 0x2364, 0x0c01 },
++	{ 0x2366, 0x0673 }, { 0x2368, 0x0c67 }, { 0x236a, 0x0677 }, { 0x236c, 0x0c03 },
++	{ 0x236e, 0x077d }, { 0x2370, 0x0c19 }, { 0x2372, 0x0013 }, { 0x2374, 0x0c27 },
++	{ 0x2376, 0x0003 }, { 0x2378, 0x0c45 }, { 0x237a, 0x0675 }, { 0x237c, 0x0c01 },
++	{ 0x237e, 0x0671 }, { 0x2380, 0x4392 }, { 0x2382, 0x7004 }, { 0x2384, 0x430f },
++	{ 0x2386, 0x9382 }, { 0x2388, 0x80bc }, { 0x238a, 0x2001 }, { 0x238c, 0x431f },
++	{ 0x238e, 0x4f82 }, { 0x2390, 0x80bc }, { 0x2392, 0x930f }, { 0x2394, 0x2473 },
++	{ 0x2396, 0x0b00 }, { 0x2398, 0x7302 }, { 0x239a, 0x033a }, { 0x239c, 0x0675 },
++	{ 0x239e, 0x0c02 }, { 0x23a0, 0x0339 }, { 0x23a2, 0xae0c }, { 0x23a4, 0x0c01 },
++	{ 0x23a6, 0x003c }, { 0x23a8, 0x0c01 }, { 0x23aa, 0x0004 }, { 0x23ac, 0x0c01 },
++	{ 0x23ae, 0x0642 }, { 0x23b0, 0x0b00 }, { 0x23b2, 0x7302 }, { 0x23b4, 0x0386 },
++	{ 0x23b6, 0x0643 }, { 0x23b8, 0x0c05 }, { 0x23ba, 0x0001 }, { 0x23bc, 0x0c01 },
++	{ 0x23be, 0x0003 }, { 0x23c0, 0x0c03 }, { 0x23c2, 0x000b }, { 0x23c4, 0x0c33 },
++	{ 0x23c6, 0x0003 }, { 0x23c8, 0x0c03 }, { 0x23ca, 0x0653 }, { 0x23cc, 0x0c03 },
++	{ 0x23ce, 0x065b }, { 0x23d0, 0x0c13 }, { 0x23d2, 0x065f }, { 0x23d4, 0x0c43 },
++	{ 0x23d6, 0x0657 }, { 0x23d8, 0x0c03 }, { 0x23da, 0x0653 }, { 0x23dc, 0x0c03 },
++	{ 0x23de, 0x0643 }, { 0x23e0, 0x0c0f }, { 0x23e2, 0x067d }, { 0x23e4, 0x0c01 },
++	{ 0x23e6, 0x077f }, { 0x23e8, 0x0c01 }, { 0x23ea, 0x0677 }, { 0x23ec, 0x0c01 },
++	{ 0x23ee, 0x0673 }, { 0x23f0, 0x0c67 }, { 0x23f2, 0x0677 }, { 0x23f4, 0x0c03 },
++	{ 0x23f6, 0x077d }, { 0x23f8, 0x0c19 }, { 0x23fa, 0x0013 }, { 0x23fc, 0x0c27 },
++	{ 0x23fe, 0x0003 }, { 0x2400, 0x0c45 }, { 0x2402, 0x0675 }, { 0x2404, 0x0c01 },
++	{ 0x2406, 0x0671 }, { 0x2408, 0x12b0 }, { 0x240a, 0xf722 }, { 0x240c, 0x930f },
++	{ 0x240e, 0x2405 }, { 0x2410, 0x4292 }, { 0x2412, 0x8096 }, { 0x2414, 0x809e },
++	{ 0x2416, 0x4382 }, { 0x2418, 0x8096 }, { 0x241a, 0x9382 }, { 0x241c, 0x80bc },
++	{ 0x241e, 0x241e }, { 0x2420, 0x0b00 }, { 0x2422, 0x7302 }, { 0x2424, 0x069e },
++	{ 0x2426, 0x0675 }, { 0x2428, 0x0c02 }, { 0x242a, 0x0339 }, { 0x242c, 0xae0c },
++	{ 0x242e, 0x0c01 }, { 0x2430, 0x003c }, { 0x2432, 0x0c01 }, { 0x2434, 0x0004 },
++	{ 0x2436, 0x0c01 }, { 0x2438, 0x0642 }, { 0x243a, 0x0c01 }, { 0x243c, 0x06a1 },
++	{ 0x243e, 0x0c03 }, { 0x2440, 0x06a0 }, { 0x2442, 0x9382 }, { 0x2444, 0x80d0 },
++	{ 0x2446, 0x2004 }, { 0x2448, 0x930f }, { 0x244a, 0x26bd }, { 0x244c, 0x4030 },
++	{ 0x244e, 0xf18c }, { 0x2450, 0x43c2 }, { 0x2452, 0x0a80 }, { 0x2454, 0x0b00 },
++	{ 0x2456, 0x7302 }, { 0x2458, 0xfff0 }, { 0x245a, 0x3eb5 }, { 0x245c, 0x0b00 },
++	{ 0x245e, 0x7302 }, { 0x2460, 0x069e }, { 0x2462, 0x0675 }, { 0x2464, 0x0c02 },
++	{ 0x2466, 0x0301 }, { 0x2468, 0xae0c }, { 0x246a, 0x0c01 }, { 0x246c, 0x0004 },
++	{ 0x246e, 0x0c03 }, { 0x2470, 0x0642 }, { 0x2472, 0x0c01 }, { 0x2474, 0x06a1 },
++	{ 0x2476, 0x0c03 }, { 0x2478, 0x06a0 }, { 0x247a, 0x3fe3 }, { 0x247c, 0x0b00 },
++	{ 0x247e, 0x7302 }, { 0x2480, 0x033a }, { 0x2482, 0x0675 }, { 0x2484, 0x0c02 },
++	{ 0x2486, 0x0301 }, { 0x2488, 0xae0c }, { 0x248a, 0x0c01 }, { 0x248c, 0x0004 },
++	{ 0x248e, 0x0c03 }, { 0x2490, 0x0642 }, { 0x2492, 0x3f8e }, { 0x2494, 0x0b00 },
++	{ 0x2496, 0x7302 }, { 0x2498, 0x0002 }, { 0x249a, 0x069a }, { 0x249c, 0x0c1f },
++	{ 0x249e, 0x0402 }, { 0x24a0, 0x0c05 }, { 0x24a2, 0x0001 }, { 0x24a4, 0x0c01 },
++	{ 0x24a6, 0x0003 }, { 0x24a8, 0x0c03 }, { 0x24aa, 0x000b }, { 0x24ac, 0x0c33 },
++	{ 0x24ae, 0x0003 }, { 0x24b0, 0x0c03 }, { 0x24b2, 0x0653 }, { 0x24b4, 0x0c03 },
++	{ 0x24b6, 0x065b }, { 0x24b8, 0x0c13 }, { 0x24ba, 0x065f }, { 0x24bc, 0x0c43 },
++	{ 0x24be, 0x0657 }, { 0x24c0, 0x0c03 }, { 0x24c2, 0x0653 }, { 0x24c4, 0x0c03 },
++	{ 0x24c6, 0x0643 }, { 0x24c8, 0x0c0f }, { 0x24ca, 0x077d }, { 0x24cc, 0x0c01 },
++	{ 0x24ce, 0x067f }, { 0x24d0, 0x0c01 }, { 0x24d2, 0x0677 }, { 0x24d4, 0x0c01 },
++	{ 0x24d6, 0x0673 }, { 0x24d8, 0x0c5f }, { 0x24da, 0x0663 }, { 0x24dc, 0x0c6f },
++	{ 0x24de, 0x0667 }, { 0x24e0, 0x0c01 }, { 0x24e2, 0x0677 }, { 0x24e4, 0x0c01 },
++	{ 0x24e6, 0x077d }, { 0x24e8, 0x0c33 }, { 0x24ea, 0x0013 }, { 0x24ec, 0x0c27 },
++	{ 0x24ee, 0x0003 }, { 0x24f0, 0x0c4f }, { 0x24f2, 0x0675 }, { 0x24f4, 0x0c01 },
++	{ 0x24f6, 0x0671 }, { 0x24f8, 0x0cff }, { 0x24fa, 0x0c78 }, { 0x24fc, 0x0661 },
++	{ 0x24fe, 0x4392 }, { 0x2500, 0x7004 }, { 0x2502, 0x430f }, { 0x2504, 0x9382 },
++	{ 0x2506, 0x80bc }, { 0x2508, 0x2001 }, { 0x250a, 0x431f }, { 0x250c, 0x4f82 },
++	{ 0x250e, 0x80bc }, { 0x2510, 0x12b0 }, { 0x2512, 0xf722 }, { 0x2514, 0x930f },
++	{ 0x2516, 0x2405 }, { 0x2518, 0x4292 }, { 0x251a, 0x8096 }, { 0x251c, 0x809e },
++	{ 0x251e, 0x4382 }, { 0x2520, 0x8096 }, { 0x2522, 0x9382 }, { 0x2524, 0x80bc },
++	{ 0x2526, 0x2019 }, { 0x2528, 0x0b00 }, { 0x252a, 0x7302 }, { 0x252c, 0x0562 },
++	{ 0x252e, 0x0665 }, { 0x2530, 0x0c02 }, { 0x2532, 0x0301 }, { 0x2534, 0xa60c },
++	{ 0x2536, 0x0204 }, { 0x2538, 0xae0c }, { 0x253a, 0x0c03 }, { 0x253c, 0x0642 },
++	{ 0x253e, 0x0c13 }, { 0x2540, 0x06a1 }, { 0x2542, 0x0c03 }, { 0x2544, 0x06a0 },
++	{ 0x2546, 0x9382 }, { 0x2548, 0x80d0 }, { 0x254a, 0x277e }, { 0x254c, 0x43c2 },
++	{ 0x254e, 0x0a80 }, { 0x2550, 0x0b00 }, { 0x2552, 0x7302 }, { 0x2554, 0xfff0 },
++	{ 0x2556, 0x4030 }, { 0x2558, 0xf1c6 }, { 0x255a, 0x0b00 }, { 0x255c, 0x7302 },
++	{ 0x255e, 0x0562 }, { 0x2560, 0x0665 }, { 0x2562, 0x0c02 }, { 0x2564, 0x0339 },
++	{ 0x2566, 0xa60c }, { 0x2568, 0x023c }, { 0x256a, 0xae0c }, { 0x256c, 0x0c01 },
++	{ 0x256e, 0x0004 }, { 0x2570, 0x0c01 }, { 0x2572, 0x0642 }, { 0x2574, 0x0c13 },
++	{ 0x2576, 0x06a1 }, { 0x2578, 0x0c03 }, { 0x257a, 0x06a0 }, { 0x257c, 0x9382 },
++	{ 0x257e, 0x80d0 }, { 0x2580, 0x2763 }, { 0x2582, 0x43c2 }, { 0x2584, 0x0a80 },
++	{ 0x2586, 0x0b00 }, { 0x2588, 0x7302 }, { 0x258a, 0xfff0 }, { 0x258c, 0x4030 },
++	{ 0x258e, 0xf1c6 }, { 0x2590, 0xb3e2 }, { 0x2592, 0x00b4 }, { 0x2594, 0x2002 },
++	{ 0x2596, 0x4030 }, { 0x2598, 0xf16a }, { 0x259a, 0x4316 }, { 0x259c, 0x4030 },
++	{ 0x259e, 0xf16a }, { 0x25a0, 0x4392 }, { 0x25a2, 0x760e }, { 0x25a4, 0x425f },
++	{ 0x25a6, 0x0118 }, { 0x25a8, 0xf37f }, { 0x25aa, 0x930f }, { 0x25ac, 0x2005 },
++	{ 0x25ae, 0x43c2 }, { 0x25b0, 0x0a80 }, { 0x25b2, 0x0b00 }, { 0x25b4, 0x7302 },
++	{ 0x25b6, 0xfff0 }, { 0x25b8, 0x9382 }, { 0x25ba, 0x760c }, { 0x25bc, 0x2002 },
++	{ 0x25be, 0x0c64 }, { 0x25c0, 0x3ff1 }, { 0x25c2, 0x4f82 }, { 0x25c4, 0x809a },
++	{ 0x25c6, 0x421f }, { 0x25c8, 0x760a }, { 0x25ca, 0x932f }, { 0x25cc, 0x2013 },
++	{ 0x25ce, 0x4292 }, { 0x25d0, 0x018a }, { 0x25d2, 0x80b8 }, { 0x25d4, 0x12b0 },
++	{ 0x25d6, 0xfe56 }, { 0x25d8, 0x40b2 }, { 0x25da, 0x0005 }, { 0x25dc, 0x7600 },
++	{ 0x25de, 0x4382 }, { 0x25e0, 0x7602 }, { 0x25e2, 0x0262 }, { 0x25e4, 0x0000 },
++	{ 0x25e6, 0x0222 }, { 0x25e8, 0x0000 }, { 0x25ea, 0x0262 }, { 0x25ec, 0x0000 },
++	{ 0x25ee, 0x0260 }, { 0x25f0, 0x0000 }, { 0x25f2, 0x3fd6 }, { 0x25f4, 0x903f },
++	{ 0x25f6, 0x0003 }, { 0x25f8, 0x2873 }, { 0x25fa, 0x903f }, { 0x25fc, 0x0102 },
++	{ 0x25fe, 0x2066 }, { 0x2600, 0x43c2 }, { 0x2602, 0x018c }, { 0x2604, 0x425f },
++	{ 0x2606, 0x0186 }, { 0x2608, 0x4f4a }, { 0x260a, 0x93d2 }, { 0x260c, 0x018f },
++	{ 0x260e, 0x245c }, { 0x2610, 0x425f }, { 0x2612, 0x018f }, { 0x2614, 0x4f4c },
++	{ 0x2616, 0x4308 }, { 0x2618, 0x421b }, { 0x261a, 0x80b8 }, { 0x261c, 0x431f },
++	{ 0x261e, 0x480e }, { 0x2620, 0x930e }, { 0x2622, 0x2403 }, { 0x2624, 0x5f0f },
++	{ 0x2626, 0x831e }, { 0x2628, 0x23fd }, { 0x262a, 0xfa0f }, { 0x262c, 0x2445 },
++	{ 0x262e, 0x430f }, { 0x2630, 0x9c0f }, { 0x2632, 0x2c2c }, { 0x2634, 0x4b0e },
++	{ 0x2636, 0x4e82 }, { 0x2638, 0x7600 }, { 0x263a, 0x4882 }, { 0x263c, 0x7602 },
++	{ 0x263e, 0x4a82 }, { 0x2640, 0x7604 }, { 0x2642, 0x0264 }, { 0x2644, 0x0000 },
++	{ 0x2646, 0x0224 }, { 0x2648, 0x0000 }, { 0x264a, 0x0264 }, { 0x264c, 0x0000 },
++	{ 0x264e, 0x0260 }, { 0x2650, 0x0000 }, { 0x2652, 0x0268 }, { 0x2654, 0x0000 },
++	{ 0x2656, 0x0c18 }, { 0x2658, 0x02e8 }, { 0x265a, 0x0000 }, { 0x265c, 0x0c30 },
++	{ 0x265e, 0x02a8 }, { 0x2660, 0x0000 }, { 0x2662, 0x0c30 }, { 0x2664, 0x0c30 },
++	{ 0x2666, 0x0c30 }, { 0x2668, 0x0c30 }, { 0x266a, 0x0c30 }, { 0x266c, 0x0c30 },
++	{ 0x266e, 0x0c30 }, { 0x2670, 0x0c30 }, { 0x2672, 0x0c00 }, { 0x2674, 0x02e8 },
++	{ 0x2676, 0x0000 }, { 0x2678, 0x0c30 }, { 0x267a, 0x0268 }, { 0x267c, 0x0000 },
++	{ 0x267e, 0x0c18 }, { 0x2680, 0x0260 }, { 0x2682, 0x0000 }, { 0x2684, 0x0c18 },
++	{ 0x2686, 0x531f }, { 0x2688, 0x9c0f }, { 0x268a, 0x2bd5 }, { 0x268c, 0x4882 },
++	{ 0x268e, 0x7602 }, { 0x2690, 0x4b82 }, { 0x2692, 0x7600 }, { 0x2694, 0x0270 },
++	{ 0x2696, 0x0000 }, { 0x2698, 0x0c07 }, { 0x269a, 0x0270 }, { 0x269c, 0x0001 },
++	{ 0x269e, 0x421f }, { 0x26a0, 0x7606 }, { 0x26a2, 0x4f4e }, { 0x26a4, 0x431f },
++	{ 0x26a6, 0x480d }, { 0x26a8, 0x930d }, { 0x26aa, 0x2403 }, { 0x26ac, 0x5f0f },
++	{ 0x26ae, 0x831d }, { 0x26b0, 0x23fd }, { 0x26b2, 0xff4e }, { 0x26b4, 0xdec2 },
++	{ 0x26b6, 0x018c }, { 0x26b8, 0x5318 }, { 0x26ba, 0x9238 }, { 0x26bc, 0x2baf },
++	{ 0x26be, 0x0260 }, { 0x26c0, 0x0000 }, { 0x26c2, 0x5392 }, { 0x26c4, 0x80b8 },
++	{ 0x26c6, 0x3f6c }, { 0x26c8, 0x432c }, { 0x26ca, 0x3fa5 }, { 0x26cc, 0x903f },
++	{ 0x26ce, 0x0201 }, { 0x26d0, 0x2367 }, { 0x26d2, 0x5392 }, { 0x26d4, 0x80b8 },
++	{ 0x26d6, 0x421f }, { 0x26d8, 0x80b8 }, { 0x26da, 0x12b0 }, { 0x26dc, 0xfe68 },
++	{ 0x26de, 0x3f60 }, { 0x26e0, 0x931f }, { 0x26e2, 0x235e }, { 0x26e4, 0x12b0 },
++	{ 0x26e6, 0xfe56 }, { 0x26e8, 0x4292 }, { 0x26ea, 0x018a }, { 0x26ec, 0x80b8 },
++	{ 0x26ee, 0x3ff3 }, { 0x26f0, 0x4382 }, { 0x26f2, 0x0b88 }, { 0x26f4, 0x0c0a },
++	{ 0x26f6, 0x4382 }, { 0x26f8, 0x0b8a }, { 0x26fa, 0x0c0a }, { 0x26fc, 0x40b2 },
++	{ 0x26fe, 0x000c }, { 0x2700, 0x0b8c }, { 0x2702, 0x0c0a }, { 0x2704, 0x40b2 },
++	{ 0x2706, 0xb5e1 }, { 0x2708, 0x0b8e }, { 0x270a, 0x0c0a }, { 0x270c, 0x40b2 },
++	{ 0x270e, 0x641c }, { 0x2710, 0x0b92 }, { 0x2712, 0x0c0a }, { 0x2714, 0x43c2 },
++	{ 0x2716, 0x003d }, { 0x2718, 0x4030 }, { 0x271a, 0xf02c }, { 0x271c, 0x5231 },
++	{ 0x271e, 0x4030 }, { 0x2720, 0xfe84 }, { 0x2722, 0xe3b2 }, { 0x2724, 0x740e },
++	{ 0x2726, 0x425f }, { 0x2728, 0x0118 }, { 0x272a, 0xf37f }, { 0x272c, 0x4f82 },
++	{ 0x272e, 0x809a }, { 0x2730, 0x930f }, { 0x2732, 0x2005 }, { 0x2734, 0x93c2 },
++	{ 0x2736, 0x0a82 }, { 0x2738, 0x2402 }, { 0x273a, 0x4392 }, { 0x273c, 0x80d0 },
++	{ 0x273e, 0x9382 }, { 0x2740, 0x809a }, { 0x2742, 0x2002 }, { 0x2744, 0x4392 },
++	{ 0x2746, 0x8070 }, { 0x2748, 0x421f }, { 0x274a, 0x710e }, { 0x274c, 0x93a2 },
++	{ 0x274e, 0x7110 }, { 0x2750, 0x2411 }, { 0x2752, 0x9382 }, { 0x2754, 0x710e },
++	{ 0x2756, 0x240c }, { 0x2758, 0x5292 }, { 0x275a, 0x80a0 }, { 0x275c, 0x7110 },
++	{ 0x275e, 0x4382 }, { 0x2760, 0x740e }, { 0x2762, 0x9382 }, { 0x2764, 0x80ba },
++	{ 0x2766, 0x2402 }, { 0x2768, 0x4392 }, { 0x276a, 0x740e }, { 0x276c, 0x4392 },
++	{ 0x276e, 0x80bc }, { 0x2770, 0x430f }, { 0x2772, 0x4130 }, { 0x2774, 0xf31f },
++	{ 0x2776, 0x27ed }, { 0x2778, 0x40b2 }, { 0x277a, 0x0003 }, { 0x277c, 0x7110 },
++	{ 0x277e, 0x431f }, { 0x2780, 0x4130 }, { 0x2782, 0x4f0e }, { 0x2784, 0x421d },
++	{ 0x2786, 0x8070 }, { 0x2788, 0x425f }, { 0x278a, 0x0118 }, { 0x278c, 0xf37f },
++	{ 0x278e, 0x903e }, { 0x2790, 0x0003 }, { 0x2792, 0x2405 }, { 0x2794, 0x931e },
++	{ 0x2796, 0x2403 }, { 0x2798, 0x0b00 }, { 0x279a, 0x7302 }, { 0x279c, 0x0384 },
++	{ 0x279e, 0x930f }, { 0x27a0, 0x241a }, { 0x27a2, 0x930d }, { 0x27a4, 0x2018 },
++	{ 0x27a6, 0x9382 }, { 0x27a8, 0x7308 }, { 0x27aa, 0x2402 }, { 0x27ac, 0x930e },
++	{ 0x27ae, 0x2419 }, { 0x27b0, 0x9382 }, { 0x27b2, 0x7328 }, { 0x27b4, 0x2402 },
++	{ 0x27b6, 0x931e }, { 0x27b8, 0x2414 }, { 0x27ba, 0x9382 }, { 0x27bc, 0x710e },
++	{ 0x27be, 0x2402 }, { 0x27c0, 0x932e }, { 0x27c2, 0x240f }, { 0x27c4, 0x9382 },
++	{ 0x27c6, 0x7114 }, { 0x27c8, 0x2402 }, { 0x27ca, 0x922e }, { 0x27cc, 0x240a },
++	{ 0x27ce, 0x903e }, { 0x27d0, 0x0003 }, { 0x27d2, 0x23da }, { 0x27d4, 0x3c06 },
++	{ 0x27d6, 0x43c2 }, { 0x27d8, 0x0a80 }, { 0x27da, 0x0b00 }, { 0x27dc, 0x7302 },
++	{ 0x27de, 0xfff0 }, { 0x27e0, 0x3fd3 }, { 0x27e2, 0x4f82 }, { 0x27e4, 0x809a },
++	{ 0x27e6, 0x431f }, { 0x27e8, 0x4130 }, { 0x27ea, 0x120b }, { 0x27ec, 0x120a },
++	{ 0x27ee, 0x1209 }, { 0x27f0, 0x1208 }, { 0x27f2, 0x1207 }, { 0x27f4, 0x1206 },
++	{ 0x27f6, 0x1205 }, { 0x27f8, 0x1204 }, { 0x27fa, 0x8221 }, { 0x27fc, 0x403b },
++	{ 0x27fe, 0x0016 }, { 0x2800, 0x510b }, { 0x2802, 0x4f08 }, { 0x2804, 0x4e09 },
++	{ 0x2806, 0x4ba1 }, { 0x2808, 0x0000 }, { 0x280a, 0x4b1a }, { 0x280c, 0x0002 },
++	{ 0x280e, 0x4b91 }, { 0x2810, 0x0004 }, { 0x2812, 0x0002 }, { 0x2814, 0x4304 },
++	{ 0x2816, 0x4305 }, { 0x2818, 0x4306 }, { 0x281a, 0x4307 }, { 0x281c, 0x9382 },
++	{ 0x281e, 0x80b4 }, { 0x2820, 0x2425 }, { 0x2822, 0x438a }, { 0x2824, 0x0000 },
++	{ 0x2826, 0x430b }, { 0x2828, 0x4b0f }, { 0x282a, 0x5f0f }, { 0x282c, 0x5f0f },
++	{ 0x282e, 0x580f }, { 0x2830, 0x4c8f }, { 0x2832, 0x0000 }, { 0x2834, 0x4d8f },
++	{ 0x2836, 0x0002 }, { 0x2838, 0x4b0f }, { 0x283a, 0x5f0f }, { 0x283c, 0x590f },
++	{ 0x283e, 0x41af }, { 0x2840, 0x0000 }, { 0x2842, 0x531b }, { 0x2844, 0x923b },
++	{ 0x2846, 0x2bf0 }, { 0x2848, 0x430b }, { 0x284a, 0x4b0f }, { 0x284c, 0x5f0f },
++	{ 0x284e, 0x5f0f }, { 0x2850, 0x580f }, { 0x2852, 0x5f34 }, { 0x2854, 0x6f35 },
++	{ 0x2856, 0x4b0f }, { 0x2858, 0x5f0f }, { 0x285a, 0x590f }, { 0x285c, 0x4f2e },
++	{ 0x285e, 0x430f }, { 0x2860, 0x5e06 }, { 0x2862, 0x6f07 }, { 0x2864, 0x531b },
++	{ 0x2866, 0x923b }, { 0x2868, 0x2bf0 }, { 0x286a, 0x3c18 }, { 0x286c, 0x4a2e },
++	{ 0x286e, 0x4e0f }, { 0x2870, 0x5f0f }, { 0x2872, 0x5f0f }, { 0x2874, 0x580f },
++	{ 0x2876, 0x4c8f }, { 0x2878, 0x0000 }, { 0x287a, 0x4d8f }, { 0x287c, 0x0002 },
++	{ 0x287e, 0x5e0e }, { 0x2880, 0x590e }, { 0x2882, 0x41ae }, { 0x2884, 0x0000 },
++	{ 0x2886, 0x4a2f }, { 0x2888, 0x903f }, { 0x288a, 0x0007 }, { 0x288c, 0x2404 },
++	{ 0x288e, 0x531f }, { 0x2890, 0x4f8a }, { 0x2892, 0x0000 }, { 0x2894, 0x3fd9 },
++	{ 0x2896, 0x438a }, { 0x2898, 0x0000 }, { 0x289a, 0x3fd6 }, { 0x289c, 0x440c },
++	{ 0x289e, 0x450d }, { 0x28a0, 0x460a }, { 0x28a2, 0x470b }, { 0x28a4, 0x12b0 },
++	{ 0x28a6, 0xfeda }, { 0x28a8, 0x4c08 }, { 0x28aa, 0x4d09 }, { 0x28ac, 0x4c0e },
++	{ 0x28ae, 0x430f }, { 0x28b0, 0x4e0a }, { 0x28b2, 0x4f0b }, { 0x28b4, 0x460c },
++	{ 0x28b6, 0x470d }, { 0x28b8, 0x12b0 }, { 0x28ba, 0xfe9e }, { 0x28bc, 0x8e04 },
++	{ 0x28be, 0x7f05 }, { 0x28c0, 0x440e }, { 0x28c2, 0x450f }, { 0x28c4, 0xc312 },
++	{ 0x28c6, 0x100f }, { 0x28c8, 0x100e }, { 0x28ca, 0x110f }, { 0x28cc, 0x100e },
++	{ 0x28ce, 0x110f }, { 0x28d0, 0x100e }, { 0x28d2, 0x411d }, { 0x28d4, 0x0002 },
++	{ 0x28d6, 0x4e8d }, { 0x28d8, 0x0000 }, { 0x28da, 0x480f }, { 0x28dc, 0x5221 },
++	{ 0x28de, 0x4134 }, { 0x28e0, 0x4135 }, { 0x28e2, 0x4136 }, { 0x28e4, 0x4137 },
++	{ 0x28e6, 0x4138 }, { 0x28e8, 0x4139 }, { 0x28ea, 0x413a }, { 0x28ec, 0x413b },
++	{ 0x28ee, 0x4130 }, { 0x28f0, 0x120a }, { 0x28f2, 0x4f0d }, { 0x28f4, 0x4e0c },
++	{ 0x28f6, 0x425f }, { 0x28f8, 0x00ba }, { 0x28fa, 0x4f4a }, { 0x28fc, 0x503a },
++	{ 0x28fe, 0x0010 }, { 0x2900, 0x931d }, { 0x2902, 0x242b }, { 0x2904, 0x932d },
++	{ 0x2906, 0x2421 }, { 0x2908, 0x903d }, { 0x290a, 0x0003 }, { 0x290c, 0x2418 },
++	{ 0x290e, 0x922d }, { 0x2910, 0x2413 }, { 0x2912, 0x903d }, { 0x2914, 0x0005 },
++	{ 0x2916, 0x2407 }, { 0x2918, 0x903d }, { 0x291a, 0x0006 }, { 0x291c, 0x2028 },
++	{ 0x291e, 0xc312 }, { 0x2920, 0x100a }, { 0x2922, 0x110a }, { 0x2924, 0x3c24 },
++	{ 0x2926, 0x4a0e }, { 0x2928, 0xc312 }, { 0x292a, 0x100e }, { 0x292c, 0x110e },
++	{ 0x292e, 0x4e0f }, { 0x2930, 0x110f }, { 0x2932, 0x4e0a }, { 0x2934, 0x5f0a },
++	{ 0x2936, 0x3c1b }, { 0x2938, 0xc312 }, { 0x293a, 0x100a }, { 0x293c, 0x3c18 },
++	{ 0x293e, 0x4a0e }, { 0x2940, 0xc312 }, { 0x2942, 0x100e }, { 0x2944, 0x4e0f },
++	{ 0x2946, 0x110f }, { 0x2948, 0x3ff3 }, { 0x294a, 0x4a0f }, { 0x294c, 0xc312 },
++	{ 0x294e, 0x100f }, { 0x2950, 0x4f0e }, { 0x2952, 0x110e }, { 0x2954, 0x4f0a },
++	{ 0x2956, 0x5e0a }, { 0x2958, 0x3c0a }, { 0x295a, 0x4a0f }, { 0x295c, 0xc312 },
++	{ 0x295e, 0x100f }, { 0x2960, 0x4f0e }, { 0x2962, 0x110e }, { 0x2964, 0x4f0a },
++	{ 0x2966, 0x5e0a }, { 0x2968, 0x4e0f }, { 0x296a, 0x110f }, { 0x296c, 0x3fe3 },
++	{ 0x296e, 0x12b0 }, { 0x2970, 0xfe88 }, { 0x2972, 0x4e0f }, { 0x2974, 0xc312 },
++	{ 0x2976, 0x100f }, { 0x2978, 0x110f }, { 0x297a, 0x110f }, { 0x297c, 0x110f },
++	{ 0x297e, 0x413a }, { 0x2980, 0x4130 }, { 0x2982, 0x120b }, { 0x2984, 0x120a },
++	{ 0x2986, 0x1209 }, { 0x2988, 0x1208 }, { 0x298a, 0x425f }, { 0x298c, 0x0080 },
++	{ 0x298e, 0xf36f }, { 0x2990, 0x4f0e }, { 0x2992, 0xf32e }, { 0x2994, 0x4e82 },
++	{ 0x2996, 0x80ba }, { 0x2998, 0xb3d2 }, { 0x299a, 0x0786 }, { 0x299c, 0x2402 },
++	{ 0x299e, 0x4392 }, { 0x29a0, 0x7002 }, { 0x29a2, 0x4392 }, { 0x29a4, 0x80bc },
++	{ 0x29a6, 0x4382 }, { 0x29a8, 0x740e }, { 0x29aa, 0x9382 }, { 0x29ac, 0x80ba },
++	{ 0x29ae, 0x2402 }, { 0x29b0, 0x4392 }, { 0x29b2, 0x740e }, { 0x29b4, 0x93c2 },
++	{ 0x29b6, 0x00c6 }, { 0x29b8, 0x2406 }, { 0x29ba, 0xb392 }, { 0x29bc, 0x732a },
++	{ 0x29be, 0x2403 }, { 0x29c0, 0xb3d2 }, { 0x29c2, 0x00c7 }, { 0x29c4, 0x2412 },
++	{ 0x29c6, 0x4292 }, { 0x29c8, 0x01a8 }, { 0x29ca, 0x0688 }, { 0x29cc, 0x4292 },
++	{ 0x29ce, 0x01aa }, { 0x29d0, 0x068a }, { 0x29d2, 0x4292 }, { 0x29d4, 0x01ac },
++	{ 0x29d6, 0x068c }, { 0x29d8, 0x4292 }, { 0x29da, 0x01ae }, { 0x29dc, 0x068e },
++	{ 0x29de, 0x4292 }, { 0x29e0, 0x0190 }, { 0x29e2, 0x0a92 }, { 0x29e4, 0x4292 },
++	{ 0x29e6, 0x0192 }, { 0x29e8, 0x0a94 }, { 0x29ea, 0x430e }, { 0x29ec, 0x425f },
++	{ 0x29ee, 0x00c7 }, { 0x29f0, 0xf35f }, { 0x29f2, 0xf37f }, { 0x29f4, 0xf21f },
++	{ 0x29f6, 0x732a }, { 0x29f8, 0x200c }, { 0x29fa, 0xb3d2 }, { 0x29fc, 0x00c7 },
++	{ 0x29fe, 0x2003 }, { 0x2a00, 0xb392 }, { 0x2a02, 0x80a2 }, { 0x2a04, 0x2006 },
++	{ 0x2a06, 0xb3a2 }, { 0x2a08, 0x732a }, { 0x2a0a, 0x2003 }, { 0x2a0c, 0x9382 },
++	{ 0x2a0e, 0x8096 }, { 0x2a10, 0x2401 }, { 0x2a12, 0x431e }, { 0x2a14, 0x4e82 },
++	{ 0x2a16, 0x80b4 }, { 0x2a18, 0x930e }, { 0x2a1a, 0x2002 }, { 0x2a1c, 0x4030 },
++	{ 0x2a1e, 0xfe14 }, { 0x2a20, 0x4382 }, { 0x2a22, 0x80be }, { 0x2a24, 0x421f },
++	{ 0x2a26, 0x732a }, { 0x2a28, 0xf31f }, { 0x2a2a, 0x4f82 }, { 0x2a2c, 0x80a2 },
++	{ 0x2a2e, 0x425f }, { 0x2a30, 0x008c }, { 0x2a32, 0x4fc2 }, { 0x2a34, 0x8092 },
++	{ 0x2a36, 0x43c2 }, { 0x2a38, 0x8093 }, { 0x2a3a, 0x425f }, { 0x2a3c, 0x009e },
++	{ 0x2a3e, 0x4f48 }, { 0x2a40, 0x425f }, { 0x2a42, 0x009f }, { 0x2a44, 0xf37f },
++	{ 0x2a46, 0x5f08 }, { 0x2a48, 0x1108 }, { 0x2a4a, 0x1108 }, { 0x2a4c, 0x425f },
++	{ 0x2a4e, 0x00b2 }, { 0x2a50, 0x4f49 }, { 0x2a52, 0x425f }, { 0x2a54, 0x00b3 },
++	{ 0x2a56, 0xf37f }, { 0x2a58, 0x5f09 }, { 0x2a5a, 0x1109 }, { 0x2a5c, 0x1109 },
++	{ 0x2a5e, 0x425f }, { 0x2a60, 0x00ba }, { 0x2a62, 0x4f4c }, { 0x2a64, 0x407a },
++	{ 0x2a66, 0x001c }, { 0x2a68, 0x12b0 }, { 0x2a6a, 0xfebe }, { 0x2a6c, 0x934c },
++	{ 0x2a6e, 0x25be }, { 0x2a70, 0x403e }, { 0x2a72, 0x0080 }, { 0x2a74, 0x4e0f },
++	{ 0x2a76, 0xf37f }, { 0x2a78, 0x108f }, { 0x2a7a, 0xd03f }, { 0x2a7c, 0x008b },
++	{ 0x2a7e, 0x4f82 }, { 0x2a80, 0x0b88 }, { 0x2a82, 0x0c0a }, { 0x2a84, 0x403c },
++	{ 0x2a86, 0x0813 }, { 0x2a88, 0x403d }, { 0x2a8a, 0x007f }, { 0x2a8c, 0x403f },
++	{ 0x2a8e, 0x00ba }, { 0x2a90, 0x4f6e }, { 0x2a92, 0x90ff }, { 0x2a94, 0x0010 },
++	{ 0x2a96, 0x0000 }, { 0x2a98, 0x2d13 }, { 0x2a9a, 0x403c }, { 0x2a9c, 0x1005 },
++	{ 0x2a9e, 0x430d }, { 0x2aa0, 0x425e }, { 0x2aa2, 0x00ba }, { 0x2aa4, 0x4e4f },
++	{ 0x2aa6, 0x108f }, { 0x2aa8, 0xdd0f }, { 0x2aaa, 0x4f82 }, { 0x2aac, 0x0b90 },
++	{ 0x2aae, 0x0c0a }, { 0x2ab0, 0x4c82 }, { 0x2ab2, 0x0b8a }, { 0x2ab4, 0x0c0a },
++	{ 0x2ab6, 0x425f }, { 0x2ab8, 0x0c87 }, { 0x2aba, 0x4f4e }, { 0x2abc, 0x425f },
++	{ 0x2abe, 0x0c88 }, { 0x2ac0, 0xf37f }, { 0x2ac2, 0x12b0 }, { 0x2ac4, 0xf8f0 },
++	{ 0x2ac6, 0x4f82 }, { 0x2ac8, 0x0c8c }, { 0x2aca, 0x425f }, { 0x2acc, 0x0c85 },
++	{ 0x2ace, 0x4f4e }, { 0x2ad0, 0x425f }, { 0x2ad2, 0x0c89 }, { 0x2ad4, 0xf37f },
++	{ 0x2ad6, 0x12b0 }, { 0x2ad8, 0xf8f0 }, { 0x2ada, 0x4f82 }, { 0x2adc, 0x0c8a },
++	{ 0x2ade, 0x425e }, { 0x2ae0, 0x00b7 }, { 0x2ae2, 0x5e4e }, { 0x2ae4, 0x4ec2 },
++	{ 0x2ae6, 0x0cb0 }, { 0x2ae8, 0x425f }, { 0x2aea, 0x00b8 }, { 0x2aec, 0x5f4f },
++	{ 0x2aee, 0x4fc2 }, { 0x2af0, 0x0cb1 }, { 0x2af2, 0x480e }, { 0x2af4, 0x5e0e },
++	{ 0x2af6, 0x5e0e }, { 0x2af8, 0x5e0e }, { 0x2afa, 0x5e0e }, { 0x2afc, 0x490f },
++	{ 0x2afe, 0x5f0f }, { 0x2b00, 0x5f0f }, { 0x2b02, 0x5f0f }, { 0x2b04, 0x5f0f },
++	{ 0x2b06, 0x5f0f }, { 0x2b08, 0x5f0f }, { 0x2b0a, 0x5f0f }, { 0x2b0c, 0xdf0e },
++	{ 0x2b0e, 0x4e82 }, { 0x2b10, 0x0a8e }, { 0x2b12, 0xb229 }, { 0x2b14, 0x2401 },
++	{ 0x2b16, 0x5339 }, { 0x2b18, 0xb3e2 }, { 0x2b1a, 0x0080 }, { 0x2b1c, 0x2403 },
++	{ 0x2b1e, 0x40f2 }, { 0x2b20, 0x0003 }, { 0x2b22, 0x00b5 }, { 0x2b24, 0x40b2 },
++	{ 0x2b26, 0x1000 }, { 0x2b28, 0x7500 }, { 0x2b2a, 0x40b2 }, { 0x2b2c, 0x1001 },
++	{ 0x2b2e, 0x7502 }, { 0x2b30, 0x40b2 }, { 0x2b32, 0x0803 }, { 0x2b34, 0x7504 },
++	{ 0x2b36, 0x40b2 }, { 0x2b38, 0x080f }, { 0x2b3a, 0x7506 }, { 0x2b3c, 0x40b2 },
++	{ 0x2b3e, 0x6003 }, { 0x2b40, 0x7508 }, { 0x2b42, 0x40b2 }, { 0x2b44, 0x0801 },
++	{ 0x2b46, 0x750a }, { 0x2b48, 0x40b2 }, { 0x2b4a, 0x0800 }, { 0x2b4c, 0x750c },
++	{ 0x2b4e, 0x40b2 }, { 0x2b50, 0x1400 }, { 0x2b52, 0x750e }, { 0x2b54, 0x403f },
++	{ 0x2b56, 0x0003 }, { 0x2b58, 0x12b0 }, { 0x2b5a, 0xf782 }, { 0x2b5c, 0x421f },
++	{ 0x2b5e, 0x0098 }, { 0x2b60, 0x821f }, { 0x2b62, 0x0092 }, { 0x2b64, 0x531f },
++	{ 0x2b66, 0xc312 }, { 0x2b68, 0x100f }, { 0x2b6a, 0x4f82 }, { 0x2b6c, 0x0a86 },
++	{ 0x2b6e, 0x421f }, { 0x2b70, 0x00ac }, { 0x2b72, 0x821f }, { 0x2b74, 0x00a6 },
++	{ 0x2b76, 0x531f }, { 0x2b78, 0x4f82 }, { 0x2b7a, 0x0a88 }, { 0x2b7c, 0xb0b2 },
++	{ 0x2b7e, 0x0010 }, { 0x2b80, 0x0a84 }, { 0x2b82, 0x248f }, { 0x2b84, 0x421e },
++	{ 0x2b86, 0x068c }, { 0x2b88, 0xc312 }, { 0x2b8a, 0x100e }, { 0x2b8c, 0x4e82 },
++	{ 0x2b8e, 0x0782 }, { 0x2b90, 0x4292 }, { 0x2b92, 0x068e }, { 0x2b94, 0x0784 },
++	{ 0x2b96, 0xb3d2 }, { 0x2b98, 0x0cb6 }, { 0x2b9a, 0x2418 }, { 0x2b9c, 0x421a },
++	{ 0x2b9e, 0x0cb8 }, { 0x2ba0, 0x430b }, { 0x2ba2, 0x425f }, { 0x2ba4, 0x0cba },
++	{ 0x2ba6, 0x4f4e }, { 0x2ba8, 0x430f }, { 0x2baa, 0x4e0f }, { 0x2bac, 0x430e },
++	{ 0x2bae, 0xde0a }, { 0x2bb0, 0xdf0b }, { 0x2bb2, 0x421f }, { 0x2bb4, 0x0cbc },
++	{ 0x2bb6, 0x4f0c }, { 0x2bb8, 0x430d }, { 0x2bba, 0x421f }, { 0x2bbc, 0x0cbe },
++	{ 0x2bbe, 0x430e }, { 0x2bc0, 0xde0c }, { 0x2bc2, 0xdf0d }, { 0x2bc4, 0x12b0 },
++	{ 0x2bc6, 0xfeda }, { 0x2bc8, 0x4c82 }, { 0x2bca, 0x0194 }, { 0x2bcc, 0xb2a2 },
++	{ 0x2bce, 0x0a84 }, { 0x2bd0, 0x2412 }, { 0x2bd2, 0x421e }, { 0x2bd4, 0x0a96 },
++	{ 0x2bd6, 0xc312 }, { 0x2bd8, 0x100e }, { 0x2bda, 0x110e }, { 0x2bdc, 0x110e },
++	{ 0x2bde, 0x43c2 }, { 0x2be0, 0x0a98 }, { 0x2be2, 0x431d }, { 0x2be4, 0x4e0f },
++	{ 0x2be6, 0x9f82 }, { 0x2be8, 0x0194 }, { 0x2bea, 0x2850 }, { 0x2bec, 0x5e0f },
++	{ 0x2bee, 0x531d }, { 0x2bf0, 0x903d }, { 0x2bf2, 0x0009 }, { 0x2bf4, 0x2bf8 },
++	{ 0x2bf6, 0x4292 }, { 0x2bf8, 0x0084 }, { 0x2bfa, 0x7524 }, { 0x2bfc, 0x4292 },
++	{ 0x2bfe, 0x0088 }, { 0x2c00, 0x7316 }, { 0x2c02, 0x9382 }, { 0x2c04, 0x8092 },
++	{ 0x2c06, 0x2403 }, { 0x2c08, 0x4292 }, { 0x2c0a, 0x008a }, { 0x2c0c, 0x7316 },
++	{ 0x2c0e, 0x430e }, { 0x2c10, 0x421f }, { 0x2c12, 0x0086 }, { 0x2c14, 0x822f },
++	{ 0x2c16, 0x9f82 }, { 0x2c18, 0x0084 }, { 0x2c1a, 0x2801 }, { 0x2c1c, 0x431e },
++	{ 0x2c1e, 0x4292 }, { 0x2c20, 0x0086 }, { 0x2c22, 0x7314 }, { 0x2c24, 0x93c2 },
++	{ 0x2c26, 0x00bc }, { 0x2c28, 0x2007 }, { 0x2c2a, 0xb31e }, { 0x2c2c, 0x2405 },
++	{ 0x2c2e, 0x421f }, { 0x2c30, 0x0084 }, { 0x2c32, 0x522f }, { 0x2c34, 0x4f82 },
++	{ 0x2c36, 0x7314 }, { 0x2c38, 0x425f }, { 0x2c3a, 0x00bc }, { 0x2c3c, 0xf37f },
++	{ 0x2c3e, 0xfe0f }, { 0x2c40, 0x2406 }, { 0x2c42, 0x421e }, { 0x2c44, 0x0086 },
++	{ 0x2c46, 0x503e }, { 0x2c48, 0xfffb }, { 0x2c4a, 0x4e82 }, { 0x2c4c, 0x7524 },
++	{ 0x2c4e, 0x430e }, { 0x2c50, 0x421f }, { 0x2c52, 0x7524 }, { 0x2c54, 0x9f82 },
++	{ 0x2c56, 0x809c }, { 0x2c58, 0x2c07 }, { 0x2c5a, 0x9382 }, { 0x2c5c, 0x8096 },
++	{ 0x2c5e, 0x2004 }, { 0x2c60, 0x9382 }, { 0x2c62, 0x8098 }, { 0x2c64, 0x2001 },
++	{ 0x2c66, 0x431e }, { 0x2c68, 0x40b2 }, { 0x2c6a, 0x0032 }, { 0x2c6c, 0x7522 },
++	{ 0x2c6e, 0x4292 }, { 0x2c70, 0x7524 }, { 0x2c72, 0x809c }, { 0x2c74, 0x930e },
++	{ 0x2c76, 0x24e6 }, { 0x2c78, 0x421f }, { 0x2c7a, 0x7316 }, { 0x2c7c, 0xc312 },
++	{ 0x2c7e, 0x100f }, { 0x2c80, 0x832f }, { 0x2c82, 0x4f82 }, { 0x2c84, 0x7522 },
++	{ 0x2c86, 0x53b2 }, { 0x2c88, 0x7524 }, { 0x2c8a, 0x3cdc }, { 0x2c8c, 0x431f },
++	{ 0x2c8e, 0x4d0e }, { 0x2c90, 0x533e }, { 0x2c92, 0x930e }, { 0x2c94, 0x2403 },
++	{ 0x2c96, 0x5f0f }, { 0x2c98, 0x831e }, { 0x2c9a, 0x23fd }, { 0x2c9c, 0x4fc2 },
++	{ 0x2c9e, 0x0a98 }, { 0x2ca0, 0x3faa }, { 0x2ca2, 0x4292 }, { 0x2ca4, 0x0a86 },
++	{ 0x2ca6, 0x0782 }, { 0x2ca8, 0x421f }, { 0x2caa, 0x0a88 }, { 0x2cac, 0x490e },
++	{ 0x2cae, 0x930e }, { 0x2cb0, 0x2404 }, { 0x2cb2, 0xc312 }, { 0x2cb4, 0x100f },
++	{ 0x2cb6, 0x831e }, { 0x2cb8, 0x23fc }, { 0x2cba, 0x4f82 }, { 0x2cbc, 0x0784 },
++	{ 0x2cbe, 0x3f6b }, { 0x2cc0, 0x90f2 }, { 0x2cc2, 0x0010 }, { 0x2cc4, 0x00ba },
++	{ 0x2cc6, 0x2809 }, { 0x2cc8, 0x90f2 }, { 0x2cca, 0x0031 }, { 0x2ccc, 0x00ba },
++	{ 0x2cce, 0x2c05 }, { 0x2cd0, 0x403c }, { 0x2cd2, 0x0e05 }, { 0x2cd4, 0x403d },
++	{ 0x2cd6, 0x003c }, { 0x2cd8, 0x3ee3 }, { 0x2cda, 0x90f2 }, { 0x2cdc, 0x0031 },
++	{ 0x2cde, 0x00ba }, { 0x2ce0, 0x280d }, { 0x2ce2, 0x90f2 }, { 0x2ce4, 0x0039 },
++	{ 0x2ce6, 0x00ba }, { 0x2ce8, 0x2c09 }, { 0x2cea, 0x403c }, { 0x2cec, 0x0e09 },
++	{ 0x2cee, 0x403d }, { 0x2cf0, 0x003c }, { 0x2cf2, 0x425e }, { 0x2cf4, 0x00ba },
++	{ 0x2cf6, 0x507e }, { 0x2cf8, 0x0003 }, { 0x2cfa, 0x3ed4 }, { 0x2cfc, 0x90f2 },
++	{ 0x2cfe, 0x0039 }, { 0x2d00, 0x00ba }, { 0x2d02, 0x280d }, { 0x2d04, 0x90f2 },
++	{ 0x2d06, 0x0041 }, { 0x2d08, 0x00ba }, { 0x2d0a, 0x2c09 }, { 0x2d0c, 0x403c },
++	{ 0x2d0e, 0x0c0b }, { 0x2d10, 0x403d }, { 0x2d12, 0x003c }, { 0x2d14, 0x425e },
++	{ 0x2d16, 0x00ba }, { 0x2d18, 0x507e }, { 0x2d1a, 0x0005 }, { 0x2d1c, 0x3ec3 },
++	{ 0x2d1e, 0x90f2 }, { 0x2d20, 0x0041 }, { 0x2d22, 0x00ba }, { 0x2d24, 0x280d },
++	{ 0x2d26, 0x90f2 }, { 0x2d28, 0x0051 }, { 0x2d2a, 0x00ba }, { 0x2d2c, 0x2c09 },
++	{ 0x2d2e, 0x403c }, { 0x2d30, 0x0a0f }, { 0x2d32, 0x403d }, { 0x2d34, 0x003c },
++	{ 0x2d36, 0x425e }, { 0x2d38, 0x00ba }, { 0x2d3a, 0x507e }, { 0x2d3c, 0x0009 },
++	{ 0x2d3e, 0x3eb2 }, { 0x2d40, 0x90f2 }, { 0x2d42, 0x0051 }, { 0x2d44, 0x00ba },
++	{ 0x2d46, 0x280d }, { 0x2d48, 0x90f2 }, { 0x2d4a, 0x0061 }, { 0x2d4c, 0x00ba },
++	{ 0x2d4e, 0x2c09 }, { 0x2d50, 0x403c }, { 0x2d52, 0x0a11 }, { 0x2d54, 0x403d },
++	{ 0x2d56, 0x003c }, { 0x2d58, 0x425e }, { 0x2d5a, 0x00ba }, { 0x2d5c, 0x507e },
++	{ 0x2d5e, 0x000b }, { 0x2d60, 0x3ea1 }, { 0x2d62, 0x90f2 }, { 0x2d64, 0x0061 },
++	{ 0x2d66, 0x00ba }, { 0x2d68, 0x2807 }, { 0x2d6a, 0x90f2 }, { 0x2d6c, 0x0075 },
++	{ 0x2d6e, 0x00ba }, { 0x2d70, 0x2c03 }, { 0x2d72, 0x403c }, { 0x2d74, 0x0813 },
++	{ 0x2d76, 0x3ff0 }, { 0x2d78, 0x90f2 }, { 0x2d7a, 0x0075 }, { 0x2d7c, 0x00ba },
++	{ 0x2d7e, 0x280b }, { 0x2d80, 0x90f2 }, { 0x2d82, 0xff91 }, { 0x2d84, 0x00ba },
++	{ 0x2d86, 0x2c07 }, { 0x2d88, 0x403c }, { 0x2d8a, 0x0813 }, { 0x2d8c, 0x425e },
++	{ 0x2d8e, 0x00ba }, { 0x2d90, 0x507e }, { 0x2d92, 0x000c }, { 0x2d94, 0x3e87 },
++	{ 0x2d96, 0x90f2 }, { 0x2d98, 0xff91 }, { 0x2d9a, 0x00ba }, { 0x2d9c, 0x280b },
++	{ 0x2d9e, 0x90f2 }, { 0x2da0, 0xffb1 }, { 0x2da2, 0x00ba }, { 0x2da4, 0x2c07 },
++	{ 0x2da6, 0x403d }, { 0x2da8, 0x0060 }, { 0x2daa, 0x425e }, { 0x2dac, 0x00ba },
++	{ 0x2dae, 0x507e }, { 0x2db0, 0x000d }, { 0x2db2, 0x3e78 }, { 0x2db4, 0x90f2 },
++	{ 0x2db6, 0xffb1 }, { 0x2db8, 0x00ba }, { 0x2dba, 0x280b }, { 0x2dbc, 0x90f2 },
++	{ 0x2dbe, 0xffd1 }, { 0x2dc0, 0x00ba }, { 0x2dc2, 0x2c07 }, { 0x2dc4, 0x403d },
++	{ 0x2dc6, 0x0050 }, { 0x2dc8, 0x425e }, { 0x2dca, 0x00ba }, { 0x2dcc, 0x507e },
++	{ 0x2dce, 0x000e }, { 0x2dd0, 0x3e69 }, { 0x2dd2, 0x403d }, { 0x2dd4, 0x003c },
++	{ 0x2dd6, 0x403f }, { 0x2dd8, 0x00ba }, { 0x2dda, 0x4f6e }, { 0x2ddc, 0x507e },
++	{ 0x2dde, 0x000f }, { 0x2de0, 0x90ff }, { 0x2de2, 0xfff1 }, { 0x2de4, 0x0000 },
++	{ 0x2de6, 0x2a5e }, { 0x2de8, 0x437e }, { 0x2dea, 0x3e5c }, { 0x2dec, 0x425f },
++	{ 0x2dee, 0x00ba }, { 0x2df0, 0x4f4c }, { 0x2df2, 0x407a }, { 0x2df4, 0x001c },
++	{ 0x2df6, 0x12b0 }, { 0x2df8, 0xfebe }, { 0x2dfa, 0x4e4f }, { 0x2dfc, 0xc312 },
++	{ 0x2dfe, 0x104f }, { 0x2e00, 0x114f }, { 0x2e02, 0xf37f }, { 0x2e04, 0x5f0f },
++	{ 0x2e06, 0x5f0f }, { 0x2e08, 0x5f0f }, { 0x2e0a, 0x5f0f }, { 0x2e0c, 0x403e },
++	{ 0x2e0e, 0x00f0 }, { 0x2e10, 0x8f0e }, { 0x2e12, 0x3e30 }, { 0x2e14, 0x421f },
++	{ 0x2e16, 0x80be }, { 0x2e18, 0x903f }, { 0x2e1a, 0x0009 }, { 0x2e1c, 0x2c05 },
++	{ 0x2e1e, 0x531f }, { 0x2e20, 0x4f82 }, { 0x2e22, 0x80be }, { 0x2e24, 0x4030 },
++	{ 0x2e26, 0xfa24 }, { 0x2e28, 0x421f }, { 0x2e2a, 0x80b6 }, { 0x2e2c, 0x903f },
++	{ 0x2e2e, 0x0098 }, { 0x2e30, 0x2c05 }, { 0x2e32, 0x531f }, { 0x2e34, 0x4f82 },
++	{ 0x2e36, 0x80b6 }, { 0x2e38, 0x4030 }, { 0x2e3a, 0xfa24 }, { 0x2e3c, 0x4382 },
++	{ 0x2e3e, 0x80b6 }, { 0x2e40, 0x4030 }, { 0x2e42, 0xfa24 }, { 0x2e44, 0x4e82 },
++	{ 0x2e46, 0x8098 }, { 0x2e48, 0xd392 }, { 0x2e4a, 0x7102 }, { 0x2e4c, 0x4138 },
++	{ 0x2e4e, 0x4139 }, { 0x2e50, 0x413a }, { 0x2e52, 0x413b }, { 0x2e54, 0x4130 },
++	{ 0x2e56, 0x0260 }, { 0x2e58, 0x0000 }, { 0x2e5a, 0x0c18 }, { 0x2e5c, 0x0240 },
++	{ 0x2e5e, 0x0000 }, { 0x2e60, 0x0260 }, { 0x2e62, 0x0000 }, { 0x2e64, 0x0c05 },
++	{ 0x2e66, 0x4130 }, { 0x2e68, 0x4382 }, { 0x2e6a, 0x7602 }, { 0x2e6c, 0x4f82 },
++	{ 0x2e6e, 0x7600 }, { 0x2e70, 0x0270 }, { 0x2e72, 0x0000 }, { 0x2e74, 0x0c07 },
++	{ 0x2e76, 0x0270 }, { 0x2e78, 0x0001 }, { 0x2e7a, 0x421f }, { 0x2e7c, 0x7606 },
++	{ 0x2e7e, 0x4fc2 }, { 0x2e80, 0x0188 }, { 0x2e82, 0x4130 }, { 0x2e84, 0xdf02 },
++	{ 0x2e86, 0x3ffe }, { 0x2e88, 0x430e }, { 0x2e8a, 0x930a }, { 0x2e8c, 0x2407 },
++	{ 0x2e8e, 0xc312 }, { 0x2e90, 0x100c }, { 0x2e92, 0x2801 }, { 0x2e94, 0x5a0e },
++	{ 0x2e96, 0x5a0a }, { 0x2e98, 0x930c }, { 0x2e9a, 0x23f7 }, { 0x2e9c, 0x4130 },
++	{ 0x2e9e, 0x430e }, { 0x2ea0, 0x430f }, { 0x2ea2, 0x3c08 }, { 0x2ea4, 0xc312 },
++	{ 0x2ea6, 0x100d }, { 0x2ea8, 0x100c }, { 0x2eaa, 0x2802 }, { 0x2eac, 0x5a0e },
++	{ 0x2eae, 0x6b0f }, { 0x2eb0, 0x5a0a }, { 0x2eb2, 0x6b0b }, { 0x2eb4, 0x930c },
++	{ 0x2eb6, 0x23f6 }, { 0x2eb8, 0x930d }, { 0x2eba, 0x23f4 }, { 0x2ebc, 0x4130 },
++	{ 0x2ebe, 0xee4e }, { 0x2ec0, 0x407b }, { 0x2ec2, 0x0009 }, { 0x2ec4, 0x3c05 },
++	{ 0x2ec6, 0x100d }, { 0x2ec8, 0x6e4e }, { 0x2eca, 0x9a4e }, { 0x2ecc, 0x2801 },
++	{ 0x2ece, 0x8a4e }, { 0x2ed0, 0x6c4c }, { 0x2ed2, 0x6d0d }, { 0x2ed4, 0x835b },
++	{ 0x2ed6, 0x23f7 }, { 0x2ed8, 0x4130 }, { 0x2eda, 0xef0f }, { 0x2edc, 0xee0e },
++	{ 0x2ede, 0x4039 }, { 0x2ee0, 0x0021 }, { 0x2ee2, 0x3c0a }, { 0x2ee4, 0x1008 },
++	{ 0x2ee6, 0x6e0e }, { 0x2ee8, 0x6f0f }, { 0x2eea, 0x9b0f }, { 0x2eec, 0x2805 },
++	{ 0x2eee, 0x2002 }, { 0x2ef0, 0x9a0e }, { 0x2ef2, 0x2802 }, { 0x2ef4, 0x8a0e },
++	{ 0x2ef6, 0x7b0f }, { 0x2ef8, 0x6c0c }, { 0x2efa, 0x6d0d }, { 0x2efc, 0x6808 },
++	{ 0x2efe, 0x8319 }, { 0x2f00, 0x23f1 }, { 0x2f02, 0x4130 }, { 0x2f04, 0x0000 },
++	{ 0x2ffe, 0xf000 }, { 0x3000, 0x00ae }, { 0x3002, 0x00ae }, { 0x3004, 0x00ae },
++	{ 0x3006, 0x00ae }, { 0x3008, 0x00ae }, { 0x4000, 0x0400 }, { 0x4002, 0x0400 },
++	{ 0x4004, 0x0c04 }, { 0x4006, 0x0c04 }, { 0x4008, 0x0c04 }, { 0x0b02, 0x0014 },
++	{ 0x0b04, 0x07c8 }, { 0x0b06, 0x5ed7 }, { 0x0b14, 0x360b }, { 0x0b16, 0x4a0b },
++	{ 0x0b18, 0x0000 }, { 0x0b1a, 0x1044 }, { 0x004c, 0x0100 }, { 0x000c, 0x0000 },
++	{ 0x0036, 0x0048 }, { 0x0038, 0x4800 }, { 0x0138, 0x0104 }, { 0x013a, 0x0100 },
++	{ 0x0c00, 0x3bc7 }, { 0x0c0e, 0x2500 }, { 0x0c10, 0x0510 }, { 0x0c16, 0x4040 },
++	{ 0x0c18, 0x4040 }, { 0x0c36, 0x0100 }, { 0x0902, 0x4101 }, { 0x090a, 0x03e4 },
++	{ 0x090c, 0x0020 }, { 0x090e, 0x0020 }, { 0x0910, 0x5d07 }, { 0x0912, 0x061e },
++	{ 0x0914, 0x0407 }, { 0x0916, 0x0d0a }, { 0x0918, 0x0e09 }, { 0x000e, 0x0000 },
++	{ 0x0014, 0x003f }, { 0x0010, 0x0050 }, { 0x0016, 0x008f }, { 0x0012, 0x00aa },
++	{ 0x0018, 0x0acd }, { 0x0020, 0x0700 }, { 0x0022, 0x0004 }, { 0x0028, 0x000b },
++	{ 0x0024, 0xfffa }, { 0x002a, 0xffff }, { 0x0026, 0x0016 }, { 0x002c, 0x07b1 },
++	{ 0x0034, 0x0700 }, { 0x0128, 0x0002 }, { 0x012a, 0x0000 }, { 0x012c, 0x0a20 },
++	{ 0x012e, 0x0798 }, { 0x0110, 0x0a20 }, { 0x0112, 0x0798 }, { 0x0006, 0x07c0 },
++	{ 0x0008, 0x0b40 }, { 0x000a, 0x0db0 }, { 0x003c, 0x0000 }, { 0x0000, 0x0000 },
++	{ 0x0500, 0x0000 }, { 0x0700, 0x0590 }, { 0x001e, 0x0101 }, { 0x0032, 0x0101 },
++	{ 0x0a02, 0x0100 }, { 0x0c12, 0x0100 }, { 0x0116, 0x0024 }, { 0x003a, 0x0000 },
++	{ 0x0508, 0x0100 }, { 0x050a, 0x0100 }, { 0x050c, 0x0100 }, { 0x050e, 0x0100 },
++	{ 0x0004, 0x0729 }, { 0x0a04, 0x011a },
++};
++
++struct hi544 {
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct device *dev;
++	struct regmap *regmap;
++	struct clk *mclk;
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *powerdown_gpio;
++	struct regulator *dovdd;	/* 1.8 V I/O (vddcammot on Z2) */
++	struct regulator *avdd;		/* 2.8 V analog (vddcama) */
++	struct regulator *dvdd;		/* 1.2 V core (vddcamd) */
++	struct v4l2_ctrl_handler ctrls;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_ctrl *pixel_rate;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *gain;
++	struct v4l2_ctrl *test_pattern;
++	bool prepared;
++};
++
++static inline struct hi544 *to_hi544(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct hi544, sd);
++}
++
++/* Exact Samsung Z2 power-on sequence (sensor_power_sharkl_j1minilte.c) */
++static int hi544_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct hi544 *hi = to_hi544(sd);
++	int ret;
++
++	gpiod_set_value_cansleep(hi->powerdown_gpio, 1);
++	gpiod_set_value_cansleep(hi->reset_gpio, 1);
++	usleep_range(1000, 1500);
++
++	ret = regulator_enable(hi->dovdd);
++	if (ret)
++		return ret;
++	usleep_range(1000, 1500);
++
++	ret = regulator_enable(hi->avdd);
++	if (ret)
++		goto err_dovdd;
++	usleep_range(1000, 1500);
++
++	ret = regulator_enable(hi->dvdd);
++	if (ret)
++		goto err_avdd;
++	usleep_range(1000, 1500);
++
++	gpiod_set_value_cansleep(hi->powerdown_gpio, 0);
++	usleep_range(1000, 1500);
++
++	ret = clk_prepare_enable(hi->mclk);
++	if (ret)
++		goto err_dvdd;
++	msleep(12);
++
++	gpiod_set_value_cansleep(hi->reset_gpio, 0);
++	usleep_range(5000, 6000);
++	return 0;
++
++err_dvdd:
++	gpiod_set_value_cansleep(hi->powerdown_gpio, 1);
++	regulator_disable(hi->dvdd);
++err_avdd:
++	regulator_disable(hi->avdd);
++err_dovdd:
++	regulator_disable(hi->dovdd);
++	return ret;
++}
++
++static int hi544_power_off(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct hi544 *hi = to_hi544(sd);
++
++	hi->prepared = false;
++
++	gpiod_set_value_cansleep(hi->reset_gpio, 1);
++	msleep(12);
++
++	clk_disable_unprepare(hi->mclk);
++	usleep_range(1000, 1500);
++
++	gpiod_set_value_cansleep(hi->powerdown_gpio, 1);
++	usleep_range(1000, 1500);
++
++	regulator_disable(hi->dvdd);
++	usleep_range(1000, 1500);
++
++	regulator_disable(hi->avdd);
++	usleep_range(1000, 1500);
++
++	regulator_disable(hi->dovdd);
++	usleep_range(1000, 1500);
++	return 0;
++}
++
++static int hi544_load_init(struct hi544 *hi)
++{
++	size_t i;
++	int ret = 0;
++
++	for (i = 0; i < ARRAY_SIZE(hi544_init_regs); i++) {
++		cci_write(hi->regmap, CCI_REG16(hi544_init_regs[i].addr),
++			  hi544_init_regs[i].val, &ret);
++		if (ret) {
++			dev_err(hi->dev, "init write %zu (%#06x=%#06x) failed: %d\n",
++				i, hi544_init_regs[i].addr,
++				hi544_init_regs[i].val, ret);
++			return ret;
++		}
++	}
++	return 0;
++}
++
++static void hi544_fill_fmt(struct v4l2_mbus_framefmt *fmt)
++{
++	fmt->width = HI544_WIDTH;
++	fmt->height = HI544_HEIGHT;
++	fmt->code = MEDIA_BUS_FMT_SBGGR10_1X10;
++	fmt->field = V4L2_FIELD_NONE;
++	fmt->colorspace = V4L2_COLORSPACE_RAW;
++	fmt->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	fmt->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	fmt->xfer_func = V4L2_XFER_FUNC_NONE;
++}
++
++static int hi544_init_state(struct v4l2_subdev *sd,
++			    struct v4l2_subdev_state *state)
++{
++	hi544_fill_fmt(v4l2_subdev_state_get_format(state, 0));
++	return 0;
++}
++
++static int hi544_enum_mbus_code(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state,
++				struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index)
++		return -EINVAL;
++	code->code = MEDIA_BUS_FMT_SBGGR10_1X10;
++	return 0;
++}
++
++static int hi544_enum_frame_size(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state,
++				 struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->index || fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
++		return -EINVAL;
++	fse->min_width = fse->max_width = HI544_WIDTH;
++	fse->min_height = fse->max_height = HI544_HEIGHT;
++	return 0;
++}
++
++static int hi544_set_fmt(struct v4l2_subdev *sd,
++			 struct v4l2_subdev_state *state,
++			 struct v4l2_subdev_format *format)
++{
++	hi544_fill_fmt(&format->format);
++	*v4l2_subdev_state_get_format(state, 0) = format->format;
++	return 0;
++}
++
++static int hi544_get_selection(struct v4l2_subdev *sd,
++			       struct v4l2_subdev_state *state,
++			       struct v4l2_subdev_selection *sel)
++{
++	switch (sel->target) {
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		sel->r.left = 0;
++		sel->r.top = 0;
++		sel->r.width = HI544_WIDTH;
++		sel->r.height = HI544_HEIGHT;
++		return 0;
++	}
++	return -EINVAL;
++}
++
++static int hi544_g_skip_frames(struct v4l2_subdev *sd, u32 *frames)
++{
++	*frames = 2;
++	return 0;
++}
++
++static int hi544_prepare(struct hi544 *hi)
++{
++	int ret;
++
++	if (hi->prepared)
++		return 0;
++
++	ret = pm_runtime_resume_and_get(hi->dev);
++	if (ret)
++		return ret;
++
++	ret = hi544_load_init(hi);
++	if (!ret)
++		ret = __v4l2_ctrl_handler_setup(&hi->ctrls);
++	if (ret) {
++		pm_runtime_put(hi->dev);
++		return ret;
++	}
++
++	hi->prepared = true;
++	return 0;
++}
++
++static int hi544_pre_streamon(struct v4l2_subdev *sd, u32 flags)
++{
++	struct hi544 *hi = to_hi544(sd);
++	int ret;
++
++	mutex_lock(hi->ctrls.lock);
++	ret = hi544_prepare(hi);
++	mutex_unlock(hi->ctrls.lock);
++	return ret;
++}
++
++static int hi544_post_streamoff(struct v4l2_subdev *sd)
++{
++	struct hi544 *hi = to_hi544(sd);
++
++	if (hi->prepared) {
++		hi->prepared = false;
++		pm_runtime_put_autosuspend(hi->dev);
++	}
++	return 0;
++}
++
++static int hi544_enable_streams(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *state, u32 pad,
++				u64 streams_mask)
++{
++	struct hi544 *hi = to_hi544(sd);
++	int ret;
++
++	ret = hi544_prepare(hi);
++	if (ret)
++		return ret;
++	return cci_write(hi->regmap, HI544_REG_STREAM, HI544_STREAM_ON, NULL);
++}
++
++static int hi544_disable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct hi544 *hi = to_hi544(sd);
++	int ret;
++
++	ret = cci_write(hi->regmap, HI544_REG_STREAM, HI544_STREAM_OFF, NULL);
++	msleep(100);
++	return ret;
++}
++
++static int hi544_s_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct hi544 *hi = container_of(ctrl->handler, struct hi544, ctrls);
++	int ret = 0;
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		u32 max_exp = HI544_HEIGHT + ctrl->val - HI544_EXPOSURE_MARGIN;
++
++		__v4l2_ctrl_modify_range(hi->exposure, HI544_EXPOSURE_MIN,
++					 max_exp, 1,
++					 min_t(u32, hi->exposure->val, max_exp));
++	}
++
++	if (!pm_runtime_get_if_in_use(hi->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_VBLANK: {
++		u32 vts = (HI544_HEIGHT + ctrl->val + 1) & ~1U;
++
++		cci_write(hi->regmap, HI544_REG_GROUP_HOLD, 0x0100, &ret);
++		cci_write(hi->regmap, HI544_REG_VTS, vts, &ret);
++		cci_write(hi->regmap, HI544_REG_GROUP_HOLD, 0x0000, &ret);
++		break;
++	}
++	case V4L2_CID_EXPOSURE:
++		cci_write(hi->regmap, HI544_REG_GROUP_HOLD, 0x0100, &ret);
++		cci_write(hi->regmap, HI544_REG_EXPOSURE, ctrl->val, &ret);
++		cci_write(hi->regmap, HI544_REG_GROUP_HOLD, 0x0000, &ret);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN: {
++		u16 gain_reg = ((ctrl->val - HI544_GAIN_MIN) & 0xff) << 8;
++
++		cci_write(hi->regmap, HI544_REG_GROUP_HOLD, 0x0100, &ret);
++		cci_write(hi->regmap, HI544_REG_ANALOG_GAIN, gain_reg, &ret);
++		cci_write(hi->regmap, HI544_REG_GROUP_HOLD, 0x0000, &ret);
++		break;
++	}
++	case V4L2_CID_TEST_PATTERN:
++		if (ctrl->val) {
++			cci_write(hi->regmap, HI544_REG_ISP_EN,
++				  HI544_ISP_EN_DEFAULT | HI544_ISP_EN_TPG, &ret);
++			cci_write(hi->regmap, HI544_REG_TEST_PATTERN,
++				  ctrl->val, &ret);
++		} else {
++			cci_write(hi->regmap, HI544_REG_TEST_PATTERN, 0, &ret);
++			cci_write(hi->regmap, HI544_REG_ISP_EN,
++				  HI544_ISP_EN_DEFAULT, &ret);
++		}
++		break;
++	default:
++		break;
++	}
++
++	pm_runtime_put(hi->dev);
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops hi544_ctrl_ops = {
++	.s_ctrl = hi544_s_ctrl,
++};
++
++static const struct v4l2_subdev_sensor_ops hi544_sensor_ops = {
++	.g_skip_frames = hi544_g_skip_frames,
++};
++
++static const struct v4l2_subdev_video_ops hi544_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++	.pre_streamon = hi544_pre_streamon,
++	.post_streamoff = hi544_post_streamoff,
++};
++
++static const struct v4l2_subdev_pad_ops hi544_pad_ops = {
++	.enum_mbus_code = hi544_enum_mbus_code,
++	.enum_frame_size = hi544_enum_frame_size,
++	.get_fmt = v4l2_subdev_get_fmt,
++	.set_fmt = hi544_set_fmt,
++	.get_selection = hi544_get_selection,
++	.enable_streams = hi544_enable_streams,
++	.disable_streams = hi544_disable_streams,
++};
++
++static const struct v4l2_subdev_ops hi544_subdev_ops = {
++	.sensor = &hi544_sensor_ops,
++	.video = &hi544_video_ops,
++	.pad = &hi544_pad_ops,
++};
++
++static const struct v4l2_subdev_internal_ops hi544_internal_ops = {
++	.init_state = hi544_init_state,
++};
++
++static int hi544_init_controls(struct hi544 *hi)
++{
++	struct v4l2_ctrl_handler *hdl = &hi->ctrls;
++	struct v4l2_fwnode_device_properties props;
++	u32 vblank_min = HI544_VTS_MIN - HI544_HEIGHT;
++	u32 vblank_max = HI544_VTS_MAX - HI544_HEIGHT;
++	int ret;
++
++	v4l2_ctrl_handler_init(hdl, 9);
++
++	hi->link_freq = v4l2_ctrl_new_int_menu(hdl, &hi544_ctrl_ops,
++					       V4L2_CID_LINK_FREQ,
++					       ARRAY_SIZE(hi544_link_freqs) - 1,
++					       0, hi544_link_freqs);
++	if (hi->link_freq)
++		hi->link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	hi->pixel_rate = v4l2_ctrl_new_std(hdl, &hi544_ctrl_ops,
++					   V4L2_CID_PIXEL_RATE,
++					   HI544_PIXEL_RATE, HI544_PIXEL_RATE,
++					   1, HI544_PIXEL_RATE);
++	if (hi->pixel_rate)
++		hi->pixel_rate->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	hi->hblank = v4l2_ctrl_new_std(hdl, &hi544_ctrl_ops, V4L2_CID_HBLANK,
++				       HI544_HTS - HI544_WIDTH,
++				       HI544_HTS - HI544_WIDTH, 1,
++				       HI544_HTS - HI544_WIDTH);
++	if (hi->hblank)
++		hi->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	hi->vblank = v4l2_ctrl_new_std(hdl, &hi544_ctrl_ops, V4L2_CID_VBLANK,
++				       vblank_min, vblank_max, 2, vblank_min);
++
++	hi->exposure = v4l2_ctrl_new_std(hdl, &hi544_ctrl_ops,
++					 V4L2_CID_EXPOSURE,
++					 HI544_EXPOSURE_MIN,
++					 HI544_VTS_MIN - HI544_EXPOSURE_MARGIN,
++					 1, HI544_EXPOSURE_DEF);
++
++	hi->gain = v4l2_ctrl_new_std(hdl, &hi544_ctrl_ops,
++				     V4L2_CID_ANALOGUE_GAIN,
++				     HI544_GAIN_MIN, HI544_GAIN_MAX, 1,
++				     HI544_GAIN_DEF);
++
++	hi->test_pattern = v4l2_ctrl_new_std_menu_items(hdl, &hi544_ctrl_ops,
++							V4L2_CID_TEST_PATTERN,
++							ARRAY_SIZE(hi544_test_pattern_menu) - 1,
++							0, 0,
++							hi544_test_pattern_menu);
++
++	ret = v4l2_fwnode_device_parse(hi->dev, &props);
++	if (!ret)
++		v4l2_ctrl_new_fwnode_properties(hdl, &hi544_ctrl_ops, &props);
++
++	if (hdl->error) {
++		ret = hdl->error;
++		v4l2_ctrl_handler_free(hdl);
++		return ret;
++	}
++	hi->sd.ctrl_handler = hdl;
++	return 0;
++}
++
++static int hi544_check_endpoint(struct hi544 *hi)
++{
++	struct v4l2_fwnode_endpoint ep = { .bus_type = V4L2_MBUS_CSI2_DPHY };
++	struct fwnode_handle *fw;
++	int ret;
++
++	fw = fwnode_graph_get_next_endpoint(dev_fwnode(hi->dev), NULL);
++	if (!fw)
++		return dev_err_probe(hi->dev, -EINVAL, "no endpoint\n");
++	ret = v4l2_fwnode_endpoint_alloc_parse(fw, &ep);
++	fwnode_handle_put(fw);
++	if (ret)
++		return dev_err_probe(hi->dev, ret, "bad endpoint\n");
++	if (ep.bus.mipi_csi2.num_data_lanes != HI544_LANES)
++		ret = dev_err_probe(hi->dev, -EINVAL, "two data lanes required\n");
++	v4l2_fwnode_endpoint_free(&ep);
++	return ret;
++}
++
++static int hi544_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct hi544 *hi;
++	u64 id = 0;
++	int ret;
++
++	hi = devm_kzalloc(dev, sizeof(*hi), GFP_KERNEL);
++	if (!hi)
++		return -ENOMEM;
++	hi->dev = dev;
++	v4l2_i2c_subdev_init(&hi->sd, client, &hi544_subdev_ops);
++	hi->sd.internal_ops = &hi544_internal_ops;
++
++	ret = hi544_check_endpoint(hi);
++	if (ret)
++		return ret;
++
++	hi->regmap = devm_cci_regmap_init_i2c(client, 16);
++	if (IS_ERR(hi->regmap))
++		return PTR_ERR(hi->regmap);
++
++	hi->mclk = devm_clk_get(dev, NULL);
++	if (IS_ERR(hi->mclk))
++		return dev_err_probe(dev, PTR_ERR(hi->mclk), "no mclk\n");
++	ret = clk_set_rate(hi->mclk, HI544_MCLK_HZ);
++	if (ret)
++		return dev_err_probe(dev, ret, "mclk rate\n");
++
++	hi->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(hi->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(hi->reset_gpio), "reset\n");
++	hi->powerdown_gpio = devm_gpiod_get(dev, "powerdown", GPIOD_OUT_HIGH);
++	if (IS_ERR(hi->powerdown_gpio))
++		return dev_err_probe(dev, PTR_ERR(hi->powerdown_gpio),
++				     "powerdown\n");
++
++	hi->dovdd = devm_regulator_get(dev, "dovdd");
++	if (IS_ERR(hi->dovdd))
++		return dev_err_probe(dev, PTR_ERR(hi->dovdd), "dovdd\n");
++	hi->avdd = devm_regulator_get(dev, "avdd");
++	if (IS_ERR(hi->avdd))
++		return dev_err_probe(dev, PTR_ERR(hi->avdd), "avdd\n");
++	hi->dvdd = devm_regulator_get(dev, "dvdd");
++	if (IS_ERR(hi->dvdd))
++		return dev_err_probe(dev, PTR_ERR(hi->dvdd), "dvdd\n");
++
++	ret = hi544_power_on(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "power on\n");
++
++	ret = cci_read(hi->regmap, HI544_REG_CHIP_ID, &id, NULL);
++	if (ret || id != HI544_CHIP_ID) {
++		ret = dev_err_probe(dev, ret ?: -ENODEV,
++				    "no HI544 sensor (id %#llx)\n", id);
++		goto err_power;
++	}
++
++	ret = hi544_init_controls(hi);
++	if (ret)
++		goto err_power;
++
++	hi->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	hi->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	hi->pad.flags = MEDIA_PAD_FL_SOURCE;
++	ret = media_entity_pads_init(&hi->sd.entity, 1, &hi->pad);
++	if (ret)
++		goto err_ctrls;
++
++	hi->sd.state_lock = hi->ctrls.lock;
++	ret = v4l2_subdev_init_finalize(&hi->sd);
++	if (ret)
++		goto err_entity;
++
++	pm_runtime_set_active(dev);
++	pm_runtime_get_noresume(dev);
++	pm_runtime_enable(dev);
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++
++	ret = v4l2_async_register_subdev_sensor(&hi->sd);
++	if (ret)
++		goto err_pm;
++
++	pm_runtime_put_autosuspend(dev);
++	dev_info(dev, "HI544 5MP sensor probed (id %#06llx)\n", id);
++	return 0;
++
++err_pm:
++	pm_runtime_disable(dev);
++	pm_runtime_set_suspended(dev);
++	pm_runtime_put_noidle(dev);
++	v4l2_subdev_cleanup(&hi->sd);
++err_entity:
++	media_entity_cleanup(&hi->sd.entity);
++err_ctrls:
++	v4l2_ctrl_handler_free(&hi->ctrls);
++err_power:
++	hi544_power_off(dev);
++	return ret;
++}
++
++static void hi544_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct hi544 *hi = to_hi544(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++	v4l2_ctrl_handler_free(&hi->ctrls);
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev))
++		hi544_power_off(&client->dev);
++	pm_runtime_set_suspended(&client->dev);
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(hi544_pm_ops, hi544_power_off,
++				 hi544_power_on, NULL);
++
++static const struct of_device_id hi544_of_match[] = {
++	{ .compatible = "hynix,hi544" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hi544_of_match);
++
++static struct i2c_driver hi544_driver = {
++	.driver = {
++		.name = "hi544",
++		.of_match_table = hi544_of_match,
++		.pm = pm_ptr(&hi544_pm_ops),
++	},
++	.probe = hi544_probe,
++	.remove = hi544_remove,
++};
++module_i2c_driver(hi544_driver);
++
++MODULE_DESCRIPTION("SK Hynix HI544 (SR544) 5MP RAW10 camera sensor driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/media/platform/sprd/sc7730-dcam.c b/drivers/media/platform/sprd/sc7730-dcam.c
+index ffa804822..bf4262d59 100644
+--- a/drivers/media/platform/sprd/sc7730-dcam.c
++++ b/drivers/media/platform/sprd/sc7730-dcam.c
+@@ -56,10 +56,17 @@
+ 
+ /* DCAM */
+ #define DCAM_CFG		0x00
++#define  CFG_CAP_TO_ISP		BIT(7)
+ #define  CFG_CSI2_IN		BIT(9)
+ #define DCAM_CONTROL		0x04
+ #define  CTL_CAP_FORCE_COPY	BIT(0)
+ #define  CTL_CAP_EN		BIT(2)
++/* path 0 (RAW / bypass) */
++#define PATH0_CFG		0x08
++#define  P0_OUT_FMT		GENMASK(3, 2)	/* 0 packed word, 1 loose half-word */
++#define PATH0_SRC_SIZE		0x0c
++#define PATH0_TRIM_START	0xb8
++#define PATH0_TRIM_SIZE		0xbc
+ /* path 1 at 0x10, path 2 at 0x24 */
+ #define PATH_CFG		0x00
+ #define  P_OUT_FMT		GENMASK(7, 6)	/* 0 YUV422, 1 YUV420, 2-plane */
+@@ -76,13 +83,17 @@
+ #define  INT_SN_LINE_ERR	BIT(10)
+ #define  INT_SN_FRAME_ERR	BIT(11)
+ #define  INT_MIPI_OV		BIT(14)
+-#define  INT_ALL		GENMASK(20, 0)
++#define  INT_ALL		GENMASK(24, 0)
+ #define ENDIAN_SEL		0x6c
++#define  ENDIAN_PATH0_MASK	GENMASK(5, 4)
+ #define  ENDIAN_AXI		(BIT(18) | BIT(19))
+ #define AHBM_STS		0x70
+ #define  AHBM_BUSY		BIT(0)
+ #define  AHBM_WR_ARBIT		BIT(8)
+ #define CAP_MIPI_CTRL		0x128
++#define  CAP_DATA_LOOSE		BIT(0)		/* 0 packed RAW10, 1 loose 16-bit */
++#define  CAP_SN_MODE		GENMASK(2, 1)	/* 0 YUV, 3 RAWRGB */
++#define  CAP_DATA_BITS		GENMASK(4, 3)	/* 0 8-bit, 1 10-bit, 2 12-bit */
+ #define  CAP_MULTI_FRAME	BIT(6)
+ #define  CAP_YUV_ORDER		GENMASK(8, 7)	/* 2 = UYVY */
+ #define CAP_MIPI_FRM_CTRL	0x12c
+@@ -117,6 +128,7 @@
+ /* MM AHB */
+ #define MM_AHB_EB		0x00
+ #define  EB_DCAM		BIT(0)
++#define  EB_CCIR		BIT(1)
+ #define  EB_CSI			BIT(4)
+ #define  EB_MM_CKG		BIT(6)
+ #define MM_AHB_RST		0x04
+@@ -133,6 +145,7 @@
+ #define  CSI2_PHY_SEL		GENMASK(5, 0)
+ #define  CSI2_PHY_A		0x0c
+ #define  CSI2_PHY_C		0x20
++#define  CSI2_SC9830_PHY_B	BIT(0)		/* 0 = PHY A, 1 = PHY B on scx35l */
+ 
+ /* MM clocks */
+ #define MM_CLK_AHB		0x20	/* 3 = 153.6 MHz */
+@@ -141,20 +154,30 @@
+ #define  SENSOR_MASK		0x703
+ #define MM_CLK_DCAM		0x2c	/* 2 = 256 MHz; 3 hangs the bus */
+ 
+-/* AON APB PWR_CTRL: D-PHY A power-down, shared with the USB PHY */
++/* AON APB PWR_CTRL: D-PHY power-down, shared with the USB PHY */
+ #define AON_PWR_CTRL		0x24
+ #define  PWR_CSI0_PHY_PD	BIT(10)
++/* SC9830i (VERSION3L): bits 13:12 = PHY A, bits 11:10 = PHY B */
++#define  PWR_SC9830_PHYA_FORCE	BIT(13)
++#define  PWR_SC9830_PHYA_AUTO	BIT(12)
++#define  PWR_SC9830_PHYB_FORCE	BIT(11)
++#define  PWR_SC9830_PHYB_AUTO	BIT(10)
+ 
+ #define DCAM_MCLK_HZ		24000000
+ #define DCAM_PATH1_MAX_WIDTH	2048	/* line buffer; path2: 4096 */
+ #define DCAM_MAX_WIDTH		4092	/* capture window */
+ #define DCAM_MAX_HEIGHT		4092
+ 
+-/* the two scaling paths, from the vendor sc8830g/dcam_drv.c */
++struct dcam_soc_data {
++	const char *model;
++	bool is_sc9830;
++};
++
++/* capture paths, from vendor sc8830g / tshark2 dcam_drv.c */
+ struct dcam_path {
+ 	unsigned int id;
+-	u32 regs;		/* PATH_CFG .. PATH_TRIM_SIZE */
+-	u32 addr_y, addr_uv;	/* FRM_ADDR1/2, FRM_ADDR4/5 */
++	u32 regs;		/* PATH_CFG .. PATH_TRIM_SIZE (path 1/2) */
++	u32 addr_y, addr_uv;	/* FRM_ADDR0, FRM_ADDR1/2, FRM_ADDR4/5 */
+ 	u32 cfg_en, cfg_src;	/* DCAM_CFG */
+ 	u32 force_copy, auto_copy, coef_force;	/* DCAM_CONTROL */
+ 	u32 endian_little;	/* ENDIAN_SEL Y and UV fields */
+@@ -164,6 +187,16 @@ struct dcam_path {
+ 	u32 coef;		/* scaler coefficient RAM */
+ };
+ 
++static const struct dcam_path dcam_path0 = {
++	.id = 0, .addr_y = 0x4c,
++	.cfg_en = BIT(0), .cfg_src = BIT(10),
++	.force_copy = BIT(8), .auto_copy = BIT(9),
++	.endian_little = BIT(4),
++	.ahbm_stop = BIT(3), .ahbm_busy = BIT(19),
++	.int_done = BIT(4), .int_ov = BIT(5), .int_sof = BIT(24),
++	.rst = BIT(7),
++};
++
+ static const struct dcam_path dcam_paths[] = {
+ 	{
+ 		.id = 1, .regs = 0x10, .addr_y = 0x50, .addr_uv = 0x54,
+@@ -194,8 +227,42 @@ static unsigned int path2_crop;
+ module_param(path2_crop, uint, 0644);
+ MODULE_PARM_DESC(path2_crop, "Lines trimmed off the bottom on path 2, scaler still bypassed (even)");
+ 
++static unsigned int raw_endian = 1;
++module_param(raw_endian, uint, 0644);
++MODULE_PARM_DESC(raw_endian, "Path 0 RAW endian mode (0=big, 1=little/default, 2=half-big, 3=half-little)");
++
+ enum { DCAM_PORT_PHY_A, DCAM_PORT_PHY_C, DCAM_NUM_PORTS };
+ 
++struct dcam_fmt_info {
++	u32 pixelformat;
++	u32 mbus_code;
++	bool is_raw;
++	bool is_loose;
++};
++
++static const struct dcam_fmt_info dcam_formats[] = {
++	{ V4L2_PIX_FMT_NV12,     MEDIA_BUS_FMT_UYVY8_1X16,   false, false },
++	{ V4L2_PIX_FMT_NV16,     MEDIA_BUS_FMT_UYVY8_1X16,   false, false },
++	{ V4L2_PIX_FMT_SGRBG10P, MEDIA_BUS_FMT_SGRBG10_1X10, true,  false },
++	{ V4L2_PIX_FMT_SRGGB10P, MEDIA_BUS_FMT_SRGGB10_1X10, true,  false },
++	{ V4L2_PIX_FMT_SBGGR10P, MEDIA_BUS_FMT_SBGGR10_1X10, true,  false },
++	{ V4L2_PIX_FMT_SGBRG10P, MEDIA_BUS_FMT_SGBRG10_1X10, true,  false },
++	{ V4L2_PIX_FMT_SGRBG10,  MEDIA_BUS_FMT_SGRBG10_1X10, true,  true  },
++	{ V4L2_PIX_FMT_SRGGB10,  MEDIA_BUS_FMT_SRGGB10_1X10, true,  true  },
++	{ V4L2_PIX_FMT_SBGGR10,  MEDIA_BUS_FMT_SBGGR10_1X10, true,  true  },
++	{ V4L2_PIX_FMT_SGBRG10,  MEDIA_BUS_FMT_SGBRG10_1X10, true,  true  },
++};
++
++static const struct dcam_fmt_info *dcam_find_fmt(u32 pixelformat)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(dcam_formats); i++)
++		if (dcam_formats[i].pixelformat == pixelformat)
++			return &dcam_formats[i];
++	return NULL;
++}
++
+ struct dcam_buf {
+ 	struct vb2_v4l2_buffer vb;
+ 	struct list_head list;
+@@ -209,6 +276,7 @@ struct dcam_sensor {
+ 
+ struct dcam {
+ 	struct device *dev;
++	const struct dcam_soc_data *soc;
+ 	void __iomem *base;
+ 	void __iomem *csi;
+ 	struct regmap *mmahb;
+@@ -302,13 +370,19 @@ static int dcam_mclk_enable(struct clk_hw *hw)
+ 	struct dcam *d = to_dcam_mclk(hw);
+ 
+ 	dcam_rmw(d->mmclk + MM_CLK_SENSOR, SENSOR_MASK, SENSOR_48M_DIV2);
++	if (d->soc->is_sc9830)
++		regmap_update_bits(d->mmahb, MM_AHB_EB, EB_CCIR, EB_CCIR);
+ 	regmap_update_bits(d->mmahb, MM_GEN_CKG, CKG_SENSOR, CKG_SENSOR);
+ 	return 0;
+ }
+ 
+ static void dcam_mclk_disable(struct clk_hw *hw)
+ {
+-	regmap_update_bits(to_dcam_mclk(hw)->mmahb, MM_GEN_CKG, CKG_SENSOR, 0);
++	struct dcam *d = to_dcam_mclk(hw);
++
++	regmap_update_bits(d->mmahb, MM_GEN_CKG, CKG_SENSOR, 0);
++	if (d->soc->is_sc9830)
++		regmap_update_bits(d->mmahb, MM_AHB_EB, EB_CCIR, 0);
+ }
+ 
+ static unsigned long dcam_mclk_recalc_rate(struct clk_hw *hw,
+@@ -342,15 +416,45 @@ static const struct clk_ops dcam_mclk_ops = {
+ 
+ /* --- CSI-2 host and D-PHY -------------------------------------------- */
+ 
+-/* vendor csi_drv.c table, lane rate in Mbit/s */
++/* vendor csi_driver.c table, lane rate in Mbit/s */
+ static const struct {
+ 	unsigned int min, max;
+ 	u8 hsfreqrange, settle;
+ } dcam_dphy_ranges[] = {
+-	{ 180, 200, 0x22, 9 },
+-	{ 270, 300, 0x14, 13 },
+-	{ 330, 360, 0x15, 17 },
+-	{ 360, 400, 0x25, 17 },
++	{   80,   90, 0x00,  4 },
++	{   90,  100, 0x10,  4 },
++	{  100,  110, 0x20,  4 },
++	{  110,  130, 0x01,  6 },
++	{  130,  140, 0x11,  6 },
++	{  140,  150, 0x21,  6 },
++	{  150,  170, 0x02,  9 },
++	{  170,  180, 0x12,  9 },
++	{  180,  200, 0x22,  9 },
++	{  200,  220, 0x03, 10 },
++	{  220,  240, 0x13, 10 },
++	{  240,  250, 0x23, 10 },
++	{  250,  270, 0x04, 13 },
++	{  270,  300, 0x14, 13 },
++	{  300,  330, 0x05, 17 },
++	{  330,  360, 0x15, 17 },
++	{  360,  400, 0x25, 17 },
++	{  400,  450, 0x06, 25 },
++	{  450,  500, 0x16, 26 },
++	{  500,  550, 0x07, 28 },
++	{  550,  600, 0x17, 28 },
++	{  600,  650, 0x08, 33 },
++	{  650,  700, 0x18, 33 },
++	{  700,  750, 0x09, 38 },
++	{  750,  800, 0x19, 38 },
++	{  800,  850, 0x29, 38 },
++	{  850,  900, 0x39, 38 },
++	{  900,  950, 0x0a, 52 },
++	{  950, 1000, 0x1a, 52 },
++	{ 1000, 1050, 0x2a, 52 },
++	{ 1050, 1100, 0x3a, 52 },
++	{ 1100, 1150, 0x0b, 68 },
++	{ 1150, 1200, 0x1b, 68 },
++	{ 1200, 1250, 0x2b, 68 },
+ };
+ 
+ static void dcam_dphy_write(struct dcam *d, u8 code, u8 data)
+@@ -373,6 +477,7 @@ static void dcam_dphy_write(struct dcam *d, u8 code, u8 data)
+ static int dcam_csi_start(struct dcam *d, struct dcam_sensor *s, s64 link_freq)
+ {
+ 	unsigned int mbps = div_u64(link_freq * 2, 1000000), i;
++	u8 settle;
+ 	u32 version;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(dcam_dphy_ranges); i++)
+@@ -383,6 +488,21 @@ static int dcam_csi_start(struct dcam *d, struct dcam_sensor *s, s64 link_freq)
+ 		dev_err(d->dev, "no D-PHY settings for %u Mbit/s\n", mbps);
+ 		return -EINVAL;
+ 	}
++	settle = dcam_dphy_ranges[i].settle;
++	if (d->soc->is_sc9830 && mbps >= 400 && mbps < 500)
++		settle = 23;
++
++	if (d->soc->is_sc9830) {
++		if (s->port == DCAM_PORT_PHY_A) {
++			dcam_rmw(d->aon + AON_PWR_CTRL, PWR_SC9830_PHYA_FORCE, 0);
++			udelay(500);
++			dcam_rmw(d->aon + AON_PWR_CTRL, PWR_SC9830_PHYA_AUTO, 0);
++		} else {
++			dcam_rmw(d->aon + AON_PWR_CTRL, PWR_SC9830_PHYB_FORCE, 0);
++			udelay(500);
++			dcam_rmw(d->aon + AON_PWR_CTRL, PWR_SC9830_PHYB_AUTO, 0);
++		}
++	}
+ 
+ 	regmap_update_bits(d->mmahb, MM_AHB_RST, RST_CSI, RST_CSI);
+ 	udelay(1);
+@@ -393,7 +513,10 @@ static int dcam_csi_start(struct dcam *d, struct dcam_sensor *s, s64 link_freq)
+ 		return -ENODEV;
+ 	}
+ 
+-	if (s->port == DCAM_PORT_PHY_A) {
++	if (d->soc->is_sc9830) {
++		regmap_update_bits(d->mmahb, MM_CSI2_CTRL, CSI2_SC9830_PHY_B,
++				   s->port == DCAM_PORT_PHY_A ? 0 : CSI2_SC9830_PHY_B);
++	} else if (s->port == DCAM_PORT_PHY_A) {
+ 		dcam_rmw(d->aon + AON_PWR_CTRL, PWR_CSI0_PHY_PD, 0);
+ 		regmap_update_bits(d->mmahb, MM_CSI2_CTRL, CSI2_PHY_SEL, CSI2_PHY_A);
+ 	} else {
+@@ -408,7 +531,7 @@ static int dcam_csi_start(struct dcam *d, struct dcam_sensor *s, s64 link_freq)
+ 	udelay(1);
+ 	dcam_dphy_write(d, 0x34, 0x14);
+ 	dcam_dphy_write(d, 0x44, dcam_dphy_ranges[i].hsfreqrange << 1);
+-	dcam_dphy_write(d, 0x75, 0x80 | dcam_dphy_ranges[i].settle);
++	dcam_dphy_write(d, 0x75, 0x80 | settle);
+ 	dcam_dphy_write(d, 0x54, 0x14);
+ 	dcam_dphy_write(d, 0x64, 0x14);
+ 	dcam_dphy_write(d, 0x74, 0x14);
+@@ -441,8 +564,16 @@ static void dcam_csi_stop(struct dcam *d, struct dcam_sensor *s)
+ 	writel(0, d->csi + CSI_RESETN);
+ 	writel(0, d->csi + CSI_DPHY_RSTZ);
+ 	writel(0, d->csi + CSI_PHY_SHUTDOWNZ);
+-	if (s->port == DCAM_PORT_PHY_A)
++	if (d->soc->is_sc9830) {
++		if (s->port == DCAM_PORT_PHY_A)
++			dcam_rmw(d->aon + AON_PWR_CTRL, 0,
++				 PWR_SC9830_PHYA_FORCE | PWR_SC9830_PHYA_AUTO);
++		else
++			dcam_rmw(d->aon + AON_PWR_CTRL, 0,
++				 PWR_SC9830_PHYB_FORCE | PWR_SC9830_PHYB_AUTO);
++	} else if (s->port == DCAM_PORT_PHY_A) {
+ 		dcam_rmw(d->aon + AON_PWR_CTRL, 0, PWR_CSI0_PHY_PD);
++	}
+ }
+ 
+ /* --- DCAM ------------------------------------------------------------- */
+@@ -450,12 +581,17 @@ static void dcam_csi_stop(struct dcam *d, struct dcam_sensor *s)
+ static void dcam_set_addr(struct dcam *d, dma_addr_t addr)
+ {
+ 	writel(addr, d->base + d->path->addr_y);
+-	writel(addr + d->fmt.width * d->fmt.height,
+-	       d->base + d->path->addr_uv);
++	if (d->path->addr_uv)
++		writel(addr + d->fmt.width * d->fmt.height,
++		       d->base + d->path->addr_uv);
+ }
+ 
+ static const struct dcam_path *dcam_pick_path(struct dcam *d)
+ {
++	const struct dcam_fmt_info *info = dcam_find_fmt(d->fmt.pixelformat);
++
++	if (info && info->is_raw)
++		return &dcam_path0;
+ 	if (path_sel == 1 || path_sel == 2)
+ 		return &dcam_paths[path_sel - 1];
+ 	return &dcam_paths[d->fmt.width > DCAM_PATH1_MAX_WIDTH];
+@@ -530,7 +666,7 @@ static void dcam_load_coef(struct dcam *d, u32 off, const u32 *coef,
+ static void dcam_hw_start(struct dcam *d)
+ {
+ 	const struct dcam_path *p = d->path;
+-	void __iomem *regs = d->base + p->regs;
++	const struct dcam_fmt_info *info = dcam_find_fmt(d->fmt.pixelformat);
+ 	u32 size = d->fmt.width | d->fmt.height << 16;
+ 	u32 out = size;
+ 	unsigned long flags;
+@@ -543,9 +679,18 @@ static void dcam_hw_start(struct dcam *d)
+ 	writel(INT_ALL, d->base + INT_CLR);
+ 
+ 	/* the path's source is the capture block (0), not the ISP */
+-	dcam_rmw(d->base + DCAM_CFG, p->cfg_src, CFG_CSI2_IN);
+-	writel(CAP_MULTI_FRAME | FIELD_PREP(CAP_YUV_ORDER, 2),
+-	       d->base + CAP_MIPI_CTRL);
++	dcam_rmw(d->base + DCAM_CFG, p->cfg_src | CFG_CAP_TO_ISP, CFG_CSI2_IN);
++	if (p->id == 0) {
++		bool loose = info && info->is_loose;
++
++		writel(CAP_MULTI_FRAME | FIELD_PREP(CAP_DATA_BITS, 1) |
++		       FIELD_PREP(CAP_SN_MODE, 3) |
++		       (loose ? CAP_DATA_LOOSE : 0),
++		       d->base + CAP_MIPI_CTRL);
++	} else {
++		writel(CAP_MULTI_FRAME | FIELD_PREP(CAP_YUV_ORDER, 2),
++		       d->base + CAP_MIPI_CTRL);
++	}
+ 	writel(FIELD_PREP(CAP_PRE_SKIP, d->skip) | CAP_CLR_COUNT,
+ 	       d->base + CAP_MIPI_FRM_CTRL);
+ 	writel(0, d->base + CAP_MIPI_START);
+@@ -553,28 +698,46 @@ static void dcam_hw_start(struct dcam *d)
+ 	       d->base + CAP_MIPI_END);
+ 	writel(0, d->base + CAP_MIPI_IMG_DECI);
+ 
+-	/* trim = destination keeps the scale at 1:1 */
+-	if (p->id == 2 && path2_crop && path2_crop < d->fmt.height / 2)
+-		out = d->fmt.width | (d->fmt.height - (path2_crop & ~1)) << 16;
+-	writel(size, regs + PATH_SRC_SIZE);
+-	writel(0, regs + PATH_TRIM_START);
+-	writel(out, regs + PATH_TRIM_SIZE);
+-	writel(out, regs + PATH_DST_SIZE);
+-	if (d->fmt.pixelformat == V4L2_PIX_FMT_NV12) {
+-		/* the scaler at 1:1 does the 4:2:0 chroma decimation */
+-		dcam_load_coef(d, p->coef + SC_COEF_H, dcam_sc_coef_h,
+-			       ARRAY_SIZE(dcam_sc_coef_h));
+-		dcam_load_coef(d, p->coef + SC_COEF_V, dcam_sc_coef_v,
+-			       ARRAY_SIZE(dcam_sc_coef_v));
+-		dcam_load_coef(d, p->coef + SC_COEF_VC, dcam_sc_coef_vc,
+-			       ARRAY_SIZE(dcam_sc_coef_vc));
+-		writel(FIELD_PREP(P_OUT_FMT, 1) |
+-		       FIELD_PREP(P_UV_TAP, DCAM_SC_TAP) |
+-		       FIELD_PREP(P_Y_TAP, DCAM_SC_TAP), regs + PATH_CFG);
++	if (p->id == 0) {
++		bool loose = info && info->is_loose;
++
++		writel(size, d->base + PATH0_SRC_SIZE);
++		writel(0, d->base + PATH0_TRIM_START);
++		writel(size, d->base + PATH0_TRIM_SIZE);
++		writel(FIELD_PREP(P0_OUT_FMT, loose ? 1 : 0),
++		       d->base + PATH0_CFG);
++		dcam_rmw(d->base + ENDIAN_SEL, ENDIAN_PATH0_MASK,
++			 FIELD_PREP(ENDIAN_PATH0_MASK, raw_endian & 3) |
++			 ENDIAN_AXI);
+ 	} else {
+-		writel(P_SCALER_BYPASS, regs + PATH_CFG);
++		void __iomem *regs = d->base + p->regs;
++
++		/* trim = destination keeps the scale at 1:1 */
++		if (p->id == 2 && path2_crop && path2_crop < d->fmt.height / 2)
++			out = d->fmt.width |
++			      (d->fmt.height - (path2_crop & ~1)) << 16;
++		writel(size, regs + PATH_SRC_SIZE);
++		writel(0, regs + PATH_TRIM_START);
++		writel(out, regs + PATH_TRIM_SIZE);
++		writel(out, regs + PATH_DST_SIZE);
++		if (d->fmt.pixelformat == V4L2_PIX_FMT_NV12) {
++			/* the scaler at 1:1 does the 4:2:0 chroma decimation */
++			dcam_load_coef(d, p->coef + SC_COEF_H, dcam_sc_coef_h,
++				       ARRAY_SIZE(dcam_sc_coef_h));
++			dcam_load_coef(d, p->coef + SC_COEF_V, dcam_sc_coef_v,
++				       ARRAY_SIZE(dcam_sc_coef_v));
++			dcam_load_coef(d, p->coef + SC_COEF_VC, dcam_sc_coef_vc,
++				       ARRAY_SIZE(dcam_sc_coef_vc));
++			writel(FIELD_PREP(P_OUT_FMT, 1) |
++			       FIELD_PREP(P_UV_TAP, DCAM_SC_TAP) |
++			       FIELD_PREP(P_Y_TAP, DCAM_SC_TAP),
++			       regs + PATH_CFG);
++		} else {
++			writel(P_SCALER_BYPASS, regs + PATH_CFG);
++		}
++		dcam_rmw(d->base + ENDIAN_SEL, 0,
++			 p->endian_little | ENDIAN_AXI);
+ 	}
+-	dcam_rmw(d->base + ENDIAN_SEL, 0, p->endian_little | ENDIAN_AXI);
+ 
+ 	spin_lock_irqsave(&d->qlock, flags);
+ 	d->cur = dcam_take_buf(d);
+@@ -588,7 +751,9 @@ static void dcam_hw_start(struct dcam *d)
+ 	writel(p->int_done | p->int_sof | d->int_errors, d->base + INT_MASK);
+ 	enable_irq(d->irq);
+ 	dcam_rmw(d->base + AHBM_STS, 0, AHBM_WR_ARBIT);
+-	dcam_rmw(d->base + DCAM_CONTROL, 0, p->force_copy | p->coef_force);
++	dcam_rmw(d->base + DCAM_CONTROL, 0,
++		 p->force_copy | p->coef_force |
++		 (p->id == 0 ? p->auto_copy : 0));
+ 	dcam_rmw(d->base + DCAM_CFG, 0, p->cfg_en);
+ 	dcam_rmw(d->base + DCAM_CONTROL, 0, CTL_CAP_FORCE_COPY);
+ 	dcam_rmw(d->base + DCAM_CONTROL, 0, CTL_CAP_EN);
+@@ -610,6 +775,7 @@ static void dcam_hw_stop(struct dcam *d)
+ 	regmap_update_bits(d->mmahb, MM_AHB_RST, p->rst, p->rst);
+ 	udelay(1);
+ 	regmap_update_bits(d->mmahb, MM_AHB_RST, p->rst, 0);
++	dcam_rmw(d->base + AHBM_STS, p->ahbm_stop, 0);
+ 	writel(INT_ALL, d->base + INT_CLR);
+ 	disable_irq(d->irq);
+ }
+@@ -636,8 +802,9 @@ static irqreturn_t dcam_irq(int irq, void *data)
+ 	spin_lock(&d->qlock);
+ 	if (sts & d->int_errors) {
+ 		if (!d->errors++)
+-			dev_warn(d->dev, "capture error %#x, CSI ERR1 %#x\n",
+-				 sts, readl(d->csi + CSI_ERR1));
++			dev_warn(d->dev, "capture error %#x, CSI ERR1 %#x ERR2 %#x\n",
++				 sts, readl(d->csi + CSI_ERR1),
++				 readl(d->csi + CSI_ERR2));
+ 	}
+ 	/* the frame in cur is complete */
+ 	if (sts & p->int_done) {
+@@ -725,21 +892,24 @@ static void dcam_return_bufs(struct dcam *d, enum vb2_buffer_state state)
+ /* the sensor format must match the video node */
+ static int dcam_check_format(struct dcam *d, struct dcam_sensor *s)
+ {
++	const struct dcam_fmt_info *info = dcam_find_fmt(d->fmt.pixelformat);
+ 	struct v4l2_subdev_format fmt = { .which = V4L2_SUBDEV_FORMAT_ACTIVE };
+ 	struct media_pad *pad;
+ 	int ret;
+ 
++	if (!info)
++		return -EINVAL;
+ 	pad = media_pad_remote_pad_first(&d->pad);
+ 	fmt.pad = pad->index;
+ 	ret = v4l2_subdev_call_state_active(s->sd, pad, get_fmt, &fmt);
+ 	if (ret)
+ 		return ret;
+-	if (fmt.format.code != MEDIA_BUS_FMT_UYVY8_1X16 ||
++	if (fmt.format.code != info->mbus_code ||
+ 	    fmt.format.width != d->fmt.width ||
+ 	    fmt.format.height != d->fmt.height) {
+-		dev_dbg(d->dev, "sensor %ux%u %#x, video node %ux%u\n",
++		dev_dbg(d->dev, "sensor %ux%u %#x, video node %ux%u (need %#x)\n",
+ 			fmt.format.width, fmt.format.height, fmt.format.code,
+-			d->fmt.width, d->fmt.height);
++			d->fmt.width, d->fmt.height, info->mbus_code);
+ 		return -EPIPE;
+ 	}
+ 	return 0;
+@@ -794,7 +964,12 @@ static int dcam_start_streaming(struct vb2_queue *q, unsigned int count)
+ 	if (ret && ret != -ENOIOCTLCMD)
+ 		goto err_pm;
+ 
+-	link_freq = v4l2_get_link_freq(remote, 16, 2 * s->lanes);
++	{
++		const struct dcam_fmt_info *info = dcam_find_fmt(d->fmt.pixelformat);
++		unsigned int bpp = (info && info->is_raw) ? 10 : 16;
++
++		link_freq = v4l2_get_link_freq(remote, bpp, 2 * s->lanes);
++	}
+ 	if (link_freq < 0) {
+ 		ret = link_freq;
+ 		goto err_post;
+@@ -872,58 +1047,66 @@ static const struct vb2_ops dcam_vb2_ops = {
+ 
+ /* --- video node -------------------------------------------------------- */
+ 
+-/*
+- * path1 output: Y plane plus CbCr plane, 4:2:0 or 4:2:2. With the scaler
+- * bypassed the vendor only uses 4:2:2; 4:2:0 works as well (the DMA
+- * writes exactly w * h * 3 / 2 bytes) and is what most user space
+- * handles (GStreamer's videocrop in camerabin knows no NV16), so it
+- * comes first.
+- */
+-static const u32 dcam_formats[] = { V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_NV16 };
+-
+ static bool dcam_format_valid(u32 pixelformat)
+ {
+-	unsigned int i;
+-
+-	for (i = 0; i < ARRAY_SIZE(dcam_formats); i++)
+-		if (dcam_formats[i] == pixelformat)
+-			return true;
+-	return false;
++	return dcam_find_fmt(pixelformat) != NULL;
+ }
+ 
+ static void dcam_fill_fmt(struct v4l2_pix_format *f)
+ {
+-	if (!dcam_format_valid(f->pixelformat))
+-		f->pixelformat = dcam_formats[0];
++	const struct dcam_fmt_info *info = dcam_find_fmt(f->pixelformat);
++
++	if (!info) {
++		info = &dcam_formats[0];
++		f->pixelformat = info->pixelformat;
++	}
+ 	f->width = clamp(ALIGN(f->width, 4), 16U, (u32)DCAM_MAX_WIDTH);
+ 	f->height = clamp(ALIGN(f->height, 2), 16U, (u32)DCAM_MAX_HEIGHT);
+ 	f->field = V4L2_FIELD_NONE;
+-	f->bytesperline = f->width;
+-	f->sizeimage = f->width * f->height;
+-	f->sizeimage += f->pixelformat == V4L2_PIX_FMT_NV12 ? f->sizeimage / 2 :
+-							       f->sizeimage;
+-	f->colorspace = V4L2_COLORSPACE_SRGB;
+-	f->ycbcr_enc = V4L2_YCBCR_ENC_601;
+-	f->quantization = V4L2_QUANTIZATION_FULL_RANGE;
+-	f->xfer_func = V4L2_XFER_FUNC_SRGB;
++	if (info->is_raw) {
++		f->bytesperline = info->is_loose ? f->width * 2 :
++						   (f->width * 5) / 4;
++		f->sizeimage = f->bytesperline * f->height;
++		f->colorspace = V4L2_COLORSPACE_RAW;
++		f->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++		f->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++		f->xfer_func = V4L2_XFER_FUNC_NONE;
++	} else {
++		f->bytesperline = f->width;
++		f->sizeimage = f->width * f->height;
++		f->sizeimage += f->pixelformat == V4L2_PIX_FMT_NV12 ?
++				f->sizeimage / 2 : f->sizeimage;
++		f->colorspace = V4L2_COLORSPACE_SRGB;
++		f->ycbcr_enc = V4L2_YCBCR_ENC_601;
++		f->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++		f->xfer_func = V4L2_XFER_FUNC_SRGB;
++	}
+ }
+ 
+ static int dcam_querycap(struct file *file, void *priv,
+ 			 struct v4l2_capability *cap)
+ {
++	struct dcam *d = video_drvdata(file);
++
+ 	strscpy(cap->driver, "sc7730-dcam", sizeof(cap->driver));
+-	strscpy(cap->card, "SC7730 DCAM", sizeof(cap->card));
++	strscpy(cap->card, d->soc->model, sizeof(cap->card));
+ 	return 0;
+ }
+ 
+ static int dcam_enum_fmt(struct file *file, void *priv,
+ 			 struct v4l2_fmtdesc *f)
+ {
+-	if (f->index >= ARRAY_SIZE(dcam_formats) ||
+-	    (f->mbus_code && f->mbus_code != MEDIA_BUS_FMT_UYVY8_1X16))
+-		return -EINVAL;
+-	f->pixelformat = dcam_formats[f->index];
+-	return 0;
++	unsigned int i, n = 0;
++
++	for (i = 0; i < ARRAY_SIZE(dcam_formats); i++) {
++		if (f->mbus_code && dcam_formats[i].mbus_code != f->mbus_code)
++			continue;
++		if (n++ == f->index) {
++			f->pixelformat = dcam_formats[i].pixelformat;
++			return 0;
++		}
++	}
++	return -EINVAL;
+ }
+ 
+ static int dcam_enum_framesizes(struct file *file, void *priv,
+@@ -1164,6 +1347,9 @@ static int dcam_probe(struct platform_device *pdev)
+ 	if (!d)
+ 		return -ENOMEM;
+ 	d->dev = dev;
++	d->soc = of_device_get_match_data(dev);
++	if (!d->soc)
++		return -EINVAL;
+ 	platform_set_drvdata(pdev, d);
+ 	mutex_init(&d->lock);
+ 	spin_lock_init(&d->qlock);
+@@ -1207,7 +1393,7 @@ static int dcam_probe(struct platform_device *pdev)
+ 	dcam_fill_fmt(&d->fmt);
+ 
+ 	d->mdev.dev = dev;
+-	strscpy(d->mdev.model, "SC7730 DCAM", sizeof(d->mdev.model));
++	strscpy(d->mdev.model, d->soc->model, sizeof(d->mdev.model));
+ 	media_device_init(&d->mdev);
+ 	d->v4l2.mdev = &d->mdev;
+ 	ret = v4l2_device_register(dev, &d->v4l2);
+@@ -1298,8 +1484,19 @@ static const struct dev_pm_ops dcam_pm_ops = {
+ 	RUNTIME_PM_OPS(dcam_runtime_suspend, dcam_runtime_resume, NULL)
+ };
+ 
++static const struct dcam_soc_data dcam_sc7730_data = {
++	.model = "SC7730 DCAM",
++	.is_sc9830 = false,
++};
++
++static const struct dcam_soc_data dcam_sc9830_data = {
++	.model = "SC9830 DCAM",
++	.is_sc9830 = true,
++};
++
+ static const struct of_device_id dcam_of_match[] = {
+-	{ .compatible = "sprd,sc7730-dcam" },
++	{ .compatible = "sprd,sc7730-dcam", .data = &dcam_sc7730_data },
++	{ .compatible = "sprd,sc9830-dcam", .data = &dcam_sc9830_data },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, dcam_of_match);
+-- 
+2.56.0
+

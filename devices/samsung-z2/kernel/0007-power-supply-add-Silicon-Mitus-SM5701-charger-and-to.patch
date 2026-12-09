@@ -1,0 +1,739 @@
+From 6e4f141430b9c3a40dac4f3a39a843dfe029d7ab Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 03:18:49 +0700
+Subject: [PATCH 07/15] power: supply: add Silicon Mitus SM5701 charger and
+ torch LED driver
+
+Add a regmap-based driver for the SM5701 switching battery charger and
+integrated movie/torch LED boost controller on Samsung Z2 (I2C2 @ 0x49):
+- Reports ONLINE/STATUS/HEALTH/PRESENT/USB_TYPE/limits and supports
+  CHARGE_BEHAVIOUR inhibit for SC2723 FGU thermal protection.
+- Subscribes to SM5504 MUIC extcon to switch VBUS input current limit
+  between 500 mA (SDP) and 700 mA (CDP/DCP), preserving sboot float voltage.
+- Exposes /sys/class/leds/white:torch (up to stock 100 mA movie current)
+  with safe simultaneous charger+boost OPMODE (0x5 on rev != 4) and
+  shutdown cleanup.
+- Wires charger@49 and stock Z2 temperature limits (-5/55 C stop, 0/50 C
+  resume) into sc9830-samsung-z2.dts.
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts |  16 +-
+ drivers/power/supply/Kconfig                  |   8 +
+ drivers/power/supply/Makefile                 |   1 +
+ drivers/power/supply/sm5701-charger.c         | 628 ++++++++++++++++++
+ 4 files changed, 652 insertions(+), 1 deletion(-)
+ create mode 100644 drivers/power/supply/sm5701-charger.c
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index f98c14c33..3900e83b2 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -226,6 +226,7 @@ battery: battery {
+ 	fuel-gauge {
+ 		compatible = "sprd,sc2723-fgu-polled";
+ 		monitored-battery = <&battery>;
++		power-supplies = <&charger>;
+ 		sprd,calib-resistance-micro-ohms = <19900>;
+ 		io-channels = <&pmic_adc 1>;
+ 		io-channel-names = "bat-temp";
+@@ -237,6 +238,8 @@ fuel-gauge {
+ 			<2836 100>, <3055 50>,  <3181 20>,  <3270 0>,
+ 			<3382 (-20)>, <3439 (-30)>, <3489 (-50)>, <3539 (-70)>,
+ 			<3609 (-100)>, <3736 (-150)>, <3825 (-200)>;
++		sprd,charge-stop-celsius = <(-5) 55>;
++		sprd,charge-resume-celsius = <0 50>;
+ 	};
+ };
+ 
+@@ -256,7 +259,7 @@ touchscreen@48 {
+ 	};
+ };
+ 
+-/* Bosch BMA255/254 accelerometer */
++/* SM5701 charger + torch LED and Bosch BMA255/254 accelerometer */
+ &i2c2 {
+ 	status = "okay";
+ 
+@@ -266,6 +269,17 @@ accelerometer@18 {
+ 		interrupt-parent = <&gpio>;
+ 		interrupts = <135 IRQ_TYPE_EDGE_RISING>;
+ 	};
++
++	charger: charger@49 {
++		compatible = "siliconmitus,sm5701";
++		reg = <0x49>;
++		interrupt-parent = <&gpio>;
++		interrupts = <92 IRQ_TYPE_EDGE_FALLING>;
++		charge-enable-gpios = <&gpio 137 GPIO_ACTIVE_LOW>;
++		extcon = <&muic>;
++		monitored-battery = <&battery>;
++		input-current-limit-microamp = <700000>;
++	};
+ };
+ 
+ /* Volume Up and Home physical keys */
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index b89ef40df..b21b248c4 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -1202,4 +1202,12 @@ config MACSMC_POWER
+ 
+ 	  Say Y or M here if you have an Apple Silicon based Mac.
+ 
++config CHARGER_SM5701
++	tristate "Silicon Mitus SM5701 charger and torch LED driver"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Say Y here to enable support for the Silicon Mitus SM5701 single-cell
++	  switching battery charger and integrated movie/torch LED boost driver.
++
+ endif # POWER_SUPPLY
+diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
+index f3c0d1006..c961860b8 100644
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -110,6 +110,7 @@ obj-$(CONFIG_CHARGER_BQ256XX)	+= bq256xx_charger.o
+ obj-$(CONFIG_CHARGER_RK817)	+= rk817_charger.o
+ obj-$(CONFIG_CHARGER_S2M)	+= s2m-charger.o
+ obj-$(CONFIG_CHARGER_SGM41542)	+= sgm41542_charger.o
++obj-$(CONFIG_CHARGER_SM5701)	+= sm5701-charger.o
+ obj-$(CONFIG_CHARGER_SMB347)	+= smb347-charger.o
+ obj-$(CONFIG_CHARGER_TPS65090)	+= tps65090-charger.o
+ obj-$(CONFIG_CHARGER_TPS65217)	+= tps65217_charger.o
+diff --git a/drivers/power/supply/sm5701-charger.c b/drivers/power/supply/sm5701-charger.c
+new file mode 100644
+index 000000000..717b0790e
+--- /dev/null
++++ b/drivers/power/supply/sm5701-charger.c
+@@ -0,0 +1,628 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Silicon Mitus SM5701 switching battery charger and torch LED driver
++ *
++ * Register map and movie/torch boost sequencing verified against Samsung Z2
++ * (SM-Z200F) stock Tizen kernel and live hardware.
++ */
++
++#include <linux/bits.h>
++#include <linux/devm-helpers.h>
++#include <linux/err.h>
++#include <linux/extcon.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/leds.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/workqueue.h>
++
++#define SM5701_REG_INT1			0x00
++#define SM5701_REG_INT2			0x01
++#define SM5701_REG_INT3			0x02
++#define SM5701_REG_INTMASK1		0x03
++#define SM5701_REG_INTMASK2		0x04
++#define SM5701_REG_INTMASK3		0x05
++#define SM5701_REG_STATUS1		0x06
++#define SM5701_REG_STATUS2		0x07
++#define SM5701_REG_STATUS3		0x08
++#define SM5701_REG_CNTL			0x09
++#define SM5701_REG_VBUSCNTL		0x0a
++#define SM5701_REG_CHGCNTL1		0x0b
++#define SM5701_REG_CHGCNTL2		0x0c
++#define SM5701_REG_CHGCNTL3		0x0d
++#define SM5701_REG_CHGCNTL4		0x0e
++#define SM5701_REG_FLEDCNTL1		0x0f
++#define SM5701_REG_FLEDCNTL2		0x10
++#define SM5701_REG_FLEDCNTL3		0x11
++#define SM5701_REG_FLEDCNTL4		0x12
++#define SM5701_REG_FLEDCNTL5		0x13
++#define SM5701_REG_FLEDCNTL6		0x14
++#define SM5701_REG_DEVICE_ID		0x15
++
++/* STATUS1 */
++#define SM5701_STATUS1_AICL		BIT(0)
++#define SM5701_STATUS1_BATOVP		BIT(1)
++#define SM5701_STATUS1_VBUSOK		BIT(2)
++#define SM5701_STATUS1_VBUSUVLO		BIT(3)
++#define SM5701_STATUS1_VBUSOVP		BIT(4)
++#define SM5701_STATUS1_VBUSLIMIT	BIT(5)
++#define SM5701_STATUS1_NOBAT		BIT(7)
++
++/* STATUS2 */
++#define SM5701_STATUS2_TOPOFF		BIT(0)
++#define SM5701_STATUS2_DONE		BIT(1)
++#define SM5701_STATUS2_CHGON		BIT(3)
++
++/* STATUS3 */
++#define SM5701_STATUS3_THEMSHDN		BIT(0)
++
++/* CNTL */
++#define SM5701_CNTL_OPMODE_MASK		GENMASK(2, 0)
++#define SM5701_OPMODE_SUSPEND		0x0
++#define SM5701_OPMODE_FLASH_ON		0x1
++#define SM5701_OPMODE_CHARGER_ON	0x4
++#define SM5701_OPMODE_CHARGER_FLASH	0x5
++
++/* VBUSCNTL */
++#define SM5701_VBUSCNTL_LIMIT_MASK	GENMASK(2, 0)
++
++/* CHGCNTL1..3 */
++#define SM5701_CHGCNTL1_AUTOSTOP	BIT(4)
++#define SM5701_CHGCNTL2_FASTCHG_MASK	GENMASK(5, 0)
++#define SM5701_CHGCNTL3_BATREG_MASK	GENMASK(4, 0)
++
++/* FLEDCNTL1 / FLEDCNTL4 / FLEDCNTL6 */
++#define SM5701_FLEDCNTL1_FLEDEN_MASK	GENMASK(1, 0)
++#define SM5701_FLEDEN_DISABLED		0x0
++#define SM5701_FLEDEN_ON_MOVIE		0x1
++#define SM5701_FLEDCNTL1_ENABSTMR	BIT(4)
++#define SM5701_FLEDCNTL4_IMLED_MASK	GENMASK(4, 0)
++#define SM5701_FLEDCNTL6_BSTOUT_MASK	GENMASK(3, 0)
++#define SM5701_BSTOUT_4P5		0x5
++#define SM5701_BSTOUT_4P7		0x7
++
++/* Stock movie/torch brightness 0x09 = 100 mA (safe for continuous use) */
++#define SM5701_TORCH_MAX_BRIGHTNESS	9
++
++struct sm5701_charger {
++	struct device *dev;
++	struct regmap *regmap;
++	struct power_supply *psy;
++	struct gpio_desc *en_gpio;
++	struct extcon_dev *edev;
++	struct notifier_block extcon_nb;
++	struct work_struct extcon_work;
++	struct mutex lock;
++
++	u8 dev_id;
++	u32 mains_limit_ua;
++	enum power_supply_usb_type usb_type;
++	bool inhibit_charge;
++	bool torch_on;
++
++#if IS_ENABLED(CONFIG_LEDS_CLASS)
++	struct led_classdev torch_cdev;
++#endif
++};
++
++static const struct regmap_config sm5701_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = SM5701_REG_DEVICE_ID,
++	.cache_type = REGCACHE_NONE,
++};
++
++static int sm5701_vbus_online(struct sm5701_charger *chg, bool *online)
++{
++	unsigned int st1;
++	int ret;
++
++	ret = regmap_read(chg->regmap, SM5701_REG_STATUS1, &st1);
++	if (ret)
++		return ret;
++
++	*online = (st1 & SM5701_STATUS1_VBUSOK) &&
++		  !(st1 & (SM5701_STATUS1_VBUSOVP | SM5701_STATUS1_VBUSUVLO));
++	return 0;
++}
++
++static int sm5701_update_opmode_locked(struct sm5701_charger *chg)
++{
++	bool vbus_ok = false;
++	u8 opmode, bstout;
++	int ret;
++
++	ret = sm5701_vbus_online(chg, &vbus_ok);
++	if (ret)
++		return ret;
++
++	if (chg->torch_on) {
++		bstout = SM5701_BSTOUT_4P7;
++		if (vbus_ok && !chg->inhibit_charge && chg->dev_id != 4)
++			opmode = SM5701_OPMODE_CHARGER_FLASH;
++		else
++			opmode = SM5701_OPMODE_FLASH_ON;
++	} else {
++		bstout = SM5701_BSTOUT_4P5;
++		opmode = chg->inhibit_charge ? SM5701_OPMODE_SUSPEND :
++					       SM5701_OPMODE_CHARGER_ON;
++	}
++
++	ret = regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL6,
++				 SM5701_FLEDCNTL6_BSTOUT_MASK, bstout);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(chg->regmap, SM5701_REG_CNTL,
++				 SM5701_CNTL_OPMODE_MASK, opmode);
++	if (ret)
++		return ret;
++
++	if (chg->en_gpio)
++		gpiod_set_value_cansleep(chg->en_gpio, !chg->inhibit_charge);
++
++	return 0;
++}
++
++static u8 sm5701_vbus_limit_to_reg(u32 ua)
++{
++	u32 ma = ua / 1000;
++
++	if (ma <= 100)
++		return 0;
++	if (ma <= 500)
++		return 1;
++	if (ma >= 1200)
++		return 7;
++
++	return clamp_val((ma / 100) - 5, 1, 7);
++}
++
++static u32 sm5701_reg_to_vbus_limit(u8 code)
++{
++	code &= SM5701_VBUSCNTL_LIMIT_MASK;
++	if (code == 0)
++		return 100000;
++	if (code == 1)
++		return 500000;
++	return (code + 5) * 100000;
++}
++
++static int sm5701_set_vbus_limit_locked(struct sm5701_charger *chg, u32 ua)
++{
++	u8 code = sm5701_vbus_limit_to_reg(ua);
++
++	return regmap_update_bits(chg->regmap, SM5701_REG_VBUSCNTL,
++				  SM5701_VBUSCNTL_LIMIT_MASK, code);
++}
++
++static void sm5701_extcon_work(struct work_struct *work)
++{
++	struct sm5701_charger *chg = container_of(work, struct sm5701_charger,
++						  extcon_work);
++	enum power_supply_usb_type usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++	u32 limit_ua = 500000;
++	int ret;
++
++	if (extcon_get_state(chg->edev, EXTCON_CHG_USB_DCP) > 0) {
++		usb_type = POWER_SUPPLY_USB_TYPE_DCP;
++		limit_ua = chg->mains_limit_ua;
++	} else if (extcon_get_state(chg->edev, EXTCON_CHG_USB_CDP) > 0) {
++		usb_type = POWER_SUPPLY_USB_TYPE_CDP;
++		limit_ua = chg->mains_limit_ua;
++	} else if (extcon_get_state(chg->edev, EXTCON_CHG_USB_SDP) > 0) {
++		usb_type = POWER_SUPPLY_USB_TYPE_SDP;
++		limit_ua = 500000;
++	}
++
++	mutex_lock(&chg->lock);
++	chg->usb_type = usb_type;
++	ret = sm5701_set_vbus_limit_locked(chg, limit_ua);
++	if (!ret)
++		ret = sm5701_update_opmode_locked(chg);
++	mutex_unlock(&chg->lock);
++
++	if (ret)
++		dev_err(chg->dev, "failed to update input limit: %d\n", ret);
++	else
++		dev_info(chg->dev, "cable type %d, input limit %u mA\n",
++			 usb_type, limit_ua / 1000);
++
++	if (chg->psy)
++		power_supply_changed(chg->psy);
++}
++
++static int sm5701_extcon_notifier(struct notifier_block *nb,
++				  unsigned long event, void *ptr)
++{
++	struct sm5701_charger *chg = container_of(nb, struct sm5701_charger,
++						  extcon_nb);
++
++	schedule_work(&chg->extcon_work);
++	return NOTIFY_OK;
++}
++
++static irqreturn_t sm5701_irq_handler(int irq, void *data)
++{
++	struct sm5701_charger *chg = data;
++	unsigned int int1, int2, int3;
++
++	mutex_lock(&chg->lock);
++	/* Reading INT1..INT3 clears latched interrupts */
++	regmap_read(chg->regmap, SM5701_REG_INT1, &int1);
++	regmap_read(chg->regmap, SM5701_REG_INT2, &int2);
++	regmap_read(chg->regmap, SM5701_REG_INT3, &int3);
++	sm5701_update_opmode_locked(chg);
++	mutex_unlock(&chg->lock);
++
++	if (chg->psy)
++		power_supply_changed(chg->psy);
++
++	return IRQ_HANDLED;
++}
++
++#if IS_ENABLED(CONFIG_LEDS_CLASS)
++static int sm5701_torch_set(struct led_classdev *cdev,
++			    enum led_brightness brightness)
++{
++	struct sm5701_charger *chg = container_of(cdev, struct sm5701_charger,
++						  torch_cdev);
++	int ret;
++
++	mutex_lock(&chg->lock);
++
++	if (brightness == LED_OFF) {
++		ret = regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL1,
++					 SM5701_FLEDCNTL1_FLEDEN_MASK,
++					 SM5701_FLEDEN_DISABLED);
++		if (!ret) {
++			chg->torch_on = false;
++			ret = sm5701_update_opmode_locked(chg);
++		}
++	} else {
++		u8 imled = clamp_val(brightness, 1, SM5701_TORCH_MAX_BRIGHTNESS);
++
++		/* Disable absolute auto-shutdown timer so torch stays on */
++		ret = regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL1,
++					 SM5701_FLEDCNTL1_ENABSTMR, 0);
++		if (!ret)
++			ret = regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL4,
++						 SM5701_FLEDCNTL4_IMLED_MASK,
++						 imled);
++		if (!ret) {
++			chg->torch_on = true;
++			ret = sm5701_update_opmode_locked(chg);
++		}
++		if (!ret)
++			ret = regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL1,
++						 SM5701_FLEDCNTL1_FLEDEN_MASK,
++						 SM5701_FLEDEN_ON_MOVIE);
++	}
++
++	mutex_unlock(&chg->lock);
++	return ret;
++}
++#endif
++
++static const enum power_supply_property sm5701_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_USB_TYPE,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
++};
++
++static int sm5701_get_property(struct power_supply *psy,
++			       enum power_supply_property psp,
++			       union power_supply_propval *val)
++{
++	struct sm5701_charger *chg = power_supply_get_drvdata(psy);
++	unsigned int reg;
++	bool vbus_ok;
++	int ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		ret = sm5701_vbus_online(chg, &vbus_ok);
++		if (ret)
++			return ret;
++		val->intval = vbus_ok ? 1 : 0;
++		return 0;
++
++	case POWER_SUPPLY_PROP_PRESENT:
++		ret = regmap_read(chg->regmap, SM5701_REG_STATUS1, &reg);
++		if (ret)
++			return ret;
++		val->intval = !(reg & SM5701_STATUS1_NOBAT);
++		return 0;
++
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = sm5701_vbus_online(chg, &vbus_ok);
++		if (ret)
++			return ret;
++		if (!vbus_ok) {
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++			return 0;
++		}
++		if (chg->inhibit_charge) {
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++			return 0;
++		}
++		ret = regmap_read(chg->regmap, SM5701_REG_STATUS2, &reg);
++		if (ret)
++			return ret;
++		if (reg & (SM5701_STATUS2_DONE | SM5701_STATUS2_TOPOFF))
++			val->intval = POWER_SUPPLY_STATUS_FULL;
++		else if (reg & SM5701_STATUS2_CHGON)
++			val->intval = POWER_SUPPLY_STATUS_CHARGING;
++		else
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++
++	case POWER_SUPPLY_PROP_HEALTH:
++		ret = regmap_read(chg->regmap, SM5701_REG_STATUS1, &reg);
++		if (ret)
++			return ret;
++		if (reg & SM5701_STATUS1_VBUSOVP) {
++			val->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++			return 0;
++		}
++		ret = regmap_read(chg->regmap, SM5701_REG_STATUS3, &reg);
++		if (ret)
++			return ret;
++		if (reg & SM5701_STATUS3_THEMSHDN)
++			val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
++		else
++			val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		return 0;
++
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		val->intval = chg->usb_type;
++		return 0;
++
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		ret = regmap_read(chg->regmap, SM5701_REG_VBUSCNTL, &reg);
++		if (ret)
++			return ret;
++		val->intval = sm5701_reg_to_vbus_limit(reg);
++		return 0;
++
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
++		ret = regmap_read(chg->regmap, SM5701_REG_CHGCNTL2, &reg);
++		if (ret)
++			return ret;
++		val->intval = (100 + (reg & SM5701_CHGCNTL2_FASTCHG_MASK) * 25) * 1000;
++		return 0;
++
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		ret = regmap_read(chg->regmap, SM5701_REG_CHGCNTL3, &reg);
++		if (ret)
++			return ret;
++		reg &= SM5701_CHGCNTL3_BATREG_MASK;
++		if (chg->dev_id < 3)
++			val->intval = 4012500 + reg * 12500;
++		else if (reg <= 23)
++			val->intval = 3725000 + reg * 25000;
++		else
++			val->intval = 4300000 + (reg - 23) * 12500;
++		return 0;
++
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
++		val->intval = chg->inhibit_charge ?
++			      POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
++			      POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
++		return 0;
++
++	default:
++		return -EINVAL;
++	}
++}
++
++static int sm5701_set_property(struct power_supply *psy,
++			       enum power_supply_property psp,
++			       const union power_supply_propval *val)
++{
++	struct sm5701_charger *chg = power_supply_get_drvdata(psy);
++	int ret;
++
++	if (psp != POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR)
++		return -EINVAL;
++	if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
++	    val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
++		return -EINVAL;
++
++	mutex_lock(&chg->lock);
++	chg->inhibit_charge =
++		val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
++	ret = sm5701_update_opmode_locked(chg);
++	mutex_unlock(&chg->lock);
++
++	if (!ret)
++		power_supply_changed(psy);
++	return ret;
++}
++
++static int sm5701_property_is_writeable(struct power_supply *psy,
++					enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR;
++}
++
++static const struct power_supply_desc sm5701_psy_desc = {
++	.name = "sm5701-charger",
++	.type = POWER_SUPPLY_TYPE_USB,
++	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
++		     BIT(POWER_SUPPLY_USB_TYPE_SDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_CDP) |
++		     BIT(POWER_SUPPLY_USB_TYPE_DCP),
++	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
++			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
++	.properties = sm5701_props,
++	.num_properties = ARRAY_SIZE(sm5701_props),
++	.get_property = sm5701_get_property,
++	.set_property = sm5701_set_property,
++	.property_is_writeable = sm5701_property_is_writeable,
++};
++
++static int sm5701_hw_init(struct sm5701_charger *chg)
++{
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(chg->regmap, SM5701_REG_DEVICE_ID, &val);
++	if (ret)
++		return ret;
++	chg->dev_id = val;
++
++	/* Enable VBUSOK/UVLO/OVP/NOBAT and TOPOFF/DONE IRQs; mask noisy ones */
++	regmap_write(chg->regmap, SM5701_REG_INTMASK1, 0x63);
++	regmap_write(chg->regmap, SM5701_REG_INTMASK2, 0xfc);
++	regmap_write(chg->regmap, SM5701_REG_INTMASK3, 0xff);
++	regmap_read(chg->regmap, SM5701_REG_INT1, &val);
++	regmap_read(chg->regmap, SM5701_REG_INT2, &val);
++	regmap_read(chg->regmap, SM5701_REG_INT3, &val);
++
++	/* Keep bootloader float voltage (CHGCNTL3) and ensure AUTOSTOP is on */
++	regmap_update_bits(chg->regmap, SM5701_REG_CHGCNTL1,
++			   SM5701_CHGCNTL1_AUTOSTOP, SM5701_CHGCNTL1_AUTOSTOP);
++
++	/* Ensure flash/torch LED starts disabled with 4.5 V default boost */
++	regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL1,
++			   SM5701_FLEDCNTL1_FLEDEN_MASK |
++			   SM5701_FLEDCNTL1_ENABSTMR, 0);
++
++	return sm5701_update_opmode_locked(chg);
++}
++
++static int sm5701_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct power_supply_config psy_cfg = {};
++	struct sm5701_charger *chg;
++	int ret;
++
++	chg = devm_kzalloc(dev, sizeof(*chg), GFP_KERNEL);
++	if (!chg)
++		return -ENOMEM;
++
++	chg->dev = dev;
++	chg->mains_limit_ua = 700000;
++	device_property_read_u32(dev, "input-current-limit-microamp",
++				 &chg->mains_limit_ua);
++	mutex_init(&chg->lock);
++	i2c_set_clientdata(client, chg);
++
++	chg->regmap = devm_regmap_init_i2c(client, &sm5701_regmap_config);
++	if (IS_ERR(chg->regmap))
++		return PTR_ERR(chg->regmap);
++
++	chg->en_gpio = devm_gpiod_get_optional(dev, "charge-enable",
++					       GPIOD_OUT_HIGH);
++	if (IS_ERR(chg->en_gpio))
++		return dev_err_probe(dev, PTR_ERR(chg->en_gpio),
++				     "failed to get charge-enable GPIO\n");
++
++	if (device_property_present(dev, "extcon")) {
++		chg->edev = extcon_get_edev_by_phandle(dev, 0);
++		if (IS_ERR(chg->edev))
++			return dev_err_probe(dev, PTR_ERR(chg->edev),
++					     "failed to get extcon\n");
++	}
++
++	ret = sm5701_hw_init(chg);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to initialize SM5701\n");
++
++	psy_cfg.drv_data = chg;
++	psy_cfg.fwnode = dev_fwnode(dev);
++	chg->psy = devm_power_supply_register(dev, &sm5701_psy_desc, &psy_cfg);
++	if (IS_ERR(chg->psy))
++		return dev_err_probe(dev, PTR_ERR(chg->psy),
++				     "failed to register power supply\n");
++
++	if (chg->edev) {
++		ret = devm_work_autocancel(dev, &chg->extcon_work,
++					   sm5701_extcon_work);
++		if (ret)
++			return ret;
++		chg->extcon_nb.notifier_call = sm5701_extcon_notifier;
++		ret = devm_extcon_register_notifier_all(dev, chg->edev,
++							&chg->extcon_nb);
++		if (ret)
++			return ret;
++		schedule_work(&chg->extcon_work);
++	}
++
++	if (client->irq > 0) {
++		ret = devm_request_threaded_irq(dev, client->irq, NULL,
++						sm5701_irq_handler,
++						IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
++						"sm5701-charger", chg);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to request IRQ\n");
++	}
++
++#if IS_ENABLED(CONFIG_LEDS_CLASS)
++	chg->torch_cdev.name = "white:torch";
++	chg->torch_cdev.max_brightness = SM5701_TORCH_MAX_BRIGHTNESS;
++	chg->torch_cdev.brightness_set_blocking = sm5701_torch_set;
++	ret = devm_led_classdev_register(dev, &chg->torch_cdev);
++	if (ret)
++		dev_warn(dev, "failed to register torch LED: %d\n", ret);
++#endif
++
++	dev_info(dev, "SM5701 charger rev 0x%02x probed (mains limit %u mA)\n",
++		 chg->dev_id, chg->mains_limit_ua / 1000);
++	return 0;
++}
++
++static void sm5701_shutdown(struct i2c_client *client)
++{
++	struct sm5701_charger *chg = i2c_get_clientdata(client);
++
++	mutex_lock(&chg->lock);
++	if (chg->torch_on) {
++		regmap_update_bits(chg->regmap, SM5701_REG_FLEDCNTL1,
++				   SM5701_FLEDCNTL1_FLEDEN_MASK,
++				   SM5701_FLEDEN_DISABLED);
++		chg->torch_on = false;
++		sm5701_update_opmode_locked(chg);
++	}
++	mutex_unlock(&chg->lock);
++}
++
++static const struct of_device_id sm5701_of_match[] = {
++	{ .compatible = "siliconmitus,sm5701" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sm5701_of_match);
++
++static const struct i2c_device_id sm5701_i2c_id[] = {
++	{ "sm5701" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, sm5701_i2c_id);
++
++static struct i2c_driver sm5701_driver = {
++	.driver = {
++		.name = "sm5701-charger",
++		.of_match_table = sm5701_of_match,
++	},
++	.probe = sm5701_probe,
++	.shutdown = sm5701_shutdown,
++	.id_table = sm5701_i2c_id,
++};
++module_i2c_driver(sm5701_driver);
++
++MODULE_DESCRIPTION("Silicon Mitus SM5701 charger and torch LED driver");
++MODULE_LICENSE("GPL");
+-- 
+2.56.0
+

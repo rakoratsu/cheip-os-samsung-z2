@@ -1,0 +1,45 @@
+From 6cffb030f1c4b0c71fc8a2f1b48bc36c63c91966 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 02:38:08 +0700
+Subject: [PATCH 05/15] ARM: sprd: sc7730: default cpu_max_khz to 1500 MHz on
+ SC9830
+
+---
+ arch/arm/mach-sprd/sc7730.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/arch/arm/mach-sprd/sc7730.c b/arch/arm/mach-sprd/sc7730.c
+index 60631261c..49b7d72e8 100644
+--- a/arch/arm/mach-sprd/sc7730.c
++++ b/arch/arm/mach-sprd/sc7730.c
+@@ -202,7 +202,7 @@ static void __init sc7730_init_late(void)
+ #endif
+ 
+ #ifdef CONFIG_CPU_FREQ
+-static unsigned int cpu_max_khz = 1300000;
++static unsigned int cpu_max_khz;
+ static struct freq_qos_request cpu_max_req;
+ static struct cpufreq_policy *cpu_max_policy;
+ static DEFINE_MUTEX(cpu_max_lock);
+@@ -224,7 +224,7 @@ static const struct kernel_param_ops sc7730_cpu_max_ops = {
+ 	.get = param_get_uint,
+ };
+ module_param_cb(cpu_max_khz, &sc7730_cpu_max_ops, &cpu_max_khz, 0644);
+-MODULE_PARM_DESC(cpu_max_khz, "CPU frequency limit in kHz (vendor maximum 1300000)");
++MODULE_PARM_DESC(cpu_max_khz, "CPU frequency limit in kHz (0 = SoC default: 1300000 SC7730, 1500000 SC9830)");
+ 
+ static int sc7730_cpufreq_notify(struct notifier_block *nb,
+ 				 unsigned long event, void *data)
+@@ -254,6 +254,9 @@ static int __init sc7730_cpufreq_limit_init(void)
+ 	if (!of_machine_is_compatible("sprd,sc7730") &&
+ 	    !of_machine_is_compatible("sprd,sc9830"))
+ 		return 0;
++	if (!cpu_max_khz)
++		cpu_max_khz = of_machine_is_compatible("sprd,sc9830") ?
++			      1500000 : 1300000;
+ 	return cpufreq_register_notifier(&sc7730_cpufreq_nb,
+ 					 CPUFREQ_POLICY_NOTIFIER);
+ }
+-- 
+2.56.0
+

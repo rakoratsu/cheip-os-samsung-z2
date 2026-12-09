@@ -1,0 +1,304 @@
+From e135303e9b68d00855bf3119992cf2cec4963464 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 04:06:31 +0700
+Subject: [PATCH 09/15] wifi: sprd: sc2331: use fixed-FIFO SDIO transfers and
+ harden wakeup/RX
+
+---
+ drivers/net/wireless/sprd/sc2331_sdio.c | 120 ++++++++++++++++--------
+ 1 file changed, 80 insertions(+), 40 deletions(-)
+
+diff --git a/drivers/net/wireless/sprd/sc2331_sdio.c b/drivers/net/wireless/sprd/sc2331_sdio.c
+index 66a9e054c..ae916f9a0 100644
+--- a/drivers/net/wireless/sprd/sc2331_sdio.c
++++ b/drivers/net/wireless/sprd/sc2331_sdio.c
+@@ -21,6 +21,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/jiffies.h>
++#include <linux/mmc/card.h>
+ #include <linux/mmc/sdio_func.h>
+ #include <linux/mmc/sdio_ids.h>
+ #include <linux/module.h>
+@@ -50,6 +51,7 @@ struct sc2331_sdio {
+ 
+ 	struct mutex bus_lock;
+ 	bool download_fin;
++	bool fw_wait_ready;
+ 	bool fw_pulse_high;
+ 	struct completion fw_ready;
+ 	struct completion dl_rx_ready;
+@@ -64,6 +66,7 @@ struct sc2331_sdio {
+ 	struct work_struct init_work;
+ 	struct work_struct rx_work;
+ 
++	int last_rx_chn;
+ 	u32 tx_cnt;
+ 	u32 pkt_seq;
+ 	u8 *tx_buf;
+@@ -141,14 +144,17 @@ static void sc2331_sleep_timer_fn(struct timer_list *t)
+ static irqreturn_t sc2331_wake_ack_isr(int irq, void *data)
+ {
+ 	struct sc2331_sdio *sdio = data;
+-	int val = gpiod_get_value_cansleep(sdio->pdata->wake_ack);
++	int val = gpiod_get_value(sdio->pdata->wake_ack);
+ 	unsigned long flags;
+ 
+ 	if (!sdio->download_fin) {
++		if (!sdio->fw_wait_ready)
++			return IRQ_HANDLED;
+ 		if (!sdio->fw_pulse_high && val) {
+ 			sdio->fw_pulse_high = true;
+ 			dev_info(&sdio->func->dev, "Marlin boot ready pulse START\n");
+ 		} else if (sdio->fw_pulse_high && !val) {
++			sdio->fw_wait_ready = false;
+ 			dev_info(&sdio->func->dev, "Marlin boot ready pulse END\n");
+ 			complete(&sdio->fw_ready);
+ 		}
+@@ -192,8 +198,6 @@ static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
+ 	for (retry = 0; retry < 3; retry++) {
+ 		spin_lock_irqsave(&sdio->wake_lock, flags);
+ 		if (sdio->awake) {
+-			mod_timer(&sdio->sleep_timer,
+-				  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
+ 			spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ 			return 0;
+ 		}
+@@ -247,29 +251,29 @@ static int sc2331_dl_write_chn(struct sc2331_sdio *sdio, u32 chn,
+ 	unsigned long deadline = jiffies + msecs_to_jiffies(3000);
+ 	int ret;
+ 
+-	if (chn != SC2331_CHN_CALI_WR) {
+-		for (;;) {
+-			u8 busy = 0xff;
+-			int dlen;
++	for (;;) {
++		u8 busy = 0xff;
++		int dlen;
+ 
+-			ret = sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy);
+-			if (!ret && !(busy & BIT(chn))) {
+-				dlen = sc2331_get_chn_datalen_locked(sdio, chn);
+-				if (dlen >= (int)len)
+-					break;
+-			}
+-			if (time_after(jiffies, deadline)) {
+-				dev_err(&sdio->func->dev,
+-					"SDIO DL chn %u ready timeout (busy=0x%02x)\n",
+-					chn, busy);
+-				return -ETIMEDOUT;
+-			}
+-			usleep_range(500, 1500);
++		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy);
++		if (!ret && busy != 0xff && !(busy & BIT(chn))) {
++			if (chn == SC2331_CHN_CALI_WR)
++				break;
++			dlen = sc2331_get_chn_datalen_locked(sdio, chn);
++			if (dlen >= (int)len)
++				break;
++		}
++		if (time_after(jiffies, deadline)) {
++			dev_err(&sdio->func->dev,
++				"SDIO DL chn %u ready timeout (busy=0x%02x)\n",
++				chn, busy);
++			return -ETIMEDOUT;
+ 		}
++		usleep_range(500, 1500);
+ 	}
+ 
+ 	sdio_claim_host(sdio->func);
+-	ret = sdio_memcpy_toio(sdio->func, chn, (void *)buf, len);
++	ret = sdio_writesb(sdio->func, chn, (void *)buf, len);
+ 	sdio_release_host(sdio->func);
+ 	return ret;
+ }
+@@ -289,7 +293,9 @@ static int sc2331_dl_read_ack(struct sc2331_sdio *sdio, u8 *ack_buf,
+ 
+ 		if (time_after(jiffies, deadline)) {
+ 			dev_err(&sdio->func->dev,
+-				"SDIO DL ACK timeout (rx_mask=0x%02x)\n", rx_mask);
++				"SDIO DL ACK timeout (rx_mask=0x%02x data_irq=%d)\n",
++				rx_mask,
++				gpiod_get_value_cansleep(sdio->pdata->data_irq));
+ 			return -ETIMEDOUT;
+ 		}
+ 		wait_for_completion_timeout(&sdio->dl_rx_ready,
+@@ -303,7 +309,7 @@ static int sc2331_dl_read_ack(struct sc2331_sdio *sdio, u8 *ack_buf,
+ 	}
+ 
+ 	sdio_claim_host(sdio->func);
+-	ret = sdio_memcpy_fromio(sdio->func, ack_buf, SC2331_CHN_DL_RD, dlen);
++	ret = sdio_readsb(sdio->func, ack_buf, SC2331_CHN_DL_RD, dlen);
+ 	sdio_release_host(sdio->func);
+ 	return ret ? ret : dlen;
+ }
+@@ -351,8 +357,12 @@ static int sc2331_dl_send_pkt(struct sc2331_sdio *sdio, u16 type,
+ 	}
+ 
+ 	n = sc2331_dl_read_ack(sdio, ack, sizeof(ack), 3000);
+-	if (n < 2)
++	if (n < 2) {
++		dev_err(&sdio->func->dev,
++			"SDIO DL type %u (len %zu) ACK failed: %d\n",
++			type, send_len, n);
+ 		return n < 0 ? n : -EPROTO;
++	}
+ 
+ 	rep = get_unaligned_be16(ack);
+ 	if ((rep & ~0x0080) != 0) {
+@@ -420,17 +430,21 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ 	/* Arm boot-ready pulse detector BEFORE EXEC */
+ 	sdio->fw_pulse_high = false;
+ 	reinit_completion(&sdio->fw_ready);
++	sdio->fw_wait_ready = true;
+ 
+ 	/* EXEC */
+ 	put_unaligned_be32(SC2331_FW_ADDR, &pkt[8]);
+ 	ret = sc2331_dl_send_pkt(sdio, DL_TYPE_EXEC, pkt, 4, 0);
+-	if (ret)
++	if (ret) {
++		sdio->fw_wait_ready = false;
+ 		goto out_free;
++	}
+ 
+ 	dev_info(dev, "Marlin firmware uploaded (%zu B in %zu chunks), waiting ready pulse\n",
+ 		 fw->size, num_chunks);
+ 
+ 	if (!wait_for_completion_timeout(&sdio->fw_ready, msecs_to_jiffies(5000))) {
++		sdio->fw_wait_ready = false;
+ 		dev_err(dev, "Marlin firmware boot ready pulse timed out (wake_ack=%d)\n",
+ 			gpiod_get_value_cansleep(sdio->pdata->wake_ack));
+ 		ret = -ETIMEDOUT;
+@@ -453,8 +467,8 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ 	if (n < 0) {
+ 		dev_warn(dev, "calibration ACK timed out (%d), continuing\n", n);
+ 	} else {
+-		dev_info(dev, "Marlin calibration ACK (%d B): %*ph\n",
+-			 n, min(n, 8), ack);
++		dev_info(dev, "Marlin calibration ACK (%d B): %*ph (%*pE)\n",
++			 n, min(n, 16), ack, min(n, 32), ack);
+ 	}
+ 
+ 	ret = 0;
+@@ -469,6 +483,7 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ {
+ 	struct sc2331_sdio *sdio = container_of(work, struct sc2331_sdio, rx_work);
+ 	int budget = 64;
++	int empty_retries = 0;
+ 
+ 	while (budget-- > 0 && gpiod_get_value_cansleep(sdio->pdata->data_irq)) {
+ 		u8 rx_mask = 0;
+@@ -483,12 +498,26 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		}
+ 
+ 		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY, &rx_mask);
+-		if (ret || rx_mask == 0 || rx_mask == 0xff) {
++		if (ret || rx_mask == 0xff) {
+ 			mutex_unlock(&sdio->bus_lock);
+ 			break;
+ 		}
+-
+-		if (rx_mask & BIT(SC2331_CHN_WIFI_RX0 - 8))
++		if (rx_mask == 0) {
++			mutex_unlock(&sdio->bus_lock);
++			if (++empty_retries >= 5)
++				break;
++			usleep_range(1000, 2000);
++			continue;
++		}
++		empty_retries = 0;
++
++		if ((rx_mask & (BIT(SC2331_CHN_WIFI_RX0 - 8) |
++				BIT(SC2331_CHN_WIFI_RX1 - 8))) ==
++		    (BIT(SC2331_CHN_WIFI_RX0 - 8) |
++		     BIT(SC2331_CHN_WIFI_RX1 - 8)))
++			chn = (sdio->last_rx_chn == SC2331_CHN_WIFI_RX0) ?
++				SC2331_CHN_WIFI_RX1 : SC2331_CHN_WIFI_RX0;
++		else if (rx_mask & BIT(SC2331_CHN_WIFI_RX0 - 8))
+ 			chn = SC2331_CHN_WIFI_RX0;
+ 		else if (rx_mask & BIT(SC2331_CHN_WIFI_RX1 - 8))
+ 			chn = SC2331_CHN_WIFI_RX1;
+@@ -505,7 +534,7 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		}
+ 
+ 		sdio_claim_host(sdio->func);
+-		ret = sdio_memcpy_fromio(sdio->func, sdio->rx_buf, chn, dlen);
++		ret = sdio_readsb(sdio->func, sdio->rx_buf, chn, dlen);
+ 		sdio_release_host(sdio->func);
+ 		mutex_unlock(&sdio->bus_lock);
+ 
+@@ -518,7 +547,11 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 
+ 		if ((chn == SC2331_CHN_WIFI_RX0 || chn == SC2331_CHN_WIFI_RX1) &&
+ 		    sdio->wlan) {
++			sdio->last_rx_chn = chn;
+ 			sc2331_wlan_rx_frame(sdio->wlan, sdio->rx_buf, dlen);
++		} else if (chn == 13) {
++			dev_warn(&sdio->func->dev, "Marlin assert (%d B): %*pE\n",
++				 dlen, min(dlen, 128), sdio->rx_buf);
+ 		} else {
+ 			dev_dbg(&sdio->func->dev,
+ 				"flushed non-wifi SDIO chn %d (%d B)\n",
+@@ -526,7 +559,7 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		}
+ 	}
+ 
+-	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
++	if (budget <= 0 && gpiod_get_value_cansleep(sdio->pdata->data_irq))
+ 		queue_work(sdio->wq, &sdio->rx_work);
+ }
+ 
+@@ -599,7 +632,7 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 	big_hdr->tx_cnt = cpu_to_le32(sdio->tx_cnt++);
+ 
+ 	sdio_claim_host(sdio->func);
+-	ret = sdio_memcpy_toio(sdio->func, chn, sdio->tx_buf, aligned_len);
++	ret = sdio_writesb(sdio->func, chn, sdio->tx_buf, aligned_len);
+ 	sdio_release_host(sdio->func);
+ 	if (ret)
+ 		dev_warn_ratelimited(&sdio->func->dev,
+@@ -691,6 +724,12 @@ static int sc2331_sdio_probe(struct sdio_func *func,
+ 
+ 	sdio_set_drvdata(func, sdio);
+ 
++	/*
++	 * Marlin's SDIO slave expects 512-byte transfers in block mode rather
++	 * than byte mode (matching the vendor sdio_io.c CONFIG_SPRD_2331 quirk).
++	 */
++	func->card->quirks |= MMC_QUIRK_BROKEN_BYTE_MODE_512;
++
+ 	sdio_claim_host(func);
+ 	ret = sdio_enable_func(func);
+ 	if (!ret)
+@@ -706,11 +745,9 @@ static int sc2331_sdio_probe(struct sdio_func *func,
+ 		ret = sdio->wake_ack_irq;
+ 		goto err_disable;
+ 	}
+-	ret = request_threaded_irq(sdio->wake_ack_irq, NULL,
+-				   sc2331_wake_ack_isr,
+-				   IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING |
+-				   IRQF_ONESHOT,
+-				   "sc2331-wake-ack", sdio);
++	ret = request_irq(sdio->wake_ack_irq, sc2331_wake_ack_isr,
++			  IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING,
++			  "sc2331-wake-ack", sdio);
+ 	if (ret) {
+ 		dev_err(dev, "failed to request wake_ack IRQ %d: %d\n",
+ 			sdio->wake_ack_irq, ret);
+@@ -730,8 +767,11 @@ static int sc2331_sdio_probe(struct sdio_func *func,
+ 		goto err_wake_irq;
+ 	}
+ 
+-	dev_info(dev, "SC2331 SDIO func 1 bound (wake_irq=%d data_irq=%d)\n",
+-		 sdio->wake_ack_irq, sdio->data_irq_num);
++	dev_info(dev,
++		 "SC2331 SDIO func 1 bound (wake_irq=%d data_irq=%d blk=%u/%u mb=%u)\n",
++		 sdio->wake_ack_irq, sdio->data_irq_num,
++		 func->cur_blksize, func->max_blksize,
++		 func->card->cccr.multi_block);
+ 
+ 	schedule_work(&sdio->init_work);
+ 	return 0;
+-- 
+2.56.0
+

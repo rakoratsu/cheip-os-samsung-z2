@@ -1,0 +1,256 @@
+From c0f0bccf7a1344e5957efe00c485d5227d02a11b Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Thu, 10 Dec 2026 04:07:51 +0700
+Subject: [PATCH 14/15] ASoC: sprd: use VBC digital DADGCTL for Master volume
+ and tune SC2723 HP gain
+
+Replace the 16-step SC2723 analog HP/SPK PA Master control with an 81-step
+VBC digital DADGCTL Master control (-79 dB..0 dB plus digital mute) that
+uniformly attenuates speaker, earpiece, and 3.5mm headset outputs. Fix
+SC2723 Class-G headphone analog gain at -4.5 dB so low slider levels on
+the 3.5mm jack scale smoothly instead of playing near full volume.
+---
+ sound/soc/codecs/sc2723-codec.c  | 64 ++++++++++++++++++++------------
+ sound/soc/sprd/sprd-vbc-sc7730.c | 59 ++++++++++++++++++++++++++++-
+ 2 files changed, 98 insertions(+), 25 deletions(-)
+
+diff --git a/sound/soc/codecs/sc2723-codec.c b/sound/soc/codecs/sc2723-codec.c
+index 51a631db5..5d543dc9a 100644
+--- a/sound/soc/codecs/sc2723-codec.c
++++ b/sound/soc/codecs/sc2723-codec.c
+@@ -208,7 +208,7 @@ struct sc2723_codec {
+ 	struct delayed_work btn_work;
+ 	int jack_status;
+ 	int btn_status;
+-	u8 master_vol;
++	u8 hp_cg_g1;
+ };
+ 
+ static int sc2723_analog_power_event(struct snd_soc_dapm_widget *w,
+@@ -341,7 +341,9 @@ static int sc2723_hp_cg_event(struct snd_soc_dapm_widget *w,
+ 			      struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
+-	u32 gains = FIELD_PREP(CDC13_CG_G1, 63) | FIELD_PREP(CDC13_CG_G2, 7);
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
++	u32 gains = FIELD_PREP(CDC13_CG_G1, codec->hp_cg_g1) |
++		    FIELD_PREP(CDC13_CG_G2, 7);
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+@@ -466,10 +468,13 @@ static int sc2723_adc_event(struct snd_soc_dapm_widget *w,
+ 	return 0;
+ }
+ 
+-#define SC2723_MASTER_MAX	13
+-#define SC2723_HP_MASTER_CAP	12
++#define SC2723_HP_CG_G1_MAX	46
++#define SC2723_HP_CG_G1_DEFAULT	16	/* -4.5 dB, vendor sprd-codec default (0x10) */
+ 
+-static const DECLARE_TLV_DB_SCALE(sc2723_master_tlv, -3900, 300, 1);
++static const DECLARE_TLV_DB_RANGE(sc2723_hp_cg_tlv,
++	0, 7, TLV_DB_SCALE_ITEM(-3000, 300, 1),
++	8, 46, TLV_DB_SCALE_ITEM(-850, 50, 0),
++);
+ static const DECLARE_TLV_DB_SCALE(sc2723_dac_tlv, -1050, 150, 0);
+ static const DECLARE_TLV_DB_SCALE(sc2723_aol_tlv, -2400, 300, 0);
+ /*
+@@ -481,47 +486,48 @@ static const DECLARE_TLV_DB_SCALE(sc2723_hp_tlv, -3600, 300, 1);
+ static const DECLARE_TLV_DB_SCALE(sc2723_mic_tlv, 0, 600, 0);
+ static const DECLARE_TLV_DB_SCALE(sc2723_adc_tlv, -600, 75, 0);
+ 
+-static int sc2723_master_vol_get(struct snd_kcontrol *kcontrol,
+-				 struct snd_ctl_elem_value *ucontrol)
++static int sc2723_hp_cg_vol_get(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
+ {
+ 	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+ 	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
+ 
+-	ucontrol->value.integer.value[0] = codec->master_vol;
++	ucontrol->value.integer.value[0] = codec->hp_cg_g1;
+ 	return 0;
+ }
+ 
+-static int sc2723_master_vol_put(struct snd_kcontrol *kcontrol,
+-				 struct snd_ctl_elem_value *ucontrol)
++static int sc2723_hp_cg_vol_put(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
+ {
+ 	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+ 	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
+ 	unsigned int val = ucontrol->value.integer.value[0];
+-	unsigned int hp_val;
++	u32 gains;
+ 
+-	if (val > SC2723_MASTER_MAX)
++	if (val > SC2723_HP_CG_G1_MAX)
+ 		return -EINVAL;
+-	if (val == codec->master_vol)
++	if (val == codec->hp_cg_g1)
+ 		return 0;
+ 
+-	codec->master_vol = val;
+-	hp_val = min_t(unsigned int, val, SC2723_HP_MASTER_CAP);
+-	snd_soc_component_update_bits(c, ANA_CDC11, GENMASK(15, 12), val << 12);
+-	snd_soc_component_update_bits(c, ANA_CDC12, GENMASK(11, 4),
+-				      (hp_val << 8) | (hp_val << 4));
++	codec->hp_cg_g1 = val;
++	gains = FIELD_PREP(CDC13_CG_G1, val) | FIELD_PREP(CDC13_CG_G2, 7);
++	snd_soc_component_update_bits(c, ANA_CDC13,
++				      CDC13_CG_G1 | CDC13_CG_G2, gains);
++	snd_soc_component_update_bits(c, ANA_CDC14,
++				      CDC13_CG_G1 | CDC13_CG_G2, gains);
+ 	return 1;
+ }
+ 
+ static const struct snd_kcontrol_new sc2723_controls[] = {
+-	SOC_SINGLE_EXT_TLV("Master Playback Volume", SND_SOC_NOPM, 0,
+-			   SC2723_MASTER_MAX, 0, sc2723_master_vol_get,
+-			   sc2723_master_vol_put, sc2723_master_tlv),
+ 	SOC_DOUBLE_TLV("DAC Playback Volume", ANA_CDC10, 13, 10, 7, 0,
+ 		       sc2723_dac_tlv),
+ 	SOC_SINGLE_TLV("Speaker Playback Volume", ANA_CDC11, 12, 15, 0,
+ 		       sc2723_aol_tlv),
+ 	SOC_DOUBLE_TLV("Headphone Playback Volume", ANA_CDC12, 8, 4, 15, 0,
+ 		       sc2723_hp_tlv),
++	SOC_SINGLE_EXT_TLV("Headphone Class-G Playback Volume", SND_SOC_NOPM,
++			   0, SC2723_HP_CG_G1_MAX, 0, sc2723_hp_cg_vol_get,
++			   sc2723_hp_cg_vol_put, sc2723_hp_cg_tlv),
+ 	SOC_SINGLE_TLV("Mic Boost Volume", ANA_CDC8, 14, 3, 0, sc2723_mic_tlv),
+ 	SOC_DOUBLE_TLV("ADC Capture Volume", ANA_CDC9, 4, 10, 63, 0,
+ 		       sc2723_adc_tlv),
+@@ -1013,14 +1019,24 @@ static int sc2723_codec_component_probe(struct snd_soc_component *c)
+ 	snd_soc_component_update_bits(c, ANA_CDC7,
+ 				      BIT(CDC7_DACL_HPL) | BIT(CDC7_DACR_HPR),
+ 				      BIT(CDC7_DACL_HPL) | BIT(CDC7_DACR_HPR));
+-	/* main microphone into both ADCs; default Master 10 (SPK +6 dB, HP -6 dB), ADC PGA 12 */
++	/*
++	 * Main microphone into both ADCs; fixed clean analog operating points
++	 * (SPK +12 dB, HP -6 dB, Class-G -4.5 dB per vendor default) while VBC
++	 * Master Playback Volume provides smooth 0.75 dB digital attenuation.
++	 */
+ 	snd_soc_component_update_bits(c, ANA_CDC5,
+ 				      BIT(CDC5_MIC_ADCL) | BIT(CDC5_MIC_ADCR),
+ 				      BIT(CDC5_MIC_ADCL) | BIT(CDC5_MIC_ADCR));
+-	codec->master_vol = 10;
+-	snd_soc_component_update_bits(c, ANA_CDC11, GENMASK(15, 12), 10 << 12);
++	codec->hp_cg_g1 = SC2723_HP_CG_G1_DEFAULT;
++	snd_soc_component_update_bits(c, ANA_CDC11, GENMASK(15, 12), 12 << 12);
+ 	snd_soc_component_update_bits(c, ANA_CDC12, GENMASK(11, 4),
+ 				      10 << 8 | 10 << 4);
++	snd_soc_component_update_bits(c, ANA_CDC13, CDC13_CG_G1 | CDC13_CG_G2,
++				      FIELD_PREP(CDC13_CG_G1, codec->hp_cg_g1) |
++				      FIELD_PREP(CDC13_CG_G2, 7));
++	snd_soc_component_update_bits(c, ANA_CDC14, CDC13_CG_G1 | CDC13_CG_G2,
++				      FIELD_PREP(CDC13_CG_G1, codec->hp_cg_g1) |
++				      FIELD_PREP(CDC13_CG_G2, 7));
+ 	snd_soc_component_update_bits(c, ANA_CDC9, GENMASK(15, 4),
+ 				      12 << 10 | 12 << 4);
+ 	regmap_read(codec->regmap, GLB_CHIP_ID_LOW, &id);
+diff --git a/sound/soc/sprd/sprd-vbc-sc7730.c b/sound/soc/sprd/sprd-vbc-sc7730.c
+index 1413e8257..1a0a7b62a 100644
+--- a/sound/soc/sprd/sprd-vbc-sc7730.c
++++ b/sound/soc/sprd/sprd-vbc-sc7730.c
+@@ -50,6 +50,19 @@
+ #define  VBENABLE		BIT(15)
+ #define VBIISSEL		0x3c
+ #define  DA_LRCK_POL		BIT(14)
++/*
++ * DA0/DA1 digital playback gain (DADGCTL): 7-bit attenuation in 0.75 dB steps
++ * with 0x18 = 0 dB (0x00 = +18 dB, 0x68 = -60 dB, 0x7f = -77.25 dB mute) and
++ * bit 7/15 enabling each channel. Exposing 0..80 (-60..0 dB, 0 = -77.25 dB
++ * mute) as Master Playback Volume gives smooth, pop-free volume scaling across
++ * both internal speaker and 3.5mm Class-G headphones.
++ */
++#define DADGCTL			0x44
++#define  DA0_DG_EN		BIT(7)
++#define  DA1_DG_EN		BIT(15)
++#define  DA_DG_0DB		0x18
++#define  DA_DG_MUTE		0x7f
++#define  DA_MASTER_MAX		80
+ /*
+  * AD0/AD1 digital gain: 7-bit attenuation in 0.75 dB steps with 0x18 =
+  * 0 dB (measured on the gtelwifi: 0x00 +18 dB, 0x30 -18 dB) and an enable
+@@ -148,8 +161,17 @@ struct sprd_vbc {
+ 	unsigned int channels[2];
+ 	spinlock_t lock;			/* VBC/DP registers in trigger */
+ 	unsigned int running;			/* streams holding VBENABLE */
++	u8 master_vol;				/* 0..DA_MASTER_MAX (-60..0 dB) */
+ };
+ 
++static void sprd_vbc_apply_master_vol(struct sprd_vbc *v)
++{
++	u32 dg = v->master_vol ? (DA_DG_0DB + DA_MASTER_MAX - v->master_vol) :
++				 DA_DG_MUTE;
++
++	writel(DA0_DG_EN | DA1_DG_EN | (dg << 8) | dg, v->vbc + DADGCTL);
++}
++
+ /* AON APB is read-modify-written by other bring-up glue too */
+ static DEFINE_SPINLOCK(sprd_vbc_aon_lock);
+ 
+@@ -234,6 +256,8 @@ static int sprd_vbc_startup(struct snd_pcm_substream *substream,
+ 	/* DA and AD01 port 0 = codec */
+ 	writel(DA_LRCK_POL, v->vbc + VBIISSEL);
+ 	writel(DAHPCTL_DEFAULT, v->vbc + DAHPCTL);	/* EQ and ALC off */
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		sprd_vbc_apply_master_vol(v);
+ 	snd_soc_dai_set_dma_data(dai, substream, &v->dma[substream->stream]);
+ 	return 0;
+ }
+@@ -415,9 +439,40 @@ static int sprd_vbc_write(struct snd_soc_component *component,
+ 	return 0;
+ }
+ 
++static const DECLARE_TLV_DB_SCALE(sprd_vbc_master_tlv, -6000, 75, 0);
+ static const DECLARE_TLV_DB_SCALE(sprd_vbc_ad_dg_tlv, -1800, 75, 0);
+ 
++static int sprd_vbc_master_vol_get(struct snd_kcontrol *kcontrol,
++				   struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct sprd_vbc *v = snd_soc_component_get_drvdata(c);
++
++	ucontrol->value.integer.value[0] = v->master_vol;
++	return 0;
++}
++
++static int sprd_vbc_master_vol_put(struct snd_kcontrol *kcontrol,
++				   struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct sprd_vbc *v = snd_soc_component_get_drvdata(c);
++	unsigned int val = ucontrol->value.integer.value[0];
++
++	if (val > DA_MASTER_MAX)
++		return -EINVAL;
++	if (val == v->master_vol)
++		return 0;
++
++	v->master_vol = val;
++	sprd_vbc_apply_master_vol(v);
++	return 1;
++}
++
+ static const struct snd_kcontrol_new sprd_vbc_controls[] = {
++	SOC_SINGLE_EXT_TLV("Master Playback Volume", SND_SOC_NOPM, 0,
++			   DA_MASTER_MAX, 0, sprd_vbc_master_vol_get,
++			   sprd_vbc_master_vol_put, sprd_vbc_master_tlv),
+ 	SOC_DOUBLE_TLV("ADC Digital Capture Volume", ADDG01CTL, 0, 8,
+ 		       AD_DG_MAX, 1, sprd_vbc_ad_dg_tlv),
+ };
+@@ -502,7 +557,9 @@ static int sprd_vbc_probe(struct platform_device *pdev)
+ 			     FIELD_PREP(SDM_DODVL, 7));
+ 		sprd_vbc_rmw(v->dp + AUD_TOP_CTL, 0, DAC_EN_L | DAC_EN_R);
+ 	}
+-	/* AD digital gain on at 0 dB, so the control below sets it directly */
++	/* DA digital gain on at -15 dB default; AD digital gain on at 0 dB */
++	v->master_vol = 60;
++	sprd_vbc_apply_master_vol(v);
+ 	writel(AD0_DG_EN | AD1_DG_EN | AD_DG_0DB << 8 | AD_DG_0DB,
+ 	       v->vbc + ADDG01CTL);
+ 
+-- 
+2.56.0
+

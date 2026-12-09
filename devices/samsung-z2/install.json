@@ -1,0 +1,65 @@
+{
+  "_": "Install steps for the Samsung Z2 (SM-Z200F, SC9830i). Mainline dzImage goes to the KERNEL partition via Heimdall; Cheip OS rootfs lives on microSD, leaving stock Tizen partitions untouched.",
+  "methods": {
+    "sd": {
+      "name": {
+        "en": "Install to microSD + flash mainline kernel (Heimdall)",
+        "id": "Pasang ke microSD + flash kernel mainline (Heimdall)"
+      },
+      "summary": {
+        "en": "Keeps stock Tizen internal storage untouched (read-only). Only the 8 MB KERNEL partition is flashed with the mainline dzImage; Cheip OS runs from microSD.",
+        "id": "Penyimpanan internal Tizen stok tetap aman (read-only). Hanya partisi KERNEL (8 MB) yang di-flash dzImage mainline; Cheip OS berjalan dari microSD."
+      },
+      "requirements": {
+        "en": [
+          "Samsung Z2 (SM-Z200F, Spreadtrum SC9830i)",
+          "A microSD card (8 GB or larger) with the armv7 Cheip OS rootfs",
+          "A USB data cable and Heimdall on the PC",
+          "A backup of the stock KERNEL partition (dzImage) so you can revert to Tizen at any time"
+        ],
+        "id": [
+          "Samsung Z2 (SM-Z200F, Spreadtrum SC9830i)",
+          "Kartu microSD (8 GB atau lebih besar) berisi rootfs Cheip OS armv7",
+          "Kabel data USB dan Heimdall di PC",
+          "Backup partisi KERNEL stok (dzImage) agar bisa kembali ke Tizen kapan saja"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Prepare the microSD rootfs and copy Wi-Fi firmware",
+            "id": "Siapkan rootfs microSD dan salin firmware Wi-Fi"
+          },
+          "body": {
+            "en": "Write the armv7 Cheip OS rootfs to the microSD ext4 partition, create the /etc/cheip-z2-rootfs marker file, install the files from devices/samsung-z2/files/, and copy the four SC2331 Marlin Wi-Fi firmware/INI files from the phone's stock Tizen /lib/firmware/ (or eMMC rootfs backup) into /lib/firmware/ on the microSD.",
+            "id": "Tulis rootfs Cheip OS armv7 ke partisi ext4 microSD, buat file penanda /etc/cheip-z2-rootfs, pasang file dari devices/samsung-z2/files/, lalu salin 4 file firmware/INI Wi-Fi SC2331 Marlin dari Tizen stok ke /lib/firmware/ di microSD."
+          }
+        },
+        {
+          "title": {
+            "en": "Enter Download Mode (Odin Mode)",
+            "id": "Masuk Download Mode (Odin Mode)"
+          },
+          "body": {
+            "en": "Power off the phone, then hold Volume Down + Home + Power until the Downloading screen appears. Confirm with Volume Up if prompted, and connect USB to the PC.",
+            "id": "Matikan HP, lalu tahan Volume Bawah + Home + Power hingga layar Downloading muncul. Konfirmasi dengan Volume Atas jika diminta, lalu colokkan USB ke PC."
+          }
+        },
+        {
+          "title": {
+            "en": "Flash the mainline dzImage to KERNEL (never BOOT)",
+            "id": "Flash dzImage mainline ke partisi KERNEL (jangan pernah ke BOOT)"
+          },
+          "body": {
+            "en": "Run: sudo heimdall flash --KERNEL z2-mainline.dzImage. Never flash --BOOT (that holds spl.img). The phone reboots directly into Cheip OS on microSD with a 180-second hardware watchdog failsafe that automatically returns to Download Mode if boot fails.",
+            "id": "Jalankan: sudo heimdall flash --KERNEL z2-mainline.dzImage. Jangan pernah flash --BOOT (itu spl.img). HP akan reboot ke Cheip OS di microSD dengan failsafe watchdog hardware 180 detik yang otomatis kembali ke Download Mode jika boot gagal."
+          }
+        }
+      ],
+      "revert": {
+        "en": "Enter Download Mode (Settings > System > Restart into Download Mode, or Volume Down + Home + Power) and flash back your backed-up stock Tizen KERNEL image: sudo heimdall flash --KERNEL stock-dzImage.",
+        "id": "Masuk Download Mode (Settings > System > Restart into Download Mode, atau Volume Bawah + Home + Power) lalu flash kembali backup KERNEL Tizen stok Anda: sudo heimdall flash --KERNEL stock-dzImage."
+      }
+    }
+  }
+}

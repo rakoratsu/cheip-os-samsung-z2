@@ -1,0 +1,733 @@
+From d4b272b20e42b8888be06085c3a3fd73d0bc7304 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 20:15:53 +0700
+Subject: [PATCH 12/15] ASoC: codecs: sc2723: add headset jack/buttons, Master
+ volume, and SC9830i audio fixes
+
+Add integrated SC2723 PMIC 3.5mm headset jack detection (3-pole/4-pole
+auto-switch via pmic_eic 8 + headmic ADC) and 4-button press detection
+(KEY_MEDIA, KEY_VOICECOMMAND, KEY_VOLUMEUP, KEY_VOLUMEDOWN via pmic_eic 3)
+using system_dfl_wq.
+
+Fix SC9830i rev 0xc1 audio playback and capture:
+- Never set PMU0_HEADMIC_SLEEP_EN when analog audio or bias is idle/off.
+- Enable AUDIF/6.5M/RTC/XTL clocks before pulsing GLB_AUD_RSTS and keep
+  AUDIFA_CTRL bit 4 (sprd,keep-audifa-sync) on SC9830i.
+- Clear CDC2_DIFF_EN at probe for single-ended speaker mode.
+- Apply rev 0xc1 ADC PGA B-setting (ADCPGA_BYP=1, EN=2).
+- Expose a unified Master Playback Volume control (0..13, -39..0 dB)
+  driving Speaker (0..13) and Headphone (0..12) in lockstep.
+---
+ sound/soc/codecs/sc2723-codec.c | 525 ++++++++++++++++++++++++++++++--
+ 1 file changed, 505 insertions(+), 20 deletions(-)
+
+diff --git a/sound/soc/codecs/sc2723-codec.c b/sound/soc/codecs/sc2723-codec.c
+index 891619404..51a631db5 100644
+--- a/sound/soc/codecs/sc2723-codec.c
++++ b/sound/soc/codecs/sc2723-codec.c
+@@ -22,12 +22,19 @@
+ #include <linux/bitfield.h>
+ #include <linux/bits.h>
+ #include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/iio/consumer.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
+ #include <linux/mod_devicetable.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
++#include <linux/workqueue.h>
+ 
++#include <sound/jack.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+ #include <sound/tlv.h>
+@@ -35,9 +42,12 @@
+ /* SC2723 global registers */
+ #define GLB_ARM_MODULE_EN	0x800
+ #define  GLB_ANA_AUD_EN		BIT(4)
++#define  GLB_ANA_HDT_EN		BIT(5)
+ #define GLB_ARM_CLK_EN		0x804
+ #define  GLB_CLK_AUDIF_EN	BIT(0)
+ #define  GLB_CLK_AUD_6P5M_EN	BIT(1)
++#define  GLB_CLK_AUD_HBD_EN	BIT(3)
++#define  GLB_CLK_AUD_HID_EN	BIT(4)
+ #define GLB_RTC_CLK_EN		0x808
+ #define  GLB_RTC_AUD_EN		BIT(4)
+ #define GLB_ARM_RST		0x80c
+@@ -60,12 +70,17 @@
+ #define  PMU0_LDOCG_EN		BIT(10)		/* class-G LDO */
+ #define  PMU0_VB_EN		BIT(9)
+ #define  PMU0_VBO_EN		BIT(8)
++#define  PMU0_HEADMICBIAS_EN	BIT(7)
++#define  PMU0_HEADMIC_SLEEP_EN	BIT(6)
+ #define  PMU0_GND_PLGPD_EN	BIT(4)
+ #define ANA_PMU1		0x604
+ #define  PMU1_BIAS		GENMASK(15, 10)	/* BG, BG_IBIAS, VCM, VCM_BUF, SEL_VCMI, VCMI_FAST */
+ #define  PMU1_MICBIAS_EN	9
+ #define  PMU1_LDOCG_CTL		GENMASK(3, 1)	/* fall ILD, fall ISET, ramp */
+ #define  PMU1_LDOVBO_FAST_EN	BIT(0)
++#define ANA_PMU2		0x608
++#define  PMU2_MICBIAS_V		GENMASK(12, 11)
++#define  PMU2_HEADMICBIAS_V	GENMASK(10, 9)
+ #define ANA_PMU3		0x60c
+ #define  PMU3_PA_AB_I		GENMASK(13, 11)
+ #define  PMU3_PA_LDO_V		GENMASK(10, 8)
+@@ -78,7 +93,9 @@
+ #define  CDC0_DAC_CLK_EN	11
+ #define  CDC0_DRV_CLK_EN	8
+ #define ANA_CDC1		0x620
++#define  CDC1_ADCPGAL_BYP	GENMASK(15, 14)
+ #define  CDC1_ADCPGAL_EN	GENMASK(13, 12)
++#define  CDC1_ADCPGAR_BYP	GENMASK(11, 10)
+ #define  CDC1_ADCPGAR_EN	GENMASK(9, 8)
+ #define  CDC1_ADC_IBUF_PD	7
+ #define  CDC1_ADCL_PD		5
+@@ -129,8 +146,26 @@
+ #define ANA_CDC16		0x65c
+ #define  CDC16_LP_MASK		(GENMASK(15, 8) | BIT(2) | BIT(1))
+ #define  CDC16_LP_VAL		0xee06
++#define ANA_HDT0		0x668
++#define  HDT0_V2ADC_EN		BIT(15)
++#define  HDT0_HEAD2ADC_SEL	GENMASK(14, 11)
++#define   HDT0_ADC_DISABLE	0
++#define   HDT0_ADC_HEADMIC_IN	1
++#define  HDT0_HEAD_INS_PD	BIT(10)
++#define  HDT0_HEAD_INS_VREF	GENMASK(9, 8)
++#define   HDT0_INS_VREF_2P1	3
++#define  HDT0_HEADDETECT_PD	BIT(7)
++#define  HDT0_HEAD_SDET		GENMASK(6, 5)
++#define   HDT0_SDET_2P5		1
++#define  HDT0_HEAD_SBUT		GENMASK(4, 1)
++#define   HDT0_SBUT_DEFAULT	4
++#define   HDT0_SBUT_DISABLE	0xf
+ #define ANA_HDT1		0x66c
++#define  HDT1_GND_DET_PU_PD	BIT(15)
+ #define  HDT1_HEAD_L_INT_PU_PD	BIT(14)
++#define ANA_STS0		0x674
++#define  STS0_HEAD_BUTTON	BIT(11)
++#define  STS0_HEAD_INSERT	BIT(10)
+ #define ANA_DIG_CFG0		0x68c
+ #define  DIG_DACL_EN		BIT(9)
+ #define  DIG_ADCL_EN		BIT(10)
+@@ -142,20 +177,53 @@
+ #define CG_SWITCH_DELAY_MS	10
+ #define CG_PA_EN_DELAY_MS	130
+ 
++#define SC2723_JACK_BTN_MASK	(SND_JACK_BTN_0 | SND_JACK_BTN_1 | \
++				 SND_JACK_BTN_2 | SND_JACK_BTN_3)
++#define SC2723_JACK_MASK	(SND_JACK_HEADSET | SC2723_JACK_BTN_MASK)
++#define SC2723_4POLE_ADC_MIN	2800
++
+ struct sc2723_codec {
++	struct device *dev;
+ 	struct regmap *regmap;
+ 	bool spk_pa_class_d;
++	bool keep_audifa_sync;
++	bool is_rev_c1;
++
++	struct mutex bias_lock;
++	bool analog_power_on;
++	bool headmic_bias_on;
++
++	/* Optional integrated SC2723 PMIC headset jack & button detection */
++	struct gpio_desc *hp_det_gpio;
++	struct gpio_desc *hp_btn_gpio;
++	struct iio_channel *headmic_adc;
++	int hp_det_irq;
++	int hp_btn_irq;
++	bool hp_btn_irq_enabled;
++
++	struct mutex jack_lock;
++	struct snd_soc_jack jack;
++	struct snd_soc_jack_pin jack_pins[2];
++	struct delayed_work det_work;
++	struct delayed_work btn_work;
++	int jack_status;
++	int btn_status;
++	u8 master_vol;
+ };
+ 
+ static int sc2723_analog_power_event(struct snd_soc_dapm_widget *w,
+ 				     struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
+ 
++	mutex_lock(&codec->bias_lock);
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
++		codec->analog_power_on = true;
+ 		snd_soc_component_update_bits(c, ANA_PMU0,
+-					      PMU0_VB_EN | PMU0_VBO_EN,
++					      PMU0_VB_EN | PMU0_VBO_EN |
++					      PMU0_HEADMIC_SLEEP_EN,
+ 					      PMU0_VB_EN | PMU0_VBO_EN);
+ 		snd_soc_component_update_bits(c, ANA_PMU1, PMU1_BIAS, PMU1_BIAS);
+ 		snd_soc_component_update_bits(c, ANA_PMU0, PMU0_OVP_LDO_EN,
+@@ -164,12 +232,17 @@ static int sc2723_analog_power_event(struct snd_soc_dapm_widget *w,
+ 		usleep_range(5000, 6000);
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMD:
++		codec->analog_power_on = false;
+ 		snd_soc_component_update_bits(c, ANA_PMU0, PMU0_OVP_LDO_EN, 0);
+-		snd_soc_component_update_bits(c, ANA_PMU1, PMU1_BIAS, 0);
+-		snd_soc_component_update_bits(c, ANA_PMU0,
+-					      PMU0_VB_EN | PMU0_VBO_EN, 0);
++		if (!codec->headmic_bias_on) {
++			snd_soc_component_update_bits(c, ANA_PMU1, PMU1_BIAS, 0);
++			snd_soc_component_update_bits(c, ANA_PMU0,
++						      PMU0_VB_EN | PMU0_VBO_EN,
++						      0);
++		}
+ 		break;
+ 	}
++	mutex_unlock(&codec->bias_lock);
+ 	return 0;
+ }
+ 
+@@ -366,10 +439,18 @@ static int sc2723_adc_pga_event(struct snd_soc_dapm_widget *w,
+ 				struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *c = snd_soc_dapm_to_component(w->dapm);
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
+ 	u32 mask = w->shift ? CDC1_ADCPGAR_EN : CDC1_ADCPGAL_EN;
++	u32 on_val;
++
++	if (codec->is_rev_c1)
++		on_val = w->shift ? FIELD_PREP(CDC1_ADCPGAR_EN, 2) :
++				    FIELD_PREP(CDC1_ADCPGAL_EN, 2);
++	else
++		on_val = mask;
+ 
+ 	snd_soc_component_update_bits(c, ANA_CDC1, mask,
+-				      SND_SOC_DAPM_EVENT_ON(event) ? mask : 0);
++				      SND_SOC_DAPM_EVENT_ON(event) ? on_val : 0);
+ 	return 0;
+ }
+ 
+@@ -385,6 +466,10 @@ static int sc2723_adc_event(struct snd_soc_dapm_widget *w,
+ 	return 0;
+ }
+ 
++#define SC2723_MASTER_MAX	13
++#define SC2723_HP_MASTER_CAP	12
++
++static const DECLARE_TLV_DB_SCALE(sc2723_master_tlv, -3900, 300, 1);
+ static const DECLARE_TLV_DB_SCALE(sc2723_dac_tlv, -1050, 150, 0);
+ static const DECLARE_TLV_DB_SCALE(sc2723_aol_tlv, -2400, 300, 0);
+ /*
+@@ -396,7 +481,41 @@ static const DECLARE_TLV_DB_SCALE(sc2723_hp_tlv, -3600, 300, 1);
+ static const DECLARE_TLV_DB_SCALE(sc2723_mic_tlv, 0, 600, 0);
+ static const DECLARE_TLV_DB_SCALE(sc2723_adc_tlv, -600, 75, 0);
+ 
++static int sc2723_master_vol_get(struct snd_kcontrol *kcontrol,
++				 struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
++
++	ucontrol->value.integer.value[0] = codec->master_vol;
++	return 0;
++}
++
++static int sc2723_master_vol_put(struct snd_kcontrol *kcontrol,
++				 struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
++	unsigned int val = ucontrol->value.integer.value[0];
++	unsigned int hp_val;
++
++	if (val > SC2723_MASTER_MAX)
++		return -EINVAL;
++	if (val == codec->master_vol)
++		return 0;
++
++	codec->master_vol = val;
++	hp_val = min_t(unsigned int, val, SC2723_HP_MASTER_CAP);
++	snd_soc_component_update_bits(c, ANA_CDC11, GENMASK(15, 12), val << 12);
++	snd_soc_component_update_bits(c, ANA_CDC12, GENMASK(11, 4),
++				      (hp_val << 8) | (hp_val << 4));
++	return 1;
++}
++
+ static const struct snd_kcontrol_new sc2723_controls[] = {
++	SOC_SINGLE_EXT_TLV("Master Playback Volume", SND_SOC_NOPM, 0,
++			   SC2723_MASTER_MAX, 0, sc2723_master_vol_get,
++			   sc2723_master_vol_put, sc2723_master_tlv),
+ 	SOC_DOUBLE_TLV("DAC Playback Volume", ANA_CDC10, 13, 10, 7, 0,
+ 		       sc2723_dac_tlv),
+ 	SOC_SINGLE_TLV("Speaker Playback Volume", ANA_CDC11, 12, 15, 0,
+@@ -551,29 +670,342 @@ module_param(keep_on_suspend, bool, 0444);
+ MODULE_PARM_DESC(keep_on_suspend,
+ 		 "keep playback paths and amplifiers powered through system suspend (no pop on resume)");
+ 
++static void sc2723_headmic_bias_set(struct sc2723_codec *codec, bool on)
++{
++	mutex_lock(&codec->bias_lock);
++	codec->headmic_bias_on = on;
++	if (on) {
++		regmap_update_bits(codec->regmap, ANA_PMU0,
++				   PMU0_VB_EN | PMU0_VBO_EN |
++				   PMU0_HEADMICBIAS_EN | PMU0_HEADMIC_SLEEP_EN,
++				   PMU0_VB_EN | PMU0_VBO_EN |
++				   PMU0_HEADMICBIAS_EN);
++		regmap_update_bits(codec->regmap, ANA_PMU1,
++				   PMU1_BIAS, PMU1_BIAS);
++	} else {
++		/*
++		 * Never assert PMU0_HEADMIC_SLEEP_EN when headmic bias is off:
++		 * on SC2723 rev 0xc1 setting bit 6 puts the analog codec bias
++		 * into sleep mode and silences both DAC and ADC paths.
++		 */
++		regmap_update_bits(codec->regmap, ANA_PMU0,
++				   PMU0_HEADMICBIAS_EN | PMU0_HEADMIC_SLEEP_EN,
++				   0);
++		if (!codec->analog_power_on) {
++			regmap_update_bits(codec->regmap, ANA_PMU1,
++					   PMU1_BIAS, 0);
++			regmap_update_bits(codec->regmap, ANA_PMU0,
++					   PMU0_VB_EN | PMU0_VBO_EN, 0);
++		}
++	}
++	mutex_unlock(&codec->bias_lock);
++}
++
++static int sc2723_headset_read_adc(struct sc2723_codec *codec)
++{
++	int i, val, sum = 0, cnt = 0;
++
++	if (!codec->headmic_adc)
++		return -ENODEV;
++
++	regmap_update_bits(codec->regmap, ANA_HDT0,
++			   HDT0_V2ADC_EN | HDT0_HEAD2ADC_SEL,
++			   HDT0_V2ADC_EN |
++			   FIELD_PREP(HDT0_HEAD2ADC_SEL, HDT0_ADC_HEADMIC_IN));
++	usleep_range(2000, 3000);
++
++	for (i = 0; i < 5; i++) {
++		if (!iio_read_channel_raw(codec->headmic_adc, &val)) {
++			sum += val;
++			cnt++;
++		}
++		usleep_range(200, 400);
++	}
++
++	regmap_update_bits(codec->regmap, ANA_HDT0,
++			   HDT0_V2ADC_EN | HDT0_HEAD2ADC_SEL,
++			   FIELD_PREP(HDT0_HEAD2ADC_SEL, HDT0_ADC_DISABLE));
++
++	return cnt ? (sum / cnt) : -EIO;
++}
++
++static void sc2723_btn_irq_set(struct sc2723_codec *codec, bool enable)
++{
++	if (codec->hp_btn_irq <= 0 || codec->hp_btn_irq_enabled == enable)
++		return;
++	if (enable)
++		enable_irq(codec->hp_btn_irq);
++	else
++		disable_irq(codec->hp_btn_irq);
++	codec->hp_btn_irq_enabled = enable;
++}
++
++static void sc2723_headset_det_work(struct work_struct *work)
++{
++	struct sc2723_codec *codec = container_of(to_delayed_work(work),
++						  struct sc2723_codec,
++						  det_work);
++	unsigned int sts0 = 0;
++	int det, adc = -1, status;
++
++	mutex_lock(&codec->jack_lock);
++	det = gpiod_get_value_cansleep(codec->hp_det_gpio);
++	regmap_read(codec->regmap, ANA_STS0, &sts0);
++
++	if (det > 0) {
++		sc2723_headmic_bias_set(codec, true);
++		msleep(50);
++
++		/* Re-verify plug still seated after bias settle */
++		if (gpiod_get_value_cansleep(codec->hp_det_gpio) <= 0) {
++			sc2723_headmic_bias_set(codec, false);
++			goto out_unlock;
++		}
++
++		adc = sc2723_headset_read_adc(codec);
++		if (adc >= SC2723_4POLE_ADC_MIN) {
++			status = SND_JACK_HEADSET;
++			regmap_update_bits(codec->regmap, ANA_HDT0,
++					   HDT0_HEAD_SBUT,
++					   FIELD_PREP(HDT0_HEAD_SBUT,
++						      HDT0_SBUT_DEFAULT));
++			sc2723_btn_irq_set(codec, true);
++		} else {
++			status = SND_JACK_HEADPHONE;
++			sc2723_btn_irq_set(codec, false);
++			regmap_update_bits(codec->regmap, ANA_HDT0,
++					   HDT0_HEAD_SBUT,
++					   FIELD_PREP(HDT0_HEAD_SBUT,
++						      HDT0_SBUT_DISABLE));
++			sc2723_headmic_bias_set(codec, false);
++		}
++
++		codec->jack_status = status;
++		codec->btn_status = 0;
++		snd_soc_jack_report(&codec->jack, status, SC2723_JACK_MASK);
++		dev_info(codec->dev, "headset plugged in (%s, adc=%d, sts0=0x%04x)\n",
++			 status == SND_JACK_HEADSET ? "4-pole" : "3-pole",
++			 adc, sts0);
++	} else {
++		sc2723_btn_irq_set(codec, false);
++		regmap_update_bits(codec->regmap, ANA_HDT0,
++				   HDT0_HEAD_SBUT | HDT0_V2ADC_EN,
++				   FIELD_PREP(HDT0_HEAD_SBUT,
++					      HDT0_SBUT_DISABLE));
++		sc2723_headmic_bias_set(codec, false);
++
++		if (codec->jack_status || codec->btn_status)
++			dev_info(codec->dev, "headset unplugged (sts0=0x%04x)\n",
++				 sts0);
++		codec->jack_status = 0;
++		codec->btn_status = 0;
++		snd_soc_jack_report(&codec->jack, 0, SC2723_JACK_MASK);
++	}
++
++out_unlock:
++	mutex_unlock(&codec->jack_lock);
++}
++
++static int sc2723_adc_to_button(int adc)
++{
++	if (adc < 0)
++		return 0;
++	if (adc <= 496)
++		return SND_JACK_BTN_0;	/* KEY_MEDIA / hook */
++	if (adc <= 695)
++		return SND_JACK_BTN_1;	/* KEY_VOICECOMMAND */
++	if (adc <= 1199)
++		return SND_JACK_BTN_2;	/* KEY_VOLUMEUP */
++	if (adc <= 2780)
++		return SND_JACK_BTN_3;	/* KEY_VOLUMEDOWN */
++	return 0;
++}
++
++static void sc2723_headset_btn_work(struct work_struct *work)
++{
++	struct sc2723_codec *codec = container_of(to_delayed_work(work),
++						  struct sc2723_codec,
++						  btn_work);
++	int det, pressed, adc, btn;
++
++	mutex_lock(&codec->jack_lock);
++	if (!(codec->jack_status & SND_JACK_MICROPHONE))
++		goto out_unlock;
++
++	det = gpiod_get_value_cansleep(codec->hp_det_gpio);
++	if (det <= 0)
++		goto out_unlock;
++
++	pressed = gpiod_get_value_cansleep(codec->hp_btn_gpio);
++	if (pressed > 0) {
++		adc = sc2723_headset_read_adc(codec);
++		/* Ensure plug wasn't pulled during ADC sampling */
++		if (gpiod_get_value_cansleep(codec->hp_det_gpio) <= 0)
++			goto out_unlock;
++		btn = sc2723_adc_to_button(adc);
++		if (btn && btn != codec->btn_status) {
++			codec->btn_status = btn;
++			snd_soc_jack_report(&codec->jack,
++					    codec->jack_status | btn,
++					    SC2723_JACK_BTN_MASK);
++			dev_dbg(codec->dev, "headset button press (adc=%d, btn=0x%x)\n",
++				adc, btn);
++		}
++	} else if (codec->btn_status) {
++		codec->btn_status = 0;
++		snd_soc_jack_report(&codec->jack, codec->jack_status,
++				    SC2723_JACK_BTN_MASK);
++		dev_dbg(codec->dev, "headset button release\n");
++	}
++
++out_unlock:
++	mutex_unlock(&codec->jack_lock);
++}
++
++static irqreturn_t sc2723_headset_det_irq(int irq, void *data)
++{
++	struct sc2723_codec *codec = data;
++
++	mod_delayed_work(system_dfl_wq, &codec->det_work, msecs_to_jiffies(150));
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t sc2723_headset_btn_irq(int irq, void *data)
++{
++	struct sc2723_codec *codec = data;
++
++	mod_delayed_work(system_dfl_wq, &codec->btn_work, msecs_to_jiffies(30));
++	return IRQ_HANDLED;
++}
++
++static int sc2723_headset_setup(struct snd_soc_component *c,
++				struct sc2723_codec *codec)
++{
++	int ret;
++
++	if (!codec->hp_det_gpio)
++		return 0;
++
++	/* Enable PMIC headset insert & button detection clocks and analog block */
++	regmap_update_bits(codec->regmap, GLB_ARM_MODULE_EN,
++			   GLB_ANA_HDT_EN, GLB_ANA_HDT_EN);
++	regmap_update_bits(codec->regmap, GLB_ARM_CLK_EN,
++			   GLB_CLK_AUD_HID_EN | GLB_CLK_AUD_HBD_EN,
++			   GLB_CLK_AUD_HID_EN | GLB_CLK_AUD_HBD_EN);
++	regmap_update_bits(codec->regmap, ANA_PMU0,
++			   PMU0_GND_PLGPD_EN, PMU0_GND_PLGPD_EN);
++	regmap_update_bits(codec->regmap, ANA_PMU1,
++			   PMU1_LDOVBO_FAST_EN, PMU1_LDOVBO_FAST_EN);
++	/* 3.0 V VMICBIAS / HEADMICBIAS to match board button ADC thresholds */
++	regmap_update_bits(codec->regmap, ANA_PMU2,
++			   PMU2_MICBIAS_V | PMU2_HEADMICBIAS_V,
++			   FIELD_PREP(PMU2_MICBIAS_V, 3) |
++			   FIELD_PREP(PMU2_HEADMICBIAS_V, 3));
++	regmap_update_bits(codec->regmap, ANA_HDT1,
++			   HDT1_GND_DET_PU_PD | HDT1_HEAD_L_INT_PU_PD,
++			   HDT1_HEAD_L_INT_PU_PD);
++	regmap_update_bits(codec->regmap, ANA_HDT0,
++			   HDT0_V2ADC_EN | HDT0_HEAD2ADC_SEL |
++			   HDT0_HEAD_INS_PD | HDT0_HEAD_INS_VREF |
++			   HDT0_HEADDETECT_PD | HDT0_HEAD_SDET |
++			   HDT0_HEAD_SBUT,
++			   FIELD_PREP(HDT0_HEAD_INS_VREF, HDT0_INS_VREF_2P1) |
++			   FIELD_PREP(HDT0_HEAD_SDET, HDT0_SDET_2P5) |
++			   FIELD_PREP(HDT0_HEAD_SBUT, HDT0_SBUT_DISABLE));
++
++	codec->jack_pins[0].pin = "Headphones";
++	codec->jack_pins[0].mask = SND_JACK_HEADPHONE;
++	codec->jack_pins[0].invert = false;
++	codec->jack_pins[1].pin = "Speaker";
++	codec->jack_pins[1].mask = SND_JACK_HEADPHONE;
++	codec->jack_pins[1].invert = true;
++
++	ret = snd_soc_card_jack_new_pins(c->card, "Headset", SC2723_JACK_MASK,
++					 &codec->jack, codec->jack_pins,
++					 ARRAY_SIZE(codec->jack_pins));
++	if (ret) {
++		dev_err(codec->dev, "failed to create headset jack: %d\n", ret);
++		return ret;
++	}
++
++	snd_jack_set_key(codec->jack.jack, SND_JACK_BTN_0, KEY_MEDIA);
++	snd_jack_set_key(codec->jack.jack, SND_JACK_BTN_1, KEY_VOICECOMMAND);
++	snd_jack_set_key(codec->jack.jack, SND_JACK_BTN_2, KEY_VOLUMEUP);
++	snd_jack_set_key(codec->jack.jack, SND_JACK_BTN_3, KEY_VOLUMEDOWN);
++
++	gpiod_set_debounce(codec->hp_det_gpio, 25000);
++	codec->hp_det_irq = gpiod_to_irq(codec->hp_det_gpio);
++	if (codec->hp_det_irq > 0) {
++		ret = request_threaded_irq(codec->hp_det_irq, NULL,
++					   sc2723_headset_det_irq,
++					   IRQF_TRIGGER_RISING |
++					   IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
++					   "sc2723-hp-det", codec);
++		if (ret) {
++			dev_err(codec->dev, "failed to request hp_det irq %d: %d\n",
++				codec->hp_det_irq, ret);
++			codec->hp_det_irq = 0;
++			return ret;
++		}
++	}
++
++	if (codec->hp_btn_gpio) {
++		gpiod_set_debounce(codec->hp_btn_gpio, 30000);
++		codec->hp_btn_irq = gpiod_to_irq(codec->hp_btn_gpio);
++		if (codec->hp_btn_irq > 0) {
++			ret = request_threaded_irq(codec->hp_btn_irq, NULL,
++						   sc2723_headset_btn_irq,
++						   IRQF_TRIGGER_RISING |
++						   IRQF_TRIGGER_FALLING |
++						   IRQF_ONESHOT |
++						   IRQF_NO_AUTOEN,
++						   "sc2723-hp-btn", codec);
++			if (ret) {
++				dev_warn(codec->dev,
++					 "failed to request hp_btn irq %d: %d\n",
++					 codec->hp_btn_irq, ret);
++				codec->hp_btn_irq = 0;
++			}
++		}
++	}
++
++	/* Probe initial jack state */
++	queue_delayed_work(system_dfl_wq, &codec->det_work, msecs_to_jiffies(200));
++	dev_info(codec->dev, "SC2723 headset detection & buttons enabled (det_irq=%d btn_irq=%d)\n",
++		 codec->hp_det_irq, codec->hp_btn_irq);
++	return 0;
++}
++
+ static int sc2723_codec_component_probe(struct snd_soc_component *c)
+ {
+ 	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
++	unsigned int id = 0;
+ 
+ 	/* the registers belong to the PMIC's regmap */
+ 	snd_soc_component_init_regmap(c, codec->regmap);
+ 	snd_soc_component_update_bits(c, GLB_ARM_MODULE_EN, GLB_ANA_AUD_EN,
+ 				      GLB_ANA_AUD_EN);
+ 	snd_soc_component_write(c, GLB_AUD_SLP_CTRL, 0);
+-	snd_soc_component_update_bits(c, GLB_ARM_RST, GLB_AUD_RSTS,
+-				      GLB_AUD_RSTS);
+-	udelay(10);
+-	snd_soc_component_update_bits(c, GLB_ARM_RST, GLB_AUD_RSTS, 0);
++	/* Enable AUDIF, 6.5 MHz, 32 kHz and 26 MHz clocks before synchronous reset */
+ 	snd_soc_component_update_bits(c, GLB_ARM_CLK_EN,
+ 				      GLB_CLK_AUDIF_EN | GLB_CLK_AUD_6P5M_EN,
+ 				      GLB_CLK_AUDIF_EN | GLB_CLK_AUD_6P5M_EN);
+ 	snd_soc_component_update_bits(c, GLB_AUDIO_CTRL0, GLB_6P5M_TX_INV,
+ 				      GLB_6P5M_TX_INV);
+-	snd_soc_component_update_bits(c, AUDIFA_CTRL, AUDIFA_ADSYNC_REUSE, 0);
+ 	snd_soc_component_update_bits(c, GLB_RTC_CLK_EN, GLB_RTC_AUD_EN,
+ 				      GLB_RTC_AUD_EN);
+ 	snd_soc_component_update_bits(c, GLB_XTL_WAIT_CTRL, GLB_XTL_EN,
+ 				      GLB_XTL_EN);
++	snd_soc_component_update_bits(c, GLB_ARM_RST, GLB_AUD_RSTS,
++				      GLB_AUD_RSTS);
++	udelay(10);
++	snd_soc_component_update_bits(c, GLB_ARM_RST, GLB_AUD_RSTS, 0);
++	if (!codec->keep_audifa_sync)
++		snd_soc_component_update_bits(c, AUDIFA_CTRL,
++					      AUDIFA_ADSYNC_REUSE, 0);
++	/* Start with HEADMIC_SLEEP_EN=0 and speaker single-ended DIFF_EN=0 */
++	snd_soc_component_update_bits(c, ANA_PMU0, PMU0_HEADMIC_SLEEP_EN, 0);
++	snd_soc_component_update_bits(c, ANA_CDC2, CDC2_DIFF_EN, 0);
+ 	/* both DACs into the mono speaker, each into its HP side */
+ 	snd_soc_component_update_bits(c, ANA_CDC6,
+ 				      BIT(CDC6_DACL_AOL) | BIT(CDC6_DACR_AOL),
+@@ -581,23 +1013,30 @@ static int sc2723_codec_component_probe(struct snd_soc_component *c)
+ 	snd_soc_component_update_bits(c, ANA_CDC7,
+ 				      BIT(CDC7_DACL_HPL) | BIT(CDC7_DACR_HPR),
+ 				      BIT(CDC7_DACL_HPL) | BIT(CDC7_DACR_HPR));
+-	/* main microphone into both ADCs; HAL gains: HP 8, ADC PGA 12 */
++	/* main microphone into both ADCs; default Master 10 (SPK +6 dB, HP -6 dB), ADC PGA 12 */
+ 	snd_soc_component_update_bits(c, ANA_CDC5,
+ 				      BIT(CDC5_MIC_ADCL) | BIT(CDC5_MIC_ADCR),
+ 				      BIT(CDC5_MIC_ADCL) | BIT(CDC5_MIC_ADCR));
++	codec->master_vol = 10;
++	snd_soc_component_update_bits(c, ANA_CDC11, GENMASK(15, 12), 10 << 12);
+ 	snd_soc_component_update_bits(c, ANA_CDC12, GENMASK(11, 4),
+-				      8 << 8 | 8 << 4);
++				      10 << 8 | 10 << 4);
+ 	snd_soc_component_update_bits(c, ANA_CDC9, GENMASK(15, 4),
+ 				      12 << 10 | 12 << 4);
++	regmap_read(codec->regmap, GLB_CHIP_ID_LOW, &id);
++	codec->is_rev_c1 = ((id & 0xff) == 0xc1);
+ 	if (codec->spk_pa_class_d) {
+-		unsigned int id = 0;
+-
+-		/* SC2723S/M rev 0xc1 low-power bias & DC offset removal */
+-		regmap_read(codec->regmap, GLB_CHIP_ID_LOW, &id);
+-		if ((id & 0xff) == 0xc1)
++		/* SC2723S/M rev 0xc1 low-power bias, ADC PGA B-setting & DC offset removal */
++		if (codec->is_rev_c1) {
+ 			snd_soc_component_update_bits(c, ANA_CDC16,
+ 						      CDC16_LP_MASK,
+ 						      CDC16_LP_VAL);
++			snd_soc_component_update_bits(c, ANA_CDC1,
++						      CDC1_ADCPGAL_BYP |
++						      CDC1_ADCPGAR_BYP,
++						      FIELD_PREP(CDC1_ADCPGAL_BYP, 1) |
++						      FIELD_PREP(CDC1_ADCPGAR_BYP, 1));
++		}
+ 		snd_soc_component_update_bits(c, ANA_CDC2, CDC2_DACDC_RMV_EN,
+ 					      CDC2_DACDC_RMV_EN);
+ 		snd_soc_component_update_bits(c, ANA_PMU1, PMU1_LDOVBO_FAST_EN,
+@@ -616,14 +1055,28 @@ static int sc2723_codec_component_probe(struct snd_soc_component *c)
+ 		snd_soc_dapm_ignore_suspend(dapm, "HPOL");
+ 		snd_soc_dapm_ignore_suspend(dapm, "HPOR");
+ 	}
+-	return 0;
++	return sc2723_headset_setup(c, codec);
+ }
+ 
+ static void sc2723_codec_component_remove(struct snd_soc_component *c)
+ {
++	struct sc2723_codec *codec = snd_soc_component_get_drvdata(c);
++
++	if (codec->hp_btn_irq > 0)
++		free_irq(codec->hp_btn_irq, codec);
++	if (codec->hp_det_irq > 0)
++		free_irq(codec->hp_det_irq, codec);
++	cancel_delayed_work_sync(&codec->btn_work);
++	cancel_delayed_work_sync(&codec->det_work);
++	if (codec->headmic_bias_on)
++		sc2723_headmic_bias_set(codec, false);
++
+ 	snd_soc_component_update_bits(c, GLB_ARM_CLK_EN,
+-				      GLB_CLK_AUDIF_EN | GLB_CLK_AUD_6P5M_EN, 0);
+-	snd_soc_component_update_bits(c, GLB_ARM_MODULE_EN, GLB_ANA_AUD_EN, 0);
++				      GLB_CLK_AUDIF_EN | GLB_CLK_AUD_6P5M_EN |
++				      GLB_CLK_AUD_HID_EN | GLB_CLK_AUD_HBD_EN,
++				      0);
++	snd_soc_component_update_bits(c, GLB_ARM_MODULE_EN,
++				      GLB_ANA_AUD_EN | GLB_ANA_HDT_EN, 0);
+ }
+ 
+ static const struct snd_soc_component_driver sc2723_codec_driver = {
+@@ -667,11 +1120,42 @@ static int sc2723_codec_probe(struct platform_device *pdev)
+ 	codec = devm_kzalloc(dev, sizeof(*codec), GFP_KERNEL);
+ 	if (!codec)
+ 		return -ENOMEM;
++	codec->dev = dev;
++	mutex_init(&codec->bias_lock);
++	mutex_init(&codec->jack_lock);
++	INIT_DELAYED_WORK(&codec->det_work, sc2723_headset_det_work);
++	INIT_DELAYED_WORK(&codec->btn_work, sc2723_headset_btn_work);
++
+ 	codec->regmap = dev_get_regmap(dev->parent, NULL);
+ 	if (!codec->regmap)
+ 		return dev_err_probe(dev, -ENODEV, "no PMIC regmap\n");
+ 	codec->spk_pa_class_d = of_property_read_bool(dev->of_node,
+ 						      "sprd,spk-pa-class-d");
++	codec->keep_audifa_sync = of_property_read_bool(dev->of_node,
++							"sprd,keep-audifa-sync");
++
++	codec->hp_det_gpio = devm_gpiod_get_optional(dev, "hp-det", GPIOD_IN);
++	if (IS_ERR(codec->hp_det_gpio))
++		return dev_err_probe(dev, PTR_ERR(codec->hp_det_gpio),
++				     "failed to get hp-det gpio\n");
++
++	if (codec->hp_det_gpio) {
++		codec->hp_btn_gpio = devm_gpiod_get_optional(dev, "hp-btn",
++							     GPIOD_IN);
++		if (IS_ERR(codec->hp_btn_gpio))
++			return dev_err_probe(dev, PTR_ERR(codec->hp_btn_gpio),
++					     "failed to get hp-btn gpio\n");
++
++		codec->headmic_adc = devm_iio_channel_get(dev, "headmic");
++		if (IS_ERR(codec->headmic_adc)) {
++			if (PTR_ERR(codec->headmic_adc) == -EPROBE_DEFER)
++				return -EPROBE_DEFER;
++			dev_warn(dev, "no headmic ADC channel (%ld), 3-pole only\n",
++				 PTR_ERR(codec->headmic_adc));
++			codec->headmic_adc = NULL;
++		}
++	}
++
+ 	platform_set_drvdata(pdev, codec);
+ 
+ 	return devm_snd_soc_register_component(dev, &sc2723_codec_driver,
+@@ -695,3 +1179,4 @@ module_platform_driver(sc2723_codec_platform_driver);
+ 
+ MODULE_DESCRIPTION("Spreadtrum SC2723 PMIC audio codec");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("IIO_CONSUMER");
+-- 
+2.56.0
+

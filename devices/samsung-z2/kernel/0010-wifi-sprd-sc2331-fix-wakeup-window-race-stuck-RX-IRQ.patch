@@ -1,0 +1,369 @@
+From a52f60acf08b38c7f5988ba0623d97f68487c087 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Wed, 9 Dec 2026 07:42:07 +0700
+Subject: [PATCH 10/15] wifi: sprd: sc2331: fix wakeup window race, stuck RX
+ IRQ, tx_cnt desync, and 4K cali ACK
+
+---
+ drivers/net/wireless/sprd/sc2331_sdio.c | 199 ++++++++++++++----------
+ 1 file changed, 117 insertions(+), 82 deletions(-)
+
+diff --git a/drivers/net/wireless/sprd/sc2331_sdio.c b/drivers/net/wireless/sprd/sc2331_sdio.c
+index ae916f9a0..6137072c8 100644
+--- a/drivers/net/wireless/sprd/sc2331_sdio.c
++++ b/drivers/net/wireless/sprd/sc2331_sdio.c
+@@ -38,7 +38,7 @@
+ #define DL_TYPE_END		3
+ #define DL_TYPE_EXEC		4
+ 
+-#define MARLIN_WAKE_MS		1500
++#define MARLIN_WAKE_MS		1200
+ #define MARLIN_ACK_HIGH_MS	300
+ 
+ struct sc2331_sdio {
+@@ -64,7 +64,7 @@ struct sc2331_sdio {
+ 
+ 	struct workqueue_struct *wq;
+ 	struct work_struct init_work;
+-	struct work_struct rx_work;
++	struct delayed_work rx_work;
+ 
+ 	int last_rx_chn;
+ 	u32 tx_cnt;
+@@ -125,18 +125,28 @@ static int sc2331_get_chn_datalen_locked(struct sc2331_sdio *sdio, u32 chn)
+ 	return (int)((u32)b0 | ((u32)b1 << 8) | ((u32)b2 << 16));
+ }
+ 
++static void sc2331_invalidate_awake(struct sc2331_sdio *sdio)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&sdio->wake_lock, flags);
++	sdio->awake = false;
++	timer_delete(&sdio->sleep_timer);
++	spin_unlock_irqrestore(&sdio->wake_lock, flags);
++}
++
+ static void sc2331_sleep_timer_fn(struct timer_list *t)
+ {
+ 	struct sc2331_sdio *sdio = timer_container_of(sdio, t, sleep_timer);
+ 	unsigned long flags;
+ 
++	spin_lock_irqsave(&sdio->wake_lock, flags);
+ 	if (gpiod_get_value(sdio->pdata->wake_ack)) {
+ 		mod_timer(&sdio->sleep_timer,
+ 			  jiffies + msecs_to_jiffies(MARLIN_ACK_HIGH_MS));
++		spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ 		return;
+ 	}
+-
+-	spin_lock_irqsave(&sdio->wake_lock, flags);
+ 	sdio->awake = false;
+ 	spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ }
+@@ -183,7 +193,7 @@ static irqreturn_t sc2331_data_irq_isr(int irq, void *data)
+ 	if (!sdio->download_fin)
+ 		complete(&sdio->dl_rx_ready);
+ 	else
+-		queue_work(sdio->wq, &sdio->rx_work);
++		queue_delayed_work(sdio->wq, &sdio->rx_work, 0);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -193,9 +203,9 @@ static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
+ {
+ 	unsigned long flags;
+ 	unsigned long rem;
+-	int retry;
++	int retry, wait_lo;
+ 
+-	for (retry = 0; retry < 3; retry++) {
++	for (retry = 0; retry < 4; retry++) {
+ 		spin_lock_irqsave(&sdio->wake_lock, flags);
+ 		if (sdio->awake) {
+ 			spin_unlock_irqrestore(&sdio->wake_lock, flags);
+@@ -203,17 +213,15 @@ static int sc2331_wakeup_locked(struct sc2331_sdio *sdio)
+ 		}
+ 		spin_unlock_irqrestore(&sdio->wake_lock, flags);
+ 
+-		/* If wake_ack is already high (e.g. Marlin self-woke), wait briefly */
+-		if (gpiod_get_value_cansleep(sdio->pdata->wake_ack)) {
+-			msleep(10);
+-			if (gpiod_get_value_cansleep(sdio->pdata->wake_ack)) {
+-				spin_lock_irqsave(&sdio->wake_lock, flags);
+-				sdio->awake = true;
+-				mod_timer(&sdio->sleep_timer,
+-					  jiffies + msecs_to_jiffies(MARLIN_WAKE_MS));
+-				spin_unlock_irqrestore(&sdio->wake_lock, flags);
+-				return 0;
+-			}
++		/*
++		 * If wake_ack is currently HIGH from the tail of an earlier
++		 * ~250 ms pulse, wait for it to drop LOW so our wake_out pulse
++		 * produces a guaranteed fresh rising edge and full wake window.
++		 */
++		for (wait_lo = 0; wait_lo < 70; wait_lo++) {
++			if (!gpiod_get_value_cansleep(sdio->pdata->wake_ack))
++				break;
++			msleep(5);
+ 		}
+ 
+ 		spin_lock_irqsave(&sdio->wake_lock, flags);
+@@ -377,7 +385,7 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ {
+ 	struct device *dev = &sdio->func->dev;
+ 	const struct firmware *fw;
+-	u8 *pkt, *cali, ack[64];
++	u8 *pkt, *cali;
+ 	size_t off, num_chunks, total_len;
+ 	int ret, n;
+ 
+@@ -463,12 +471,12 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ 		goto out_free;
+ 	}
+ 
+-	n = sc2331_dl_read_ack(sdio, ack, sizeof(ack), 3000);
++	n = sc2331_dl_read_ack(sdio, cali, SC2331_CALI_SIZE, 3000);
+ 	if (n < 0) {
+ 		dev_warn(dev, "calibration ACK timed out (%d), continuing\n", n);
+ 	} else {
+-		dev_info(dev, "Marlin calibration ACK (%d B): %*ph (%*pE)\n",
+-			 n, min(n, 16), ack, min(n, 32), ack);
++		dev_info(dev, "Marlin calibration ACK (%d B): %*ph\n",
++			 n, min(n, 16), cali);
+ 	}
+ 
+ 	ret = 0;
+@@ -481,7 +489,8 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ 
+ static void sc2331_sdio_rx_work(struct work_struct *work)
+ {
+-	struct sc2331_sdio *sdio = container_of(work, struct sc2331_sdio, rx_work);
++	struct sc2331_sdio *sdio = container_of(to_delayed_work(work),
++						struct sc2331_sdio, rx_work);
+ 	int budget = 64;
+ 	int empty_retries = 0;
+ 
+@@ -493,12 +502,12 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		ret = sc2331_wakeup_locked(sdio);
+ 		if (ret) {
+ 			mutex_unlock(&sdio->bus_lock);
+-			msleep(20);
+ 			break;
+ 		}
+ 
+ 		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY, &rx_mask);
+ 		if (ret || rx_mask == 0xff) {
++			sc2331_invalidate_awake(sdio);
+ 			mutex_unlock(&sdio->bus_lock);
+ 			break;
+ 		}
+@@ -526,6 +535,8 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 
+ 		dlen = sc2331_get_chn_datalen_locked(sdio, chn);
+ 		if (dlen <= 0 || dlen > SC2331_RX_BUF_SIZE) {
++			if (dlen < 0)
++				sc2331_invalidate_awake(sdio);
+ 			dev_warn_ratelimited(&sdio->func->dev,
+ 					     "SDIO RX chn %d invalid len %d\n",
+ 					     chn, dlen);
+@@ -536,6 +547,8 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		sdio_claim_host(sdio->func);
+ 		ret = sdio_readsb(sdio->func, sdio->rx_buf, chn, dlen);
+ 		sdio_release_host(sdio->func);
++		if (ret)
++			sc2331_invalidate_awake(sdio);
+ 		mutex_unlock(&sdio->bus_lock);
+ 
+ 		if (ret) {
+@@ -559,8 +572,14 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 		}
+ 	}
+ 
+-	if (budget <= 0 && gpiod_get_value_cansleep(sdio->pdata->data_irq))
+-		queue_work(sdio->wq, &sdio->rx_work);
++	/*
++	 * data_irq is edge-rising: if it is still HIGH (either budget exhausted
++	 * or a transient bus/wake error occurred), re-arm via delayed work so
++	 * RX can never deadlock waiting for a rising edge that won't come.
++	 */
++	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
++		queue_delayed_work(sdio->wq, &sdio->rx_work,
++				   budget <= 0 ? 0 : msecs_to_jiffies(20));
+ }
+ 
+ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+@@ -573,74 +592,90 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 	size_t total_len = sizeof(*big_hdr) + msg_unit;
+ 	size_t aligned_len = ALIGN(total_len, SC2331_TX_ALIGN);
+ 	unsigned long deadline;
+-	int chn = -1, ret;
+-	u8 busy;
++	int chn = -1, ret = -ETIMEDOUT, attempt;
++	u8 busy = 0xff;
+ 
+ 	if (!sdio->download_fin)
+ 		return -ENODEV;
+ 	if (aligned_len > SC2331_TX_BUF_SIZE)
+ 		return -EMSGSIZE;
+ 
+-	mutex_lock(&sdio->bus_lock);
+-
+-	ret = sc2331_wakeup_locked(sdio);
+-	if (ret)
+-		goto out_unlock;
++	for (attempt = 0; attempt < 2; attempt++) {
++		chn = -1;
++		busy = 0xff;
++		deadline = jiffies + msecs_to_jiffies(1000);
++
++		for (;;) {
++			mutex_lock(&sdio->bus_lock);
++			ret = sc2331_wakeup_locked(sdio);
++			if (!ret) {
++				ret = sc2331_f0_readb_locked(sdio,
++							     SC2331_F0_TX_BUSY,
++							     &busy);
++				if (ret || busy == 0xff) {
++					sc2331_invalidate_awake(sdio);
++				} else {
++					if (!(busy & BIT(0)))
++						chn = 0;
++					else if (!(busy & BIT(1)))
++						chn = 1;
++					else if (!(busy & BIT(2)))
++						chn = 2;
++					if (chn >= 0)
++						break; /* keep bus_lock held */
++				}
++			}
++			mutex_unlock(&sdio->bus_lock);
+ 
+-	deadline = jiffies + msecs_to_jiffies(1000);
+-	for (;;) {
+-		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy);
+-		if (!ret && busy != 0xff) {
+-			if (!(busy & BIT(0)))
+-				chn = 0;
+-			else if (!(busy & BIT(1)))
+-				chn = 1;
+-			else if (!(busy & BIT(2)))
+-				chn = 2;
+-			if (chn >= 0)
+-				break;
+-		}
+-		if (time_after(jiffies, deadline)) {
+-			dev_warn_ratelimited(&sdio->func->dev,
+-					     "SDIO TX chn timeout (busy=0x%02x)\n",
+-					     busy);
+-			ret = -ETIMEDOUT;
+-			goto out_unlock;
++			if (time_after(jiffies, deadline)) {
++				dev_warn_ratelimited(&sdio->func->dev,
++						     "SDIO TX chn timeout (busy=0x%02x err=%d)\n",
++						     busy, ret);
++				return -ETIMEDOUT;
++			}
++			usleep_range(500, 1500);
+ 		}
+-		usleep_range(300, 800);
+-	}
+ 
+-	memset(sdio->tx_buf, 0, aligned_len);
+-	big_hdr = (struct sc2331_tx_big_hdr *)sdio->tx_buf;
+-	mhdr = (struct sc2331_msg_hdr *)(sdio->tx_buf + sizeof(*big_hdr));
++		memset(sdio->tx_buf, 0, aligned_len);
++		big_hdr = (struct sc2331_tx_big_hdr *)sdio->tx_buf;
++		mhdr = (struct sc2331_msg_hdr *)(sdio->tx_buf + sizeof(*big_hdr));
+ 
+-	mhdr->type = type;
+-	mhdr->mode = mode;
+-	mhdr->subtype = subtype;
+-	mhdr->len = cpu_to_le16((u16)len);
++		mhdr->type = type;
++		mhdr->mode = mode;
++		mhdr->subtype = subtype;
++		mhdr->len = cpu_to_le16((u16)len);
+ 
+-	if (type == SC2331_MSG_PKT) {
+-		put_unaligned_le32(sdio->pkt_seq++, (u8 *)(mhdr + 1));
+-	}
+-	if (len && data)
+-		memcpy((u8 *)(mhdr + 1) + head_extra, data, len);
++		if (type == SC2331_MSG_PKT)
++			put_unaligned_le32(sdio->pkt_seq, (u8 *)(mhdr + 1));
++		if (len && data)
++			memcpy((u8 *)(mhdr + 1) + head_extra, data, len);
+ 
+-	big_hdr->mode = mode;
+-	big_hdr->msg_num = 1;
+-	big_hdr->len = cpu_to_le16((u16)total_len);
+-	big_hdr->msg[0] = *mhdr;
+-	big_hdr->tx_cnt = cpu_to_le32(sdio->tx_cnt++);
++		big_hdr->mode = mode;
++		big_hdr->msg_num = 1;
++		big_hdr->len = cpu_to_le16((u16)total_len);
++		big_hdr->msg[0] = *mhdr;
++		big_hdr->tx_cnt = cpu_to_le32(sdio->tx_cnt);
++
++		sdio_claim_host(sdio->func);
++		ret = sdio_writesb(sdio->func, chn, sdio->tx_buf, aligned_len);
++		sdio_release_host(sdio->func);
++		if (!ret) {
++			sdio->tx_cnt++;
++			if (type == SC2331_MSG_PKT)
++				sdio->pkt_seq++;
++			mutex_unlock(&sdio->bus_lock);
++			return 0;
++		}
++
++		sc2331_invalidate_awake(sdio);
++		mutex_unlock(&sdio->bus_lock);
+ 
+-	sdio_claim_host(sdio->func);
+-	ret = sdio_writesb(sdio->func, chn, sdio->tx_buf, aligned_len);
+-	sdio_release_host(sdio->func);
+-	if (ret)
+ 		dev_warn_ratelimited(&sdio->func->dev,
+-				     "SDIO TX chn %d len %zu err %d\n",
+-				     chn, aligned_len, ret);
++				     "SDIO TX chn %d len %zu err %d (attempt %d)\n",
++				     chn, aligned_len, ret, attempt + 1);
++		msleep(10);
++	}
+ 
+-out_unlock:
+-	mutex_unlock(&sdio->bus_lock);
+ 	return ret;
+ }
+ 
+@@ -680,7 +715,7 @@ static void sc2331_sdio_init_work(struct work_struct *work)
+ 
+ 	/* Drain any pending initial RX event */
+ 	if (gpiod_get_value_cansleep(sdio->pdata->data_irq))
+-		queue_work(sdio->wq, &sdio->rx_work);
++		queue_delayed_work(sdio->wq, &sdio->rx_work, 0);
+ 
+ 	dev_info(dev, "SC2331 Marlin Wi-Fi ready!\n");
+ }
+@@ -711,7 +746,7 @@ static int sc2331_sdio_probe(struct sdio_func *func,
+ 	init_completion(&sdio->wake_comp);
+ 	timer_setup(&sdio->sleep_timer, sc2331_sleep_timer_fn, 0);
+ 	INIT_WORK(&sdio->init_work, sc2331_sdio_init_work);
+-	INIT_WORK(&sdio->rx_work, sc2331_sdio_rx_work);
++	INIT_DELAYED_WORK(&sdio->rx_work, sc2331_sdio_rx_work);
+ 
+ 	sdio->tx_buf = devm_kmalloc(dev, SC2331_TX_BUF_SIZE, GFP_KERNEL);
+ 	sdio->rx_buf = devm_kmalloc(dev, SC2331_RX_BUF_SIZE, GFP_KERNEL);
+@@ -800,7 +835,7 @@ static void sc2331_sdio_remove(struct sdio_func *func)
+ 	free_irq(sdio->data_irq_num, sdio);
+ 	free_irq(sdio->wake_ack_irq, sdio);
+ 	timer_delete_sync(&sdio->sleep_timer);
+-	cancel_work_sync(&sdio->rx_work);
++	cancel_delayed_work_sync(&sdio->rx_work);
+ 	destroy_workqueue(sdio->wq);
+ 
+ 	sdio_claim_host(func);
+-- 
+2.56.0
+
