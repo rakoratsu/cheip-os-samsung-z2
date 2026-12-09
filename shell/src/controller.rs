@@ -619,11 +619,31 @@ pub fn apply_volumes(ui: &AppWindow) {
     crate::player::set_media_gain(if hw > 0.001 { media / hw } else { 0.0 });
 }
 
+/// Called from the audio routing thread whenever `/etc/asound.conf` switches
+/// between the phone speaker and Bluetooth BlueALSA, so the new output picks up
+/// the current volume slider right away.
+pub fn on_audio_route_changed() {
+    let _ = slint::invoke_from_event_loop(|| {
+        if let Some(ui) = ui_handle() {
+            apply_volumes(&ui);
+        }
+    });
+}
+
 /// A system sound at volume v: the hardware goes up for it if needed, the
 /// media level stays where it is
 pub fn play_system(sound: crate::feedback::Sound, v: f32) {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.001 {
+        return;
+    }
+    // BlueALSA A2DP only allows a single active PCM client: opening it for a
+    // short UI tick (lock/unlock/charge/notification) kicks out the playing
+    // music stream with ENODEV. Only calls and alarms may interrupt BT media.
+    if sys::audio_is_bt()
+        && crate::player::any_playing()
+        && !matches!(sound, crate::feedback::Sound::Ring(_) | crate::feedback::Sound::Alarm(_))
+    {
         return;
     }
     let mut hw = HW_LEVEL.with(|h| h.get());
@@ -717,6 +737,42 @@ pub fn on_key(k: crate::keys::Key) {
         }
         crate::keys::Key::VolumeUp => volume_step(&ui, &mut s, 1),
         crate::keys::Key::VolumeDown => volume_step(&ui, &mut s, -1),
+        crate::keys::Key::Home => {
+            if s.screen_off {
+                s.screen_off = false;
+                crate::keys::touch_activity();
+                let g = ui.global::<Shell>();
+                g.set_screen_off(false);
+                g.set_power_menu(false);
+                crate::ctl_bright::screen_on();
+                if s.live {
+                    sys::set_screen(true);
+                    std::thread::spawn(|| { sys::helper(&["ui", "on"]); });
+                }
+                #[cfg(feature = "native")]
+                {
+                    crate::ctl_wl::screen(&ui, true);
+                    crate::ctl_wl::standby_leave();
+                }
+                return;
+            }
+            drop(s);
+            ui.invoke_nav_home();
+        }
+        crate::keys::Key::Back => {
+            if s.screen_off {
+                return;
+            }
+            drop(s);
+            ui.invoke_nav_back();
+        }
+        crate::keys::Key::Recents => {
+            if s.screen_off {
+                return;
+            }
+            drop(s);
+            ui.invoke_nav_recents();
+        }
         crate::keys::Key::PowerLong => {
             if s.ring_timer.is_some() {
                 stop_ring(&mut s);
@@ -788,50 +844,55 @@ pub fn on_key(k: crate::keys::Key) {
                 g.invoke_open_app(target.into(), w.width / 2.0 - 28.0, w.height / 2.0 - 28.0, 56.0);
                 return;
             }
-            s.screen_off = !s.screen_off;
-            if !s.screen_off {
-                crate::keys::touch_activity();
-            }
-            let g = ui.global::<Shell>();
-            if s.screen_off {
-                g.set_controls_open(false);
-                g.set_screen(ScreenId::Lock);
-            }
-            g.set_screen_off(s.screen_off);
-            g.set_power_menu(false);
-            // the lock tick when the screen goes off; the unlock tick plays on
-            // the real unlock (swipe or PIN), not when the screen wakes
-            if s.screen_off && ui.global::<Sys>().get_snd_lock() && ui.global::<Sys>().get_ringer() == 0 {
-                play_system(crate::feedback::Sound::Lock, 0.4);
-            }
-            if s.live {
-                sys::set_screen(!s.screen_off);
-            }
-            // CPU floor: responsive while the screen is on, idle when it is off
-            let on = !s.screen_off;
-            std::thread::spawn(move || {
-                sys::helper(&["ui", if on { "on" } else { "off" }]);
-            });
-            // outside apps stop drawing while the screen is off
-            #[cfg(feature = "native")]
-            crate::ctl_wl::screen(&ui, !s.screen_off);
-            #[cfg(feature = "native")]
-            if s.screen_off && s.live {
-                let keep = standby_keep(&s);
-                let keep_android = s.recents.iter().any(|r| r.android && keep.contains(&r.id));
-                crate::ctl_wl::standby_enter(&keep, keep_android);
-            } else {
-                crate::ctl_wl::standby_leave();
-            }
-            // standby: a minute later, close every app but the two kept
-            if s.screen_off && s.live {
-                let t = slint::Timer::default();
-                t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(60), standby_clean);
-                STANDBY.with(|x| *x.borrow_mut() = Some(t));
-            } else {
-                STANDBY.with(|x| *x.borrow_mut() = None);
-            }
+            let next_off = !s.screen_off;
+            apply_screen_off(&ui, &mut s, next_off);
         }
+    }
+}
+
+fn apply_screen_off(ui: &AppWindow, s: &mut State, off: bool) {
+    s.screen_off = off;
+    if !s.screen_off {
+        crate::keys::touch_activity();
+    }
+    let g = ui.global::<Shell>();
+    if s.screen_off {
+        g.set_controls_open(false);
+        g.set_screen(ScreenId::Lock);
+    }
+    g.set_screen_off(s.screen_off);
+    g.set_power_menu(false);
+    // the lock tick when the screen goes off; the unlock tick plays on
+    // the real unlock (swipe or PIN), not when the screen wakes
+    if s.screen_off && ui.global::<Sys>().get_snd_lock() && ui.global::<Sys>().get_ringer() == 0 {
+        play_system(crate::feedback::Sound::Lock, 0.4);
+    }
+    if s.live {
+        sys::set_screen(!s.screen_off);
+    }
+    // CPU floor: responsive while the screen is on, idle when it is off
+    let on = !s.screen_off;
+    std::thread::spawn(move || {
+        sys::helper(&["ui", if on { "on" } else { "off" }]);
+    });
+    // outside apps stop drawing while the screen is off
+    #[cfg(feature = "native")]
+    crate::ctl_wl::screen(ui, !s.screen_off);
+    #[cfg(feature = "native")]
+    if s.screen_off && s.live {
+        let keep = standby_keep(s);
+        let keep_android = s.recents.iter().any(|r| r.android && keep.contains(&r.id));
+        crate::ctl_wl::standby_enter(&keep, keep_android);
+    } else {
+        crate::ctl_wl::standby_leave();
+    }
+    // standby: a minute later, close every app but the two kept
+    if s.screen_off && s.live {
+        let t = slint::Timer::default();
+        t.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(60), standby_clean);
+        STANDBY.with(|x| *x.borrow_mut() = Some(t));
+    } else {
+        STANDBY.with(|x| *x.borrow_mut() = None);
     }
 }
 
@@ -868,6 +929,9 @@ fn standby_keep(st: &State) -> Vec<String> {
             v.push(a.into());
         }
     }
+    if crate::ctl_browser::keep_alive() && !v.iter().any(|x| x == "browser") {
+        v.push("browser".into());
+    }
     v
 }
 
@@ -896,7 +960,8 @@ fn standby_clean() {
             crate::ctl_wl::kill_app(&r.id);
         }
     }
-    s.recents.retain(|r| keep.contains(&r.id));
+    let audio_active = ui.global::<crate::Audio>().get_active();
+    s.recents.retain(|r| keep.contains(&r.id) || (audio_active && matches!(r.id.as_str(), "music" | "radio")));
     push_recents(&ui, &s);
 }
 
@@ -2989,6 +3054,29 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         }
         push_toggles(&ui, &s);
     }));
+    sysg.on_toggle_long(with!(ui, st, |ui, s, id| {
+        drop(s);
+        let page = match id.as_str() {
+            "wifi" => "wifi",
+            "bt" => "devices",
+            "dati" | "airplane" => "network",
+            "dnd" => "sound",
+            "dark" | "rot" | "abright" => "display",
+            "night" => "nightlight",
+            "eco" => "battery",
+            "gps" => "location",
+            "android" => "android",
+            _ => "",
+        };
+        ui.global::<Shell>().set_controls_open(false);
+        ui.global::<Settings>().invoke_open_page(page.into());
+        ui.global::<Shell>().invoke_open_app("settings".into(), 180.0, 120.0, 56.0);
+    }));
+    sysg.on_lock_screen(with!(ui, st, |ui, s| {
+        if !s.screen_off {
+            apply_screen_off(&ui, &mut s, true);
+        }
+    }));
     sysg.on_brightness_changed(with!(ui, st, |_ui, s, v| {
         if s.live {
             sys::set_brightness(v);
@@ -3798,8 +3886,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         push_notes(&ui, &s);
     }));
 
-    // Fotocamera: in mainline i sensori dei Lumia non hanno driver
-    ui.global::<Cam>().set_available(live && std::path::Path::new("/dev/video0").exists());
+    crate::ctl_camera::wire(ui, &st);
 
     crate::ctl_comm::wire(ui, &st);
     crate::ctl_comm::wire_sim(ui);
@@ -3977,11 +4064,12 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
                     _ => {}
                 }
             }
-            // Sound output follows the Bluetooth headphones: they reconnect on
-            // their own once trusted, so check every 15 s (bluetoothctl is cheap)
+            // Sound output follows Bluetooth headphones (auto-connect & disconnect):
+            // poll every 3 s while screen is on, 10 s while screen is off
             std::thread::spawn(|| loop {
                 sys::audio_route();
-                std::thread::sleep(std::time::Duration::from_secs(15));
+                let secs = if std::path::Path::new("/run/cheip-screen-off").exists() { 10 } else { 3 };
+                std::thread::sleep(std::time::Duration::from_secs(secs));
             });
         }
         let _ = size; // display size option removed: the default scale stays
@@ -4089,6 +4177,7 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
     let mut v = vec![clock, hw, plug, ota];
     v.extend(crate::ctl_comm::timers(ui, st));
     v.push(crate::ctl_files::timer(ui, st));
+    v.push(crate::ctl_camera::timer(ui, st));
     v
 }
 

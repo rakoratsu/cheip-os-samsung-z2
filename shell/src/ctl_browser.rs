@@ -13,9 +13,19 @@ use crate::{controller, AppWindow, WebG, WebTab};
 
 static CONN: Mutex<Option<UnixStream>> = Mutex::new(None);
 static CONNECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BROWSER_PLAYING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BROWSER_BG_KEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HISTORY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 /// a command given before the engine was up (the first address typed)
 static QUEUED: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+
+/// True when the browser is playing audio/video or explicitly kept awake
+/// (e.g. YouTube background play / WhatsApp Web): prevents cheip-shell from
+/// SIGSTOP-ing or killing the browser on app-switch or screen-off.
+pub fn keep_alive() -> bool {
+    BROWSER_PLAYING.load(std::sync::atomic::Ordering::Relaxed)
+        || BROWSER_BG_KEEP.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 fn sock() -> String {
     format!("{}/cheip-web.sock", std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/0".into()))
@@ -198,6 +208,31 @@ pub fn connect() {
                     });
                 });
             }
+            // YouTube / web audio handoff to native Lock-Screen GStreamer player
+            if let Some(pa) = v.get("play_audio").cloned() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = controller::ui_handle() else { return };
+                    let url = pa.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                    let title = pa.get("title").and_then(|x| x.as_str()).unwrap_or("YouTube");
+                    let sub = pa.get("sub").and_then(|x| x.as_str()).unwrap_or("Browser");
+                    let thumb = pa.get("thumb").and_then(|x| x.as_str());
+                    crate::ctl_audio::play_web(&ui, url, title, sub, thumb);
+                    controller::toast(&ui, "Playing audio in background");
+                });
+            }
+            // Web Notifications (e.g. WhatsApp Web messages) -> native Cheip OS notification
+            if let Some(nt) = v.get("notify").cloned() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = controller::ui_handle() else { return };
+                    let title = nt.get("title").and_then(|x| x.as_str()).unwrap_or("Browser").to_string();
+                    let body = nt.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if let Some(st) = controller::shared() {
+                        if let Ok(mut st) = st.try_borrow_mut() {
+                            controller::post(&ui, &mut st, "browser", &title, &body, crate::feedback::Sound::Notification);
+                        }
+                    }
+                });
+            }
             // a download: a word when it starts, a notification when it is in
             // Downloads (Files)
             if let Some(d) = v.get("download").cloned() {
@@ -219,6 +254,7 @@ pub fn connect() {
                 });
             }
         }
+        BROWSER_PLAYING.store(false, std::sync::atomic::Ordering::Relaxed);
         *CONN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     });
 }
@@ -239,6 +275,14 @@ fn apply(ui: &AppWindow, st: &Value) {
     g.set_can_forward(b("can_forward"));
     g.set_secure(b("secure") || url.is_empty());
     g.set_lite(b("lite"));
+    let desktop = b("desktop");
+    let playing = b("playing");
+    let bg_keep = b("bg_keep");
+    g.set_desktop(desktop);
+    g.set_playing(playing);
+    g.set_bg_keep(bg_keep);
+    BROWSER_PLAYING.store(playing, std::sync::atomic::Ordering::Relaxed);
+    BROWSER_BG_KEEP.store(bg_keep, std::sync::atomic::Ordering::Relaxed);
     g.set_cur(st.get("cur").and_then(|v| v.as_i64()).unwrap_or(0) as i32);
     let tabs: Vec<WebTab> = st
         .get("tabs")
@@ -322,6 +366,21 @@ pub fn wire(ui: &AppWindow) {
         if let Some(ui) = controller::ui_handle() {
             ui.global::<WebG>().set_lite(on);
             controller::toast(&ui, if on { "Lite on: no ads, no trackers" } else { "Lite off: full pages, slower" });
+        }
+    });
+    g.on_set_desktop(|on| {
+        send(json!({ "desktop": on }));
+        if let Some(ui) = controller::ui_handle() {
+            ui.global::<WebG>().set_desktop(on);
+            controller::toast(&ui, if on { "Desktop site on" } else { "Mobile site on" });
+        }
+    });
+    g.on_set_bg_keep(|on| {
+        BROWSER_BG_KEEP.store(on, std::sync::atomic::Ordering::Relaxed);
+        send(json!({ "bg_keep": on }));
+        if let Some(ui) = controller::ui_handle() {
+            ui.global::<WebG>().set_bg_keep(on);
+            controller::toast(&ui, if on { "Browser stays active in background & screen-off" } else { "Background keep-alive off" });
         }
     });
     g.on_typed(|t| {

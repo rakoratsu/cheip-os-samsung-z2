@@ -41,6 +41,7 @@ enum Now {
     Track(usize),
     Station(usize),
     Episode(usize),
+    Web { title: String, sub: String, art: Option<PathBuf> },
 }
 
 thread_local! {
@@ -122,7 +123,7 @@ fn play_uri(ui: &AppWindow, what: Now, uri: &str, local: Option<&Path>) {
     let ok = PLAYER.with(|p| {
         let mut p = p.borrow_mut();
         if p.is_none() {
-            *p = Player::new(64, |_, _, _| {}).ok();
+            *p = Player::new_audio().ok();
         }
         let Some(pl) = p.as_mut() else { return false };
         match local {
@@ -141,6 +142,39 @@ fn play_uri(ui: &AppWindow, what: Now, uri: &str, local: Option<&Path>) {
     a.set_buffering(local.is_none());
     push_now(ui);
     push_lists(ui);
+}
+
+/// Web audio stream handed off from Browser (e.g. YouTube background play):
+/// plays via Cheip OS's native GStreamer audio player so it survives screen-off,
+/// shows on the Lock Screen & Quick Settings shade, and switches to Bluetooth TWS.
+pub fn play_web(ui: &AppWindow, url: &str, title: &str, sub: &str, thumb: Option<&str>) {
+    if !url.starts_with("http") {
+        return;
+    }
+    let t = if title.trim().is_empty() { "YouTube Audio".to_string() } else { title.trim().to_string() };
+    let s = if sub.trim().is_empty() { "Browser".to_string() } else { sub.trim().to_string() };
+    play_uri(ui, Now::Web { title: t.clone(), sub: s.clone(), art: None }, url, None);
+    if let Some(th) = thumb.filter(|u| u.starts_with("http")) {
+        let th = th.to_string();
+        let w = ui.as_weak();
+        crate::bg(move || {
+            let art = fetch_image(&th);
+            if let Some(art) = art {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        NOW.with(|n| {
+                            if let Some(Now::Web { title: cur_t, art: cur_a, .. }) = n.borrow_mut().as_mut() {
+                                if *cur_t == t {
+                                    *cur_a = Some(art);
+                                }
+                            }
+                        });
+                        push_now(&ui);
+                    }
+                });
+            }
+        });
+    }
 }
 
 /// A song opened from Files: played by the same player as Music, so it shows
@@ -189,6 +223,7 @@ fn push_now(ui: &AppWindow) {
             let x = e.get(i).cloned().unwrap_or(Episode { title: String::new(), sub: String::new(), url: String::new() });
             (x.title, x.sub, None, false, "Podcast".to_string())
         }),
+        Now::Web { title, sub, art } => (title, sub, art, false, "Browser".to_string()),
     };
     a.set_title(title.into());
     a.set_sub(sub.into());
@@ -248,7 +283,7 @@ fn next(ui: &AppWindow, step: i32) {
                 play_uri(ui, Now::Episode(k), &url, None);
             }
         }
-        Now::Station(_) => {}
+        Now::Station(_) | Now::Web { .. } => {}
     }
 }
 

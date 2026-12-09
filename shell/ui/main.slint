@@ -141,6 +141,37 @@ export component AppWindow inherits Window {
     // Space at the bottom taken by the keyboard or the navigation buttons
     property <length> bottom-h: root.kb-open ? root.kb-h : (root.unlocked ? root.nav-h : 0px);
 
+    // Hardware / capacitive navigation keys (Home, Back, Recents/Menu)
+    public function nav-back() {
+        if (!root.unlocked) { return; }
+        if (Shell.power-menu) { Shell.power-menu = false; return; }
+        Shell.haptic();
+        rotwrap.go-back();
+    }
+    public function nav-home() {
+        if (!root.unlocked) { return; }
+        Shell.power-menu = false;
+        Shell.controls-open = false;
+        AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
+        Shell.haptic();
+        Shell.close-app();
+        Shell.searching = false;
+        Shell.edit-mode = false;
+        Shell.screen = ScreenId.home;
+    }
+    public function nav-recents() {
+        if (!root.unlocked) { return; }
+        Shell.power-menu = false;
+        Shell.controls-open = false;
+        Shell.haptic();
+        if (Shell.screen == ScreenId.switcher) {
+            Shell.screen = ScreenId.home;
+        } else {
+            if (Shell.app-open) { Shell.capture-app(); }
+            rotwrap.into-switcher();
+        }
+    }
+
     // Auto-rotate: the whole interface turns into its new orientation
     // (the screen itself is turned by the backend, this is the animation)
     rotwrap := Rectangle {

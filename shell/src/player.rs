@@ -13,9 +13,15 @@ pub enum Event {
 }
 
 #[cfg(feature = "native")]
-pub use real::{set_media_gain, Player};
+pub use real::{any_playing, reopen_audio, set_media_gain, Player};
 #[cfg(not(feature = "native"))]
 pub fn set_media_gain(_g: f32) {}
+#[cfg(not(feature = "native"))]
+pub fn any_playing() -> bool {
+    false
+}
+#[cfg(not(feature = "native"))]
+pub fn reopen_audio() {}
 #[cfg(not(feature = "native"))]
 pub use stub::Player;
 
@@ -37,6 +43,9 @@ mod stub {
         where
             F: Fn(u32, u32, Vec<u8>) + Send + Sync + 'static,
         {
+            Ok(Player { playing: false, pos: Cell::new(0.0), dur: 0 })
+        }
+        pub fn new_audio() -> Result<Self, String> {
             Ok(Player { playing: false, pos: Cell::new(0.0), dur: 0 })
         }
         pub fn load(&mut self, path: &Path) -> Result<(), String> {
@@ -100,7 +109,7 @@ use std::path::Path;
 
 pub struct Player {
     playbin: gst::Element,
-    _sink: gst_app::AppSink,
+    _sink: Option<gst_app::AppSink>,
     playing: bool,
 }
 
@@ -123,6 +132,62 @@ pub fn set_media_gain(g: f32) {
         }
         None => false,
     });
+}
+
+/// True while any GStreamer media player is actively playing (used to avoid
+/// short UI feedback sounds preempting single-client BlueALSA A2DP streams).
+pub fn any_playing() -> bool {
+    let list = PLAYBINS.lock().unwrap_or_else(|e| e.into_inner());
+    list.iter().any(|w| {
+        w.upgrade()
+            .map(|pb| {
+                let (_, cur, pend) = pb.state(gst::ClockTime::ZERO);
+                cur == gst::State::Playing || pend == gst::State::Playing
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Re-open every active GStreamer audio sink after `/etc/asound.conf` switches
+/// between the phone speaker and Bluetooth BlueALSA, resuming at the same
+/// position without closing or restarting the music app.
+pub fn reopen_audio() {
+    let pbs: Vec<gst::Element> = {
+        let mut list = PLAYBINS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        list.retain(|w| match w.upgrade() {
+            Some(pb) => {
+                out.push(pb);
+                true
+            }
+            None => false,
+        });
+        out
+    };
+    for pb in pbs {
+        let (_, cur, pend) = pb.state(gst::ClockTime::ZERO);
+        let target = if cur == gst::State::Playing || pend == gst::State::Playing {
+            gst::State::Playing
+        } else if cur == gst::State::Paused || pend == gst::State::Paused {
+            gst::State::Paused
+        } else {
+            continue;
+        };
+        let pos = pb.query_position::<gst::ClockTime>();
+        let _ = pb.set_state(gst::State::Null);
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if pb.set_state(target).is_ok() {
+            if let Some(p) = pos {
+                if p > gst::ClockTime::ZERO {
+                    let _ = pb.state(gst::ClockTime::from_seconds(2));
+                    let _ = pb.seek_simple(
+                        gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
+                        p,
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl Player {
@@ -162,7 +227,27 @@ impl Player {
         }
         playbin.set_property("volume", gain());
         PLAYBINS.lock().unwrap_or_else(|e| e.into_inner()).push(playbin.downgrade());
-        Ok(Player { playbin, _sink: sink, playing: false })
+        Ok(Player { playbin, _sink: Some(sink), playing: false })
+    }
+
+    /// Audio-only player (skips video decoding even when streaming MP4 containers)
+    pub fn new_audio() -> Result<Self, String> {
+        if !media::gst_ready() {
+            return Err("GStreamer non disponibile".into());
+        }
+        let playbin = gst::ElementFactory::make("playbin").build().map_err(|e| e.to_string())?;
+        if let Ok(fs) = gst::ElementFactory::make("fakesink").build() {
+            playbin.set_property("video-sink", &fs);
+        }
+        playbin.set_property_from_str("flags", "audio+soft-volume");
+        if let Ok(name) = std::env::var("CHEIP_AUDIO_SINK") {
+            if let Ok(a) = gst::ElementFactory::make(&name).build() {
+                playbin.set_property("audio-sink", &a);
+            }
+        }
+        playbin.set_property("volume", gain());
+        PLAYBINS.lock().unwrap_or_else(|e| e.into_inner()).push(playbin.downgrade());
+        Ok(Player { playbin, _sink: None, playing: false })
     }
 
     pub fn load(&mut self, path: &Path) -> Result<(), String> {

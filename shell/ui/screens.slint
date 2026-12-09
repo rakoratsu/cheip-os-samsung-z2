@@ -1851,6 +1851,8 @@ component BigTile inherits Rectangle {
     in property <string> label;
     in property <bool> on;
     callback clicked();
+    callback long-pressed();
+    property <bool> long: false;
     height: 68px;
     border-radius: ta.pressed ? 18px : self.height / 2;
     background: root.on ? Theme.primary : Theme.container-high;
@@ -1866,7 +1868,14 @@ component BigTile inherits Rectangle {
         Text { text: root.label; color: root.on ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
         Text { text: root.on ? "On" : "Off"; color: root.on ? Theme.on-primary.with-alpha(0.8) : Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
     }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { root.long = false; } }
+        clicked => { if (!root.long) { root.clicked(); } }
+    }
+    Timer {
+        interval: 450ms; running: ta.pressed && !root.long;
+        triggered => { root.long = true; Shell.haptic(); root.long-pressed(); }
+    }
 }
 
 component SmallTile inherits Rectangle {
@@ -1874,6 +1883,8 @@ component SmallTile inherits Rectangle {
     in property <string> label;
     in property <bool> on;
     callback clicked();
+    callback long-pressed();
+    property <bool> long: false;
     height: 68px;
     border-radius: ta.pressed ? 18px : (root.on ? 20px : self.height / 2);
     background: root.on ? Theme.primary : Theme.container-high;
@@ -1882,7 +1893,14 @@ component SmallTile inherits Rectangle {
     accessible-role: button;
     accessible-label: root.label;
     Icon { d: root.glyph; tint: root.on ? Theme.on-primary : Theme.on-surface-variant; size: 24px; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { root.long = false; } }
+        clicked => { if (!root.long) { root.clicked(); } }
+    }
+    Timer {
+        interval: 450ms; running: ta.pressed && !root.long;
+        triggered => { root.long = true; Shell.haptic(); root.long-pressed(); }
+    }
 }
 
 component QsEditor inherits Rectangle {
@@ -1998,10 +2016,10 @@ export component ControlsPanel inherits Rectangle {
     property <length> big-w: (root.cw - 2 * root.pad - root.gap) / 2;
     property <length> small-w: (root.cw - 2 * root.pad - 3 * root.gap) / 4;
     property <int> nbig: 2;
-    // compact tiles: more room for notifications
-    // a turned phone (360 px): the brightness slider was cut at the bottom
-    property <length> th: root.short ? 40px : 56px;
-    property <length> ty: root.short ? 78px : 90px;
+    // compact tiles: more room for sliders and notifications
+    // a turned phone (360 px): sliders sit side-by-side so nothing clips
+    property <length> th: root.short ? 38px : 50px;
+    property <length> ty: root.short ? 76px : 88px;
     out property <length> lift: 0px;
     property <bool> open: Shell.controls-open;
     changed open => { if (!self.open) { Sys.qs-edit = false; } }
@@ -2026,26 +2044,30 @@ export component ControlsPanel inherits Rectangle {
     Text {
         x: 20px; y: 22px;
         text: Sys.time;
-        color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 32px;
+        color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: root.short ? 26px : 32px;
     }
     Text {
-        x: 21px; y: 60px;
+        x: 21px; y: root.short ? 54px : 60px;
         text: Sys.date; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
     }
     RoundButton {
-        x: root.cw - 150px; y: 28px; icon: Icons.edit; fill: Theme.container-high;
+        x: root.cw - 182px; y: 28px; size: 38px; icon-size: 20px; icon: Icons.lock-f; fill: Theme.container-high;
+        clicked => { Sys.lock-screen(); }
+    }
+    RoundButton {
+        x: root.cw - 138px; y: 28px; size: 38px; icon-size: 20px; icon: Icons.edit; fill: Theme.container-high;
         clicked => { Sys.qs-edit = true; }
     }
     RoundButton {
-        x: root.cw - 102px; y: 28px; icon: Icons.power; fill: Theme.container-high;
+        x: root.cw - 94px; y: 28px; size: 38px; icon-size: 20px; icon: Icons.power; fill: Theme.container-high;
         clicked => { Shell.controls-open = false; Shell.power-menu = true; }
     }
     RoundButton {
-        x: root.cw - 54px; y: 28px; icon: Icons.gear-f; fill: Theme.container-high;
+        x: root.cw - 50px; y: 28px; size: 38px; icon-size: 20px; icon: Icons.gear-f; fill: Theme.container-high;
         clicked => { Shell.controls-open = false; Settings.open-page(""); Shell.open-app("settings", root.width - 54px, 30px, 44px); }
     }
 
-    // Riquadri grandi (prime 4) e piccoli
+    // Riquadri grandi (prime 2) e piccoli (tahan untuk buka halaman pengaturan)
     for t[i] in Sys.toggles: Rectangle {
         property <bool> big: i < root.nbig;
         property <int> j: i - root.nbig;
@@ -2053,21 +2075,40 @@ export component ControlsPanel inherits Rectangle {
         y: self.big ? root.ty + floor(i / 2) * (root.th + root.gap) : root.ty + ceil(root.nbig / 2) * (root.th + root.gap) + floor(self.j / 4) * (root.th + root.gap);
         width: self.big ? root.big-w : root.small-w;
         height: root.th;
-        if big: BigTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; clicked => { Sys.toggle(t.id); } }
-        if !big: SmallTile { width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on; clicked => { Sys.toggle(t.id); } }
+        if big: BigTile {
+            width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on;
+            clicked => { Sys.toggle(t.id); }
+            long-pressed => { Sys.toggle-long(t.id); }
+        }
+        if !big: SmallTile {
+            width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on;
+            clicked => { Sys.toggle(t.id); }
+            long-pressed => { Sys.toggle-long(t.id); }
+        }
     }
 
     property <length> sl-y: root.ty + (ceil(root.nbig / 2) + ceil((Sys.toggles.length - root.nbig) / 4)) * (root.th + root.gap) + 4px;
+    property <length> sl-half: (root.cw - 2 * root.pad - root.gap) / 2;
     Slider {
-        x: root.pad; y: root.sl-y; width: root.cw - 2 * root.pad; track: root.short ? 40px : 52px;
+        x: root.pad; y: root.sl-y;
+        width: root.short ? root.sl-half : root.cw - 2 * root.pad;
+        track: root.short ? 36px : 40px;
         icon: Icons.brightness; value <=> Sys.brightness;
         changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); }
+    }
+    Slider {
+        x: root.short ? root.pad + root.sl-half + root.gap : root.pad;
+        y: root.short ? root.sl-y : root.sl-y + 54px;
+        width: root.short ? root.sl-half : root.cw - 2 * root.pad;
+        track: root.short ? 36px : 40px;
+        icon: Icons.speaker-f; value <=> Sys.media-volume;
+        changed(v) => { Sys.media-volume = v; Sys.media-volume-changed(v); }
     }
 
     if root.land: Rectangle { x: root.cw - 1px; y: 32px; width: 1px; height: parent.height - 64px; background: Theme.outline-variant.with-alpha(0.5); }
     // Notifiche
     Flickable {
-        x: root.land ? root.cw + 8px : 12px; y: root.land ? 30px : root.sl-y + 72px;
+        x: root.land ? root.cw + 8px : 12px; y: root.land ? 30px : root.sl-y + 110px;
         width: root.land ? parent.width - root.cw - 20px : parent.width - 24px; height: parent.height - self.y - 36px;
         content-height: col.preferred-height;
         col := VerticalLayout {

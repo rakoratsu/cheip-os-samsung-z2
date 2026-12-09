@@ -860,7 +860,10 @@ PY
 		case "${2:-}" in
 			off) how=poweroff ;;
 			reboot) how=reboot ;;
-			*) echo "uso: power off|reboot" >&2; exit 2 ;;
+			download)
+				[ -w /sys/module/restart/parameters/mode ] && echo download > /sys/module/restart/parameters/mode
+				how=reboot ;;
+			*) echo "uso: power off|reboot|download" >&2; exit 2 ;;
 		esac
 		# Fast: the services' own stop took 10-15 s (Android's Python, the
 		# modem, the network one by one). Android goes down at once, every

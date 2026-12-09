@@ -1,48 +1,65 @@
 #!/usr/bin/python3
-# Cheip Web: the page engine of the Cheip OS browser. The bar, the tabs, the
-# address field and the keyboard are the shell's own (native, fluid); this
-# process only shows the page (WebKit) and is driven over a socket:
-#   $XDG_RUNTIME_DIR/cheip-web.sock, one JSON object per line both ways.
-# Shell -> engine: {"go": text} {"back":1} {"forward":1} {"reload":1}
-#   {"stop":1} {"new_tab": text} {"select": i} {"close": i} {"lite": bool}
-# Engine -> shell: {"state": {...}} after every change.
-# Lite (default): ads and trackers blocked, no autoplay, the light search
-# page. The Lumia 735 has 738 MB of RAM and a 1.2 GHz CPU.
+# Cheip Web (Z2 Enhanced): the page engine of the Cheip OS browser.
+# The bar, tabs, address field and keyboard are the shell's own (native, fluid);
+# this process renders pages (WebKitGTK 6.0) and talks over $XDG_RUNTIME_DIR/cheip-web.sock.
+#
+# Z2 enhancements:
+# - Direct ALSA/BlueALSA GStreamer audio sink priority (no PulseAudio stall)
+# - IPv4-first DNS for YouTube API / yt-dlp / background downloads (avoids dead IPv6 stalls)
+# - Rich lightweight YouTube engine (Home/Trending/Categories/Search, 360p/Audio-Only,
+#   Speed, Loop, Related Up-Next, Auto-Next, 1-tap Lock-Screen background audio handoff,
+#   and 1-tap MP4/M4A download)
+# - Full WhatsApp Web support (automatic Desktop Chrome UA, WebAudio, MediaStream/mic,
+#   permission grants, native Web Notifications -> Cheip OS notifications, CDN whitelist,
+#   and mobile-responsive 480x800 single-pane CSS/JS adapter)
+# - Background & screen-off playback (reports playing & bg_keep state to cheip-shell)
+# - Instant offline Start Page with Speed Dial (YouTube, WhatsApp Web, Google, Wikipedia...)
 import html
+import http.server
 import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 
+# Prefer IPv4 when router advertises unreachable IPv6 prefix
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_first_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    res = _orig_getaddrinfo(host, port, family, type, proto, flags)
+    v4 = [r for r in res if r[0] == socket.AF_INET]
+    return v4 if v4 else res
+
+
+socket.getaddrinfo = _ipv4_first_getaddrinfo
+
 os.environ.setdefault("GTK_A11Y", "none")
 os.environ.setdefault("NO_AT_BRIDGE", "1")
-# the shell's keyboard is the input method (text-input-v3): it opens by itself
-# on a text field of the page
+# Shell keyboard is the Wayland text-input-v3 input method
 os.environ.setdefault("GTK_IM_MODULE", "wayland")
+# Direct ALSA / BlueALSA playback (Z2 has no PulseAudio daemon)
+os.environ.setdefault("GST_PLUGIN_FEATURE_RANK", "pulsesink:0,pipewiresink:0,alsasink:300")
+# Keep ALSA tracking /etc/asound.conf for Bluetooth TWS switching
+os.environ.setdefault("ALSA_CONFIG_PATH", "/usr/share/alsa/alsa.conf:/etc/asound.conf")
+# GStreamer scans plugins in-process (helper cannot fork inside WebKit sandbox)
+os.environ.setdefault("GST_REGISTRY_FORK", "no")
+
 DATA_HOME = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 GPU_FILE = os.path.join(DATA_HOME, "cheip-web", "gpu")
-# set while a GPU start has not shown a page yet: still there at the next
-# start means the GPU run died, and the browser goes back to the CPU
 GPU_TRYING = os.path.join(DATA_HOME, "cheip-web", "gpu-trying")
-# The GPU path is on by default since 0.6.26: tried on the Lumia 735 with
-# 128 to 192 MB of graphics memory, scrolling was smoother than on the CPU.
-# A GPU start that never shows a page goes back to the CPU by itself
 GPU_DEFAULT = True
 
 
 def gpu_wanted():
-    # the shell must show GPU buffers as textures (CHEIP_WL_GPU=1, set by
-    # the shell) and the GPU must be up (render node from cheip-gpu)
     if os.environ.get("CHEIP_WL_GPU") != "1" or not os.path.exists("/dev/dri/renderD128"):
         return False
     if os.path.exists(GPU_TRYING):
-        # the last GPU start never showed a page: back to the CPU for good
-        # (the option is off again in the settings)
         print("cheip-web: the last GPU start failed, drawing on the CPU", file=sys.stderr)
         try:
             os.unlink(GPU_TRYING)
@@ -51,7 +68,6 @@ def gpu_wanted():
         except OSError:
             pass
         return False
-    # the settings switch: "1" on, "0" off, no file: the default
     try:
         with open(GPU_FILE) as f:
             return f.read().strip() != "0"
@@ -61,14 +77,9 @@ def gpu_wanted():
 
 GPU = gpu_wanted()
 if GPU:
-    # GTK draws with GL and hands the page over as GPU buffers (dmabuf) the
-    # shell shows without a copy: no software renderer forced on us, no
-    # Vulkan (the Adreno 305 has none)
     os.environ.pop("GSK_RENDERER", None)
     os.environ["GDK_DISABLE"] = "vulkan"
-    # page tiles painted on the CPU threads (as on the CPU path, known to
-    # work on this GPU), composited and scrolled on the GPU: scrolling moves
-    # textures instead of copying the page
+    # Paint tiles across 3 Cortex-A7 cores and composite/scroll on Mali-400 GPU
     os.environ.setdefault("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1")
     try:
         os.makedirs(os.path.dirname(GPU_TRYING), exist_ok=True)
@@ -76,17 +87,10 @@ if GPU:
     except OSError:
         pass
 else:
-    # CPU drawing into shared memory: the shell copies only the damaged
-    # rectangles of each frame
     os.environ.setdefault("GSK_RENDERER", "cairo")
     os.environ.setdefault("GDK_DISABLE", "gl,vulkan")
-# page painting on three of the four cores (WebKit's Skia CPU painter), the
-# fourth stays free for the shell and touch
+
 os.environ.setdefault("WEBKIT_SKIA_CPU_PAINTING_THREADS", "3")
-# videos (YouTube): GStreamer scans its plugins in the web process itself.
-# Its helper program cannot run inside WebKit's sandbox ("External plugin
-# loader failed"), so no decoder was found and videos never opened (05/12)
-os.environ.setdefault("GST_REGISTRY_FORK", "no")
 
 
 def mem_total_mb():
@@ -101,7 +105,6 @@ def mem_total_mb():
 
 
 LOW_MEMORY = mem_total_mb() < 1024
-# started ahead of time by the shell: no page until the browser is opened
 STANDBY = os.environ.get("CHEIP_WEB_STANDBY") == "1"
 
 import gi
@@ -115,61 +118,440 @@ except (ImportError, ValueError) as e:
     print("cheip-web:", e, file=sys.stderr)
     sys.exit(1)
 
-# YouTube videos play without YouTube's page: its scripts kept one core busy
-# for two minutes before a video started (05/12). yt-dlp finds the video's own
-# file (360p H.264 + AAC, one stream) and a plain <video> plays it through
-# GStreamer. "#cheip-full" at the end of the address opens YouTube's own page
-YT_RE = re.compile(r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})")
-YT_FORMAT = "18/best[height<=480][vcodec^=avc1][acodec!=none]/best[height<=480][acodec!=none][vcodec!=none]/best"
-YT_WAIT = """<!doctype html><meta name=viewport content="width=device-width">
-<body style="margin:0;background:#000;color:#fff;font:16px sans-serif;display:grid;place-items:center;height:100vh">
-<div style="text-align:center"><div style="width:36px;height:36px;margin:0 auto 14px;border:4px solid #9fe0cf;border-top-color:transparent;border-radius:50%;animation:r 1s linear infinite"></div>Opening the video…</div>
-<style>@keyframes r{to{transform:rotate(1turn)}}</style>"""
-YT_FAIL = """<!doctype html><meta name=viewport content="width=device-width">
-<body style="margin:0;background:#000;color:#fff;font:16px sans-serif;display:grid;place-items:center;height:100vh">
-<div style="text-align:center;padding:24px">YouTube did not give this video.<br><br>
-<a href="https://www.youtube.com/watch?v={vid}" style="color:#000;background:#9fe0cf;padding:12px 22px;border-radius:22px;text-decoration:none;display:inline-block">Try again</a><br><br>
-<a href="https://www.youtube.com/watch?v={vid}#cheip-full" style="color:#9fe0cf">Open YouTube's page</a></div>"""
-YT_PAGE = """<!doctype html><meta name=viewport content="width=device-width">
-<title>{title}</title>
-<body style="margin:0;background:#000;color:#eee;font:15px sans-serif">
-<video src="{src}" controls autoplay playsinline style="width:100%;max-height:70vh;background:#000;display:block"></video>
-<div style="padding:14px 16px"><div style="font-size:18px;font-weight:600;line-height:1.3">{title}</div>
-<a href="https://www.youtube.com/watch?v={vid}#cheip-full" style="color:#9fe0cf;display:inline-block;margin-top:14px">Open YouTube's page</a></div>"""
+# User agents: modern Chrome 134 mobile (default) and desktop Linux (WhatsApp Web & Desktop Mode)
+UA_MOBILE = (
+    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+)
+UA_DESKTOP = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+)
+UA = UA_MOBILE
 
-# YouTube's home and search: our own light page (search box and results from
-# YouTube's own data API) instead of its app of scripts
-YT_HOME_RE = re.compile(r"^https?://(?:www\.|m\.)?youtube\.com/(?:$|\?|#|results\?(?:.*&)?search_query=([^&#]*)|feed/)")
-YT_LIST = """<!doctype html><meta name=viewport content="width=device-width"><title>YouTube</title>
-<body style="margin:0;background:#0f0f0f;color:#f1f1f1;font:15px sans-serif">
-<form action="https://www.youtube.com/results" style="position:sticky;top:0;display:flex;gap:8px;padding:10px;background:#0f0f0f">
-<input name=search_query value="{q}" placeholder="Search YouTube" style="flex:1;font-size:16px;padding:11px 16px;border-radius:22px;border:0;background:#272727;color:#fff">
-</form>{items}</body>"""
-YT_ITEM = """<a href="https://www.youtube.com/watch?v={vid}" style="display:flex;gap:10px;padding:8px 10px;color:inherit;text-decoration:none">
-<div style="position:relative;flex:none"><img src="https://i.ytimg.com/vi/{vid}/mqdefault.jpg" loading=lazy width=168 height=94 style="border-radius:10px;display:block;background:#222">
-<span style="position:absolute;right:4px;bottom:4px;background:#000c;font-size:12px;padding:1px 4px;border-radius:4px">{dur}</span></div>
-<div style="min-width:0"><div style="font-size:15px;line-height:1.3;max-height:3.9em;overflow:hidden">{title}</div>
-<div style="color:#aaa;font-size:13px;margin-top:4px">{ch}</div><div style="color:#aaa;font-size:13px">{views}</div></div></a>"""
+HOME = "https://cheip.home/"
+SEARCH_LITE = "https://html.duckduckgo.com/html/?q="
+SEARCH_FULL = "https://www.google.com/search?q="
+DATA = os.path.join(GLib.get_user_data_dir(), "cheip-web")
+CACHE = os.path.join(GLib.get_user_cache_dir(), "cheip-web")
+DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
+VIDEOS_DIR = os.path.join(os.path.expanduser("~"), "Videos")
+MUSIC_DIR = os.path.join(os.path.expanduser("~"), "Music")
+SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "cheip-web.sock")
+LIVE_TABS = 1 if LOW_MEMORY else 2
+TABS_FILE = os.path.join(DATA, "tabs.json")
+YT_HIST_FILE = os.path.join(DATA, "yt-history.json")
+
+DESKTOP_AUTO_HOSTS = ("web.whatsapp.com",)
+PINNED_APP_HOSTS = ("web.whatsapp.com", "web.telegram.org")
+
+
+def host_of(uri):
+    try:
+        return (urllib.parse.urlparse(uri or "").hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def needs_desktop_ua(uri):
+    h = host_of(uri)
+    return any(h == d or h.endswith("." + d) for d in DESKTOP_AUTO_HOSTS)
+
+
+def is_pinned_app(uri):
+    h = host_of(uri)
+    return any(h == d or h.endswith("." + d) for d in PINNED_APP_HOSTS)
+
+
+# ---- Instant Dark Start Page ----
+START_PAGE = """<!doctype html>
+<meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Start Page</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:#111315;color:#eef1f4;font:15px/1.4 system-ui,-apple-system,sans-serif;padding:18px 14px 28px}
+.logo{font-size:26px;font-weight:700;letter-spacing:-.5px;margin:8px 2px 14px;color:#fff}
+.logo span{color:#6ee7c8}
+form{display:flex;gap:8px;margin-bottom:18px}
+input{flex:1;min-width:0;font-size:16px;padding:13px 16px;border-radius:24px;border:1px solid #2b3138;background:#1c2024;color:#fff;outline:none}
+input:focus{border-color:#6ee7c8}
+button{border:0;border-radius:24px;padding:0 18px;background:#6ee7c8;color:#091512;font-weight:700;font-size:15px}
+.sec{font-size:12px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#8b95a1;margin:16px 4px 10px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:14px 6px;border-radius:18px;background:#1a1e22;color:#eef1f4;text-decoration:none;border:1px solid #252b31}
+.card:active{background:#252c33;transform:scale(.97)}
+.ic{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;font-size:20px;font-weight:800;color:#fff}
+.lbl{font-size:13px;font-weight:600;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.sub{font-size:11px;color:#8b95a1;margin-top:-4px}
+.tip{margin-top:18px;padding:12px 14px;border-radius:16px;background:#161b1e;border:1px solid #222a2e;color:#9fb0ba;font-size:12.5px;line-height:1.45}
+.tip b{color:#d8f8ee}
+</style>
+<body>
+<div class=logo>Cheip <span>Browser</span></div>
+<form onsubmit="var q=document.getElementById('q').value.trim();if(!q)return false;if(q.indexOf(' ')<0&&q.indexOf('.')>0){location.href=q.indexOf('://')>0?q:'https://'+q}else{location.href='https://www.google.com/search?q='+encodeURIComponent(q)}return false">
+  <input id=q type=search placeholder="Cari atau ketik alamat..." autocomplete=off>
+  <button type=submit>Cari</button>
+</form>
+<div class=sec>Akses Cepat</div>
+<div class=grid>
+  <a class=card href="https://m.youtube.com/">
+    <div class=ic style="background:#e11d48">▶</div>
+    <div class=lbl>YouTube</div>
+    <div class=sub>Lancar &amp; Latar</div>
+  </a>
+  <a class=card href="https://web.whatsapp.com/">
+    <div class=ic style="background:#16a34a">WA</div>
+    <div class=lbl>WhatsApp</div>
+    <div class=sub>Full Web</div>
+  </a>
+  <a class=card href="https://www.google.com/">
+    <div class=ic style="background:#2563eb">G</div>
+    <div class=lbl>Google</div>
+    <div class=sub>Search</div>
+  </a>
+  <a class=card href="https://web.telegram.org/k/">
+    <div class=ic style="background:#0284c7">TG</div>
+    <div class=lbl>Telegram</div>
+    <div class=sub>Web K</div>
+  </a>
+  <a class=card href="https://id.m.wikipedia.org/">
+    <div class=ic style="background:#4b5563">W</div>
+    <div class=lbl>Wikipedia</div>
+    <div class=sub>Ensiklopedia</div>
+  </a>
+  <a class=card href="https://html.duckduckgo.com/html/">
+    <div class=ic style="background:#ea580c">D</div>
+    <div class=lbl>DuckDuckGo</div>
+    <div class=sub>Ringan</div>
+  </a>
+</div>
+<div class=tip>
+  <b>Tips Z2:</b> Video YouTube langsung jalan ringan tanpa iklan, bisa diputar <b>saat layar mati / latar belakang</b> (tap <i>Putar di Latar</i> untuk kontrol Lock Screen &amp; TWS otomatis). <b>WhatsApp Web</b> otomatis pakai mode Desktop + tata letak pas layar HP.
+</div>
+</body>"""
+
+
+# ---- YouTube Light Engine (Fast, Smooth, Ad-Free, Background-Ready) ----
+YT_RE = re.compile(
+    r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})"
+)
+YT_HOME_RE = re.compile(
+    r"^https?://(?:www\.|m\.)?youtube\.com/(?:$|\?|#|results\?(?:.*&)?search_query=([^&#]*)|feed/)"
+)
+YT_FORMAT = "18/best[height<=480][vcodec^=avc1][acodec!=none]/best[height<=480][acodec!=none][vcodec!=none]/best"
+YT_CATS = [
+    ("Trending", "trending indonesia hari ini"),
+    ("Musik", "musik indonesia populer terbaru"),
+    ("Lofi", "lofi hip hop chill beats"),
+    ("Podcast", "podcast indonesia terbaru"),
+    ("Berita", "berita indonesia hari ini"),
+    ("Teknologi", "review gadget teknologi indonesia"),
+    ("Gaming", "gaming indonesia terbaru"),
+]
+
+YT_WAIT = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="margin:0;background:#0b0c0e;color:#fff;font:15px system-ui,sans-serif;display:grid;place-items:center;height:100vh">
+<div style="text-align:center">
+  <div style="width:38px;height:38px;margin:0 auto 14px;border:4px solid #6ee7c8;border-top-color:transparent;border-radius:50%;animation:r .85s linear infinite"></div>
+  <div style="font-weight:600">Membuka video...</div>
+  <div style="color:#8b95a1;font-size:12px;margin-top:6px">Mode lancar Z2 (bebas iklan)</div>
+</div>
+<style>@keyframes r{to{transform:rotate(1turn)}}</style>"""
+
+YT_FAIL = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="margin:0;background:#0b0c0e;color:#fff;font:15px system-ui,sans-serif;display:grid;place-items:center;height:100vh">
+<div style="text-align:center;padding:24px;max-width:340px">
+  <div style="font-size:17px;font-weight:700;margin-bottom:8px">Video tidak dapat dimuat langsung</div>
+  <div style="color:#9ca3af;font-size:13px;margin-bottom:18px">{reason}</div>
+  <a href="https://www.youtube.com/watch?v={vid}" style="color:#091512;background:#6ee7c8;padding:12px 22px;border-radius:22px;text-decoration:none;font-weight:700;display:inline-block">Coba lagi</a><br><br>
+  <a href="https://m.youtube.com/watch?v={vid}#cheip-full" style="color:#6ee7c8;text-decoration:none;font-size:14px">Buka halaman asli YouTube</a>
+</div>"""
+
+YT_LIST = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>{page_title}</title>
+<style>
+*{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
+body{{margin:0;background:#0f1113;color:#f1f3f5;font:15px/1.35 system-ui,-apple-system,sans-serif;padding-bottom:18px}}
+.top{{position:sticky;top:0;z-index:10;background:#0f1113f2;backdrop-filter:blur(6px);padding:10px 10px 8px;border-bottom:1px solid #1f2429}}
+form{{display:flex;gap:8px}}
+input{{flex:1;min-width:0;font-size:15px;padding:10px 15px;border-radius:22px;border:1px solid #2a3036;background:#1b1f23;color:#fff;outline:none}}
+input:focus{{border-color:#6ee7c8}}
+button{{border:0;border-radius:22px;padding:0 15px;background:#e11d48;color:#fff;font-weight:700;font-size:14px}}
+.cats{{display:flex;gap:7px;overflow-x:auto;padding:8px 0 2px;scrollbar-width:none}}
+.cats::-webkit-scrollbar{{display:none}}
+.cat{{flex:none;padding:6px 12px;border-radius:16px;background:#1e2328;color:#cfd6dd;text-decoration:none;font-size:13px;font-weight:600;border:1px solid #2a3036}}
+.cat.on{{background:#6ee7c8;color:#091512;border-color:#6ee7c8}}
+.item{{display:flex;gap:10px;padding:9px 10px;color:inherit;text-decoration:none;border-bottom:1px solid #181c20}}
+.item:active{{background:#1a1f24}}
+.th{{position:relative;flex:none;width:152px;height:86px;border-radius:10px;overflow:hidden;background:#1e2227}}
+.th img{{width:100%;height:100%;object-fit:cover;display:block}}
+.dur{{position:absolute;right:4px;bottom:4px;background:#000d;color:#fff;font-size:11px;font-weight:600;padding:1px 5px;border-radius:4px}}
+.meta{{min-width:0;flex:1}}
+.t{{font-size:14px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}}
+.ch{{color:#9aa4af;font-size:12.5px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.vw{{color:#7d8792;font-size:12px;margin-top:2px}}
+</style>
+<body>
+<div class=top>
+  <form action="https://www.youtube.com/results">
+    <input name=search_query value="{q}" placeholder="Cari di YouTube..." autocomplete=off>
+    <button type=submit>Cari</button>
+  </form>
+  <div class=cats>{cats}</div>
+</div>
+{items}
+</body>"""
+
+YT_ITEM = """<a class=item href="https://www.youtube.com/watch?v={vid}">
+<div class=th><img src="https://i.ytimg.com/vi/{vid}/mqdefault.jpg" loading=lazy><span class=dur>{dur}</span></div>
+<div class=meta><div class=t>{title}</div><div class=ch>{ch}</div><div class=vw>{views}</div></div></a>"""
+
+YT_PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>{title}</title>
+<style>
+*{{box-sizing:border-box;-webkit-tap-highlight-color:transparent}}
+body{{margin:0;background:#0b0d0f;color:#eef1f4;font:14.5px/1.35 system-ui,-apple-system,sans-serif;padding-bottom:24px}}
+.stage{{position:sticky;top:0;z-index:20;background:#000;border-bottom:1px solid #1e2328}}
+video{{width:100%;max-height:46vh;background:#000;display:block}}
+.audiobox{{display:none;padding:14px;background:linear-gradient(135deg,#132226,#0e1318);align-items:center;gap:12px}}
+.audiobox.on{{display:flex}}
+.audiobox img{{width:68px;height:68px;border-radius:12px;object-fit:cover;flex:none;background:#222}}
+.audiobox audio{{width:100%;height:38px;margin-top:6px}}
+.body{{padding:12px 12px 0}}
+.title{{font-size:16.5px;font-weight:700;line-height:1.3;color:#fff}}
+.sub{{color:#9aa4af;font-size:13px;margin-top:4px}}
+.row{{display:flex;gap:7px;flex-wrap:wrap;margin-top:11px}}
+.btn{{border:1px solid #2b323a;background:#191e23;color:#e5e9ed;padding:8px 12px;border-radius:18px;font-size:13px;font-weight:600;text-decoration:none;display:inline-flex;align-items:center;gap:5px;cursor:pointer}}
+.btn:active{{transform:scale(.96);background:#252d35}}
+.btn.pri{{background:#6ee7c8;color:#081612;border-color:#6ee7c8}}
+.btn.on{{background:#1c3d35;color:#8ff3d9;border-color:#4ecfb0}}
+.sec{{font-size:12px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:#8b95a1;margin:16px 0 8px}}
+.rel a{{display:flex;gap:10px;padding:8px 0;color:inherit;text-decoration:none;border-bottom:1px solid #171b1f}}
+.rel a:active{{background:#171c21}}
+.rth{{position:relative;flex:none;width:136px;height:76px;border-radius:9px;overflow:hidden;background:#1e2227}}
+.rth img{{width:100%;height:100%;object-fit:cover;display:block}}
+.rdur{{position:absolute;right:4px;bottom:4px;background:#000d;color:#fff;font-size:11px;padding:1px 4px;border-radius:4px}}
+.rmeta{{min-width:0;flex:1}}
+.rt{{font-size:13.5px;font-weight:600;line-height:1.28;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}}
+.rch{{color:#9aa4af;font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.msg{{color:#6ee7c8;font-size:12.5px;margin-top:8px;min-height:16px}}
+</style>
+<body>
+<div class=stage>
+  <video id=vid src="{video_src}" poster="{thumb}" controls autoplay playsinline preload="auto"></video>
+  <div id=abox class=audiobox>
+    <img src="{thumb}">
+    <div style="min-width:0;flex:1">
+      <div style="font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Mode Audio Hemat (Layar Mati OK)</div>
+      <audio id=aud controls playsinline preload="none"></audio>
+    </div>
+  </div>
+</div>
+<div class=body>
+  <div class=title>{title}</div>
+  <div class=sub>{meta}</div>
+  <div class=row>
+    <button class="btn pri" id=bgbtn onclick="handoffBg()">🎧 Putar di Latar</button>
+    <button class=btn id=audbtn onclick="toggleAudioMode()">🎵 Audio Only</button>
+    <button class=btn id=qbtn onclick="cycleQuality()">📺 {default_q}</button>
+    <button class=btn id=spdbtn onclick="cycleSpeed()">⚡ 1x</button>
+    <button class=btn id=loopbtn onclick="toggleLoop()">🔁 Ulangi</button>
+    <button class="btn on" id=nextbtn onclick="toggleNext()">⏭ Auto-Next</button>
+  </div>
+  <div class=row>
+    <button class=btn onclick="dl('video')">⬇ Simpan Video</button>
+    <button class=btn onclick="dl('audio')">⬇ Simpan Audio</button>
+    <a class=btn href="https://m.youtube.com/">🏠 YouTube</a>
+    <a class=btn href="https://m.youtube.com/watch?v={vid}#cheip-full">🌐 Web Asli</a>
+  </div>
+  <div id=msg class=msg></div>
+  <div class=sec>Video Berikutnya</div>
+  <div id=rel class=rel><div style="color:#7d8792;padding:10px 0">Memuat rekomendasi...</div></div>
+</div>
+<script>
+const CFG = {cfg_json};
+const v = document.getElementById('vid');
+const a = document.getElementById('aud');
+const abox = document.getElementById('abox');
+const msg = document.getElementById('msg');
+let audioMode = false, autoNext = true, loopOn = false, nextVid = null;
+const speeds = [0.75, 1, 1.25, 1.5, 2];
+let spIdx = 1;
+const qKeys = Object.keys(CFG.variants || {{}});
+let qIdx = Math.max(0, qKeys.indexOf(CFG.default_q));
+if (qKeys.length <= 1) {{
+  const qb = document.getElementById('qbtn');
+  if (qb) qb.style.display = 'none';
+}}
+
+function post(o) {{
+  try {{ window.webkit.messageHandlers.cheip.postMessage(JSON.stringify(o)); }} catch(e) {{}}
+}}
+function note(t) {{ msg.textContent = t; }}
+function activeEl() {{ return audioMode ? a : v; }}
+
+function cycleQuality() {{
+  if (qKeys.length <= 1) return;
+  qIdx = (qIdx + 1) % qKeys.length;
+  const q = qKeys[qIdx];
+  const src = CFG.variants[q];
+  if (!src) return;
+  const pos = v.currentTime || 0;
+  const wasPlaying = !v.paused && !audioMode;
+  v.src = src;
+  v.playbackRate = speeds[spIdx];
+  v.onloadedmetadata = () => {{
+    try {{ if (pos > 0.5) v.currentTime = pos; }} catch(e) {{}}
+    if (wasPlaying) v.play();
+  }};
+  v.load();
+  document.getElementById('qbtn').textContent = '📺 ' + q;
+  note('Kualitas video: ' + q);
+}}
+
+function wireMedia(el) {{
+  el.addEventListener('play', () => post({{ playing: true }}));
+  el.addEventListener('playing', () => post({{ playing: true }}));
+  el.addEventListener('pause', () => post({{ playing: false }}));
+  el.addEventListener('ended', () => {{
+    if (loopOn) {{ el.currentTime = 0; el.play(); return; }}
+    post({{ playing: false }});
+    if (autoNext && nextVid) {{ location.href = 'https://www.youtube.com/watch?v=' + nextVid; }}
+  }});
+}}
+wireMedia(v);
+wireMedia(a);
+
+function toggleAudioMode() {{
+  const cur = activeEl();
+  const pos = cur.currentTime || 0;
+  const wasPlaying = !cur.paused;
+  cur.pause();
+  audioMode = !audioMode;
+  document.getElementById('audbtn').classList.toggle('on', audioMode);
+  if (audioMode) {{
+    v.style.display = 'none';
+    abox.classList.add('on');
+    if (!a.src) a.src = CFG.audio_src || CFG.video_src;
+    a.playbackRate = speeds[spIdx];
+    a.onloadedmetadata = () => {{ try {{ a.currentTime = pos; }} catch(e) {{}} }};
+    try {{ a.currentTime = pos; }} catch(e) {{}}
+    if (wasPlaying) a.play();
+    note('Mode Audio Only aktif — hemat baterai & jalan saat layar mati.');
+  }} else {{
+    abox.classList.remove('on');
+    v.style.display = 'block';
+    v.playbackRate = speeds[spIdx];
+    try {{ v.currentTime = pos; }} catch(e) {{}}
+    if (wasPlaying) v.play();
+    note('Kembali ke mode video.');
+  }}
+}}
+
+function handoffBg() {{
+  v.pause();
+  a.pause();
+  post({{ playing: false }});
+  post({{ play_audio: {{
+    url: CFG.audio_src || CFG.video_src,
+    title: CFG.title,
+    sub: CFG.channel || 'YouTube',
+    thumb: CFG.thumb
+  }}}});
+  note('Audio dipindah ke Pemutar Latar Cheip OS (ada di Lock Screen & Quick Settings, TWS auto-switch).');
+}}
+
+function cycleSpeed() {{
+  spIdx = (spIdx + 1) % speeds.length;
+  const sp = speeds[spIdx];
+  v.playbackRate = sp;
+  a.playbackRate = sp;
+  document.getElementById('spdbtn').textContent = '⚡ ' + sp + 'x';
+}}
+
+function toggleLoop() {{
+  loopOn = !loopOn;
+  v.loop = loopOn;
+  a.loop = loopOn;
+  document.getElementById('loopbtn').classList.toggle('on', loopOn);
+}}
+
+function toggleNext() {{
+  autoNext = !autoNext;
+  document.getElementById('nextbtn').classList.toggle('on', autoNext);
+}}
+
+function dl(kind) {{
+  if (kind === 'audio') {{
+    post({{ yt_download: {{ url: CFG.audio_src || CFG.video_src, title: CFG.title, kind: 'audio' }}}});
+    note('Mengunduh audio ke folder Music...');
+  }} else {{
+    const curQ = qKeys[qIdx];
+    const vurl = (curQ && CFG.variants && CFG.variants[curQ]) || CFG.dl_video_src || CFG.video_src;
+    post({{ yt_download: {{
+      url: vurl,
+      audio_url: CFG.dl_audio_src || '',
+      title: CFG.title,
+      kind: 'video'
+    }}}});
+    note('Mengunduh video (' + (curQ || CFG.default_q) + ') ke folder Videos...');
+  }}
+}}
+
+window.__ytRelated = function(list) {{
+  const box = document.getElementById('rel');
+  if (!list || !list.length) {{ box.innerHTML = '<div style="color:#7d8792">Tidak ada rekomendasi.</div>'; return; }}
+  nextVid = list[0].vid;
+  box.innerHTML = list.map(x =>
+    '<a href="https://www.youtube.com/watch?v=' + x.vid + '">' +
+    '<div class=rth><img src="https://i.ytimg.com/vi/' + x.vid + '/mqdefault.jpg" loading=lazy>' +
+    '<span class=rdur>' + x.dur + '</span></div>' +
+    '<div class=rmeta><div class=rt>' + x.title + '</div><div class=rch>' + x.ch + '</div></div></a>'
+  ).join('');
+}};
+</script>
+</body>"""
 
 
 YT_VD = {"v": None, "t": 0.0}
-YT_VR = {"clientName": "ANDROID_VR", "clientVersion": "1.65.10", "deviceMake": "Oculus", "deviceModel": "Quest 3",
-         "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L", "hl": "en", "gl": "US"}
+YT_VR = {
+    "clientName": "ANDROID_VR",
+    "clientVersion": "1.65.10",
+    "deviceMake": "Oculus",
+    "deviceModel": "Quest 3",
+    "androidSdkVersion": 32,
+    "osName": "Android",
+    "osVersion": "12L",
+    "hl": "id",
+    "gl": "ID",
+}
 YT_VR_UA = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-YT_IOS = {"clientName": "IOS", "clientVersion": "20.10.4", "deviceMake": "Apple", "deviceModel": "iPhone16,2",
-          "osName": "iPhone", "osVersion": "18.3.2.22D82", "hl": "en", "gl": "US"}
+YT_IOS = {
+    "clientName": "IOS",
+    "clientVersion": "20.10.4",
+    "deviceMake": "Apple",
+    "deviceModel": "iPhone16,2",
+    "osName": "iPhone",
+    "osVersion": "18.3.2.22D82",
+    "hl": "id",
+    "gl": "ID",
+}
 YT_IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
 
 def yt_api(endpoint, body, client=None, ua=None, vd=None):
-    """One request to YouTube's own data API (what its apps use)"""
-    ctx = dict(client or {"clientName": "WEB", "clientVersion": "2.20251201.00.00", "hl": "en", "gl": "US"})
-    headers = {"Content-Type": "application/json", "User-Agent": ua or UA}
+    ctx = dict(client or {"clientName": "WEB", "clientVersion": "2.20251201.00.00", "hl": "id", "gl": "ID"})
+    headers = {"Content-Type": "application/json", "User-Agent": ua or UA_MOBILE}
     if vd:
         ctx["visitorData"] = vd
         headers["X-Goog-Visitor-Id"] = vd
     data = json.dumps(dict(body, context={"client": ctx})).encode()
-    req = urllib.request.Request("https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false", data=data, headers=headers)
+    req = urllib.request.Request(
+        "https://www.youtube.com/youtubei/v1/" + endpoint + "?prettyPrint=false",
+        data=data,
+        headers=headers,
+    )
     with urllib.request.urlopen(req, timeout=12) as r:
         out = json.loads(r.read().decode())
     v = (out.get("responseContext") or {}).get("visitorData")
@@ -189,8 +571,6 @@ def yt_keep_vd(v):
 
 
 def yt_visitor():
-    """YouTube's visitor id: with it the VR client gets the video file for
-    almost every video (without it most were LOGIN_REQUIRED, 05/12)"""
     if YT_VD["v"] and time.time() - YT_VD["t"] < 6 * 3600:
         return YT_VD["v"]
     try:
@@ -203,7 +583,7 @@ def yt_visitor():
     except OSError:
         pass
     try:
-        yt_api("search", {"query": "music"})
+        yt_api("search", {"query": "musik indonesia"})
     except Exception as e:
         print("cheip-web: youtube visitor", e, file=sys.stderr)
     return YT_VD["v"]
@@ -211,12 +591,13 @@ def yt_visitor():
 
 def yt_videos(o, out):
     if isinstance(o, dict):
-        v = o.get("videoRenderer")
-        if isinstance(v, dict) and v.get("videoId"):
-            out.append(v)
-        else:
-            for x in o.values():
-                yt_videos(x, out)
+        for key in ("videoRenderer", "compactVideoRenderer"):
+            v = o.get(key)
+            if isinstance(v, dict) and v.get("videoId"):
+                out.append(v)
+                return
+        for x in o.values():
+            yt_videos(x, out)
     elif isinstance(o, list):
         for x in o:
             yt_videos(x, out)
@@ -230,47 +611,345 @@ def yt_text(t):
     return "".join(r.get("text", "") for r in t.get("runs", []))
 
 
-def yt_direct(vid):
-    """The video without YouTube's scripts: the 360p file (itag 18) from the
-    VR app client with a visitor id, else the iPhone client's HLS stream.
-    (title, url) or None. Measured on the Lumia: 0.3-0.5 s"""
-    vd = yt_visitor()
-    tries = [(YT_VR, YT_VR_UA, vd), (YT_IOS, YT_IOS_UA, vd)]
-    if vd:
-        tries.insert(1, (YT_VR, YT_VR_UA, None))
-    for ctx, ua, v in tries:
-        t0 = time.time()
-        try:
-            r = yt_api("player", {"videoId": vid, "contentCheckOk": True, "racyCheckOk": True}, ctx, ua, v)
-        except Exception as e:
-            print("cheip-web: youtube player", ctx["clientName"], e, file=sys.stderr)
+# ---- Tiny localhost HLS manifest server (locks 240p/360p/480p H.264 + AAC) ----
+_HLS_LOCK = threading.Lock()
+_HLS_STORE = {}
+_HLS_ORDER = []
+_HLS_SEQ = 0
+_HLS_PORT = None
+
+
+def _ensure_hls_server():
+    global _HLS_PORT
+    with _HLS_LOCK:
+        if _HLS_PORT is not None:
+            return _HLS_PORT
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                key = self.path.lstrip("/").split("?", 1)[0]
+                with _HLS_LOCK:
+                    body = _HLS_STORE.get(key)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_HEAD(self):
+                key = self.path.lstrip("/").split("?", 1)[0]
+                with _HLS_LOCK:
+                    body = _HLS_STORE.get(key)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.apple.mpegurl")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        srv.daemon_threads = True
+        _HLS_PORT = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return _HLS_PORT
+
+
+def _register_hls_manifest(text):
+    global _HLS_SEQ
+    port = _ensure_hls_server()
+    data = text.encode("utf-8")
+    with _HLS_LOCK:
+        _HLS_SEQ += 1
+        key = f"hls/{_HLS_SEQ}.m3u8"
+        _HLS_STORE[key] = data
+        _HLS_ORDER.append(key)
+        while len(_HLS_ORDER) > 36:
+            old = _HLS_ORDER.pop(0)
+            _HLS_STORE.pop(old, None)
+    return f"http://127.0.0.1:{port}/{key}"
+
+
+def yt_parse_hls(hls_url, ua):
+    """Fetch an HLS master playlist and build locked 240p/360p/480p H.264+AAC mini-manifests
+    so GStreamer hlsdemux never upgrades to 1080p/4K on the Cortex-A7."""
+    req = urllib.request.Request(hls_url, headers={"User-Agent": ua})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        lines = resp.read().decode("utf-8", errors="replace").splitlines()
+
+    # Map AUDIO group-id -> best #EXT-X-MEDIA line (prefer DEFAULT=YES) and its direct URI
+    audio_lines = {}
+    audio_uris = {}
+    for ln in lines:
+        if ln.startswith("#EXT-X-MEDIA:") and "TYPE=AUDIO" in ln:
+            gm = re.search(r'GROUP-ID="([^"]+)"', ln)
+            if not gm:
+                continue
+            gid = gm.group(1)
+            is_def = "DEFAULT=YES" in ln
+            if gid not in audio_lines or is_def:
+                audio_lines[gid] = ln
+                um = re.search(r'URI="([^"]+)"', ln)
+                if um:
+                    audio_uris[gid] = um.group(1)
+
+    # Collect video variants bucketed into 240p, 360p, 480p (prefer H.264 avc1 + AAC-LC mp4a.40.2)
+    buckets = {}  # label -> (score, stream_inf_line, uri, audio_gid)
+    for i, ln in enumerate(lines):
+        if not ln.startswith("#EXT-X-STREAM-INF:") or i + 1 >= len(lines):
             continue
-        status = (r.get("playabilityStatus") or {}).get("status")
-        title = (r.get("videoDetails") or {}).get("title", "")
-        sd = r.get("streamingData") or {}
-        for f in sd.get("formats", []):
-            if f.get("itag") == 18 and f.get("url"):
-                print("cheip-web: youtube", vid, ctx["clientName"], "file in %.1f s" % (time.time() - t0), file=sys.stderr)
-                return title, f["url"]
-        if sd.get("hlsManifestUrl"):
-            print("cheip-web: youtube", vid, ctx["clientName"], "hls in %.1f s" % (time.time() - t0), file=sys.stderr)
-            return title, sd["hlsManifestUrl"]
-        print("cheip-web: youtube", vid, ctx["clientName"], status, file=sys.stderr)
+        uri = lines[i + 1].strip()
+        if not uri or uri.startswith("#"):
+            continue
+        rm = re.search(r"RESOLUTION=(\d+)x(\d+)", ln)
+        h = int(rm.group(2)) if rm else 0
+        if h <= 0:
+            continue
+        if h <= 260:
+            label = "240p"
+        elif h <= 400:
+            label = "360p"
+        elif h <= 540:
+            label = "480p"
+        else:
+            continue
+        codecs = (re.search(r'CODECS="([^"]+)"', ln) or [None, ""])[1]
+        is_h264 = "avc1" in codecs
+        is_aac_lc = "mp4a.40.2" in codecs
+        bw = int((re.search(r"BANDWIDTH=(\d+)", ln) or [None, "0"])[1])
+        # Strongly prefer H.264 (fast SW decode on Cortex-A7) and AAC-LC (128k)
+        score = (1000 if is_h264 else 0) + (100 if is_aac_lc else 0) + min(bw // 10000, 99)
+        agm = re.search(r'AUDIO="([^"]+)"', ln)
+        agid = agm.group(1) if agm else None
+        prev = buckets.get(label)
+        if prev is None or score > prev[0]:
+            buckets[label] = (score, ln, uri, agid)
+
+    variants = {}
+    for label in ("240p", "360p", "480p"):
+        if label not in buckets:
+            continue
+        _, inf_ln, uri, agid = buckets[label]
+        mini = ["#EXTM3U", "#EXT-X-VERSION:3"]
+        if agid and agid in audio_lines:
+            mini.append(audio_lines[agid])
+        mini.append(inf_ln)
+        mini.append(uri)
+        variants[label] = _register_hls_manifest("\n".join(mini) + "\n")
+
+    # Best HLS audio-only fallback (prefer 234 AAC-128k, else 233, else any)
+    audio_hls = audio_uris.get("234") or audio_uris.get("233") or next(iter(audio_uris.values()), None)
+    return variants, audio_hls
+
+
+def _http_get_ok(url):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA_MOBILE})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status in (200, 206)
+    except Exception:
+        return False
+
+
+def yt_direct(vid):
+    """Fetch smooth H.264 240p/360p/480p HLS + pure AAC audio HLS (IOS, with VR live fallback).
+    All returned URLs are directly playable by GStreamer souphttpsrc/hlsdemux and ffmpeg."""
+    t0 = time.time()
+    vd = yt_visitor()
+    results = {}
+
+    def fetch(tag, ctx, ua):
+        for v in ((vd, None) if vd else (None,)):
+            try:
+                r = yt_api(
+                    "player",
+                    {"videoId": vid, "contentCheckOk": True, "racyCheckOk": True},
+                    ctx,
+                    ua,
+                    v,
+                )
+                sd = r.get("streamingData") or {}
+                if sd.get("hlsManifestUrl") or sd.get("formats"):
+                    results[tag] = r
+                    return
+            except Exception as e:
+                print("cheip-web: youtube player", tag, e, file=sys.stderr)
+
+    t_ios = threading.Thread(target=fetch, args=("ios", YT_IOS, YT_IOS_UA), daemon=True)
+    t_vr = threading.Thread(target=fetch, args=("vr", YT_VR, YT_VR_UA), daemon=True)
+    t_ios.start()
+    t_vr.start()
+    t_ios.join(timeout=12)
+    t_vr.join(timeout=12)
+
+    r_ios = results.get("ios") or {}
+    r_vr = results.get("vr") or {}
+    det = r_ios.get("videoDetails") or r_vr.get("videoDetails") or {}
+    title = det.get("title", "") or "YouTube"
+    channel = det.get("author", "") or ""
+    views = det.get("viewCount", "")
+    if views and views.isdigit():
+        n = int(views)
+        views = (f"{n/1e6:.1f}M" if n >= 1e6 else f"{n/1e3:.0f}K" if n >= 1e3 else str(n)) + " views"
+
+    sd_ios = r_ios.get("streamingData") or {}
+    sd_vr = r_vr.get("streamingData") or {}
+
+    # 1. Locked 240p/360p/480p H.264+AAC HLS variants + direct AAC audio HLS (works in GStreamer & ffmpeg)
+    variants = {}
+    audio_hls = None
+    hls_url = sd_ios.get("hlsManifestUrl") or sd_vr.get("hlsManifestUrl")
+    hls_ua = YT_IOS_UA if sd_ios.get("hlsManifestUrl") else YT_VR_UA
+    if hls_url:
+        try:
+            variants, audio_hls = yt_parse_hls(hls_url, hls_ua)
+        except Exception as e:
+            print("cheip-web: hls parse", e, file=sys.stderr)
+
+    # 2. Choose default video_src (prefer locked 360p HLS -> 240p -> 480p -> raw HLS -> verified direct MP4)
+    default_q = "360p" if "360p" in variants else ("240p" if "240p" in variants else ("480p" if "480p" in variants else "Auto"))
+    video_url = variants.get(default_q) or hls_url
+
+    if not video_url:
+        for sd in (sd_vr, sd_ios):
+            for f in sd.get("formats", []):
+                u = f.get("url")
+                if u and "mp4" in (f.get("mimeType") or "") and _http_get_ok(u):
+                    video_url = u
+                    break
+            if video_url:
+                break
+
+    # 3. Audio-only stream: prefer direct IOS AAC-128k HLS (direct HTTPS URL, works even if browser closes)
+    audio_url = audio_hls
+    if not audio_url:
+        for sd in (sd_vr, sd_ios):
+            for f in sd.get("adaptiveFormats", []):
+                u = f.get("url")
+                if u and f.get("itag") in (140, 139) and _http_get_ok(u):
+                    audio_url = u
+                    break
+            if audio_url:
+                break
+    if not audio_url:
+        audio_url = video_url
+
+    if video_url:
+        print(
+            "cheip-web: youtube",
+            vid,
+            "q=%s variants=%s audio_hls=%s in %.2fs" % (default_q, list(variants.keys()), bool(audio_hls), time.time() - t0),
+            file=sys.stderr,
+        )
+        return {
+            "title": title,
+            "channel": channel,
+            "views": views,
+            "default_q": default_q,
+            "variants": variants,
+            "video_src": video_url,
+            "audio_src": audio_url,
+            "dl_video_src": video_url,
+            "dl_audio_src": "",
+        }
+    print("cheip-web: youtube", vid, "no playable stream", file=sys.stderr)
     return None
 
 
-HOME = "https://html.duckduckgo.com/html/"
-SEARCH_LITE = "https://html.duckduckgo.com/html/?q="
-SEARCH_FULL = "https://duckduckgo.com/?q="
-# The user agent of Chrome on an Android phone, word for word: sites check
-# for it to send their phone pages (an unknown name got desktop pages and
-# "browser not supported", 04/12)
-UA = (
-    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-)
-DATA = os.path.join(GLib.get_user_data_dir(), "cheip-web")
-CACHE = os.path.join(GLib.get_user_cache_dir(), "cheip-web")
+def _walk_lockups(o, out):
+    if isinstance(o, dict):
+        lm = o.get("lockupViewModel")
+        if isinstance(lm, dict) and lm.get("contentId") and lm.get("contentType") == "LOCKUP_CONTENT_TYPE_VIDEO":
+            out.append(lm)
+            return
+        for x in o.values():
+            _walk_lockups(x, out)
+    elif isinstance(o, list):
+        for x in o:
+            _walk_lockups(x, out)
+
+
+def yt_related(vid):
+    try:
+        r = yt_api("next", {"videoId": vid})
+        out = []
+        seen = {vid}
+        # 2025/2026 YouTube next API uses lockupViewModel
+        lockups = []
+        _walk_lockups(r, lockups)
+        for lm in lockups:
+            v = lm.get("contentId") or ""
+            if len(v) != 11 or v in seen:
+                continue
+            seen.add(v)
+            meta = (lm.get("metadata") or {}).get("lockupMetadataViewModel") or {}
+            title = (meta.get("title") or {}).get("content") or ""
+            rows = ((meta.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or []
+            parts = []
+            for row in rows[:2]:
+                for p in row.get("metadataParts") or []:
+                    txt = (p.get("text") or {}).get("content")
+                    if txt:
+                        parts.append(txt)
+            ch = " · ".join(parts[:2])
+            dur = ""
+            overlays = ((lm.get("contentImage") or {}).get("thumbnailViewModel") or {}).get("overlays") or []
+            for ov in overlays:
+                for b in (ov.get("thumbnailBottomOverlayViewModel") or {}).get("badges") or []:
+                    t = (b.get("thumbnailBadgeViewModel") or {}).get("text")
+                    if t:
+                        dur = t
+                        break
+                if dur:
+                    break
+            if title:
+                out.append({
+                    "vid": v,
+                    "title": html.escape(title),
+                    "ch": html.escape(ch),
+                    "dur": html.escape(dur or "VIDEO"),
+                })
+            if len(out) >= 15:
+                break
+        # Fallback for legacy compactVideoRenderer responses
+        if len(out) < 15:
+            vids = []
+            yt_videos(r, vids)
+            for x in vids:
+                v = x.get("videoId")
+                if not v or v in seen:
+                    continue
+                seen.add(v)
+                title = yt_text(x.get("title"))
+                ch = yt_text(x.get("shortBylineText") or x.get("longBylineText") or x.get("ownerText"))
+                dur = yt_text(x.get("lengthText")) or "LIVE"
+                if title:
+                    out.append({
+                        "vid": v,
+                        "title": html.escape(title),
+                        "ch": html.escape(ch),
+                        "dur": html.escape(dur),
+                    })
+                if len(out) >= 15:
+                    break
+        return out
+    except Exception as e:
+        print("cheip-web: youtube next", e, file=sys.stderr)
+        return []
+
+
+# ---- Touch text selection + general media play-state tracker ----
 SELECT_JS = r"""
 (function () {
   if (window.__cheipSel) return; window.__cheipSel = 1;
@@ -315,20 +994,121 @@ SELECT_JS = r"""
     var t = String(window.getSelection());
     if (t !== last) { last = t; post({ sel: t }); }
   });
+  // Report HTML5 audio/video playback state so cheip-shell never pauses active audio
+  function checkMedia() {
+    var els = document.querySelectorAll("video,audio");
+    var playing = false;
+    for (var i = 0; i < els.length; i++) {
+      if (!els[i].paused && !els[i].ended && els[i].readyState >= 2) { playing = true; break; }
+    }
+    post({ playing: playing });
+  }
+  document.addEventListener("play", checkMedia, true);
+  document.addEventListener("pause", checkMedia, true);
+  document.addEventListener("ended", checkMedia, true);
 })();
 """
-DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
-SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "cheip-web.sock")
-# As many tabs as you like, like Chrome: only the last pages stay loaded in
-# memory, the others keep their address and title and load again when you go
-# back to them. Tabs survive a restart of the browser. On the Lumia (738 MB)
-# only the page on screen stays loaded: a second live page is a second web
-# process, around 100 MB, and swapping it made the whole phone slow
-LIVE_TABS = 1 if LOW_MEMORY else 2
-TABS_FILE = os.path.join(DATA, "tabs.json")
 
-# Lite: the biggest ad and tracking networks. Each one is scripts,
-# frames and pictures the phone does not download, parse or draw
+# ---- WhatsApp Web Mobile-Responsive Adapter (480x800 portrait <-> landscape) ----
+WA_MOBILE_JS = r"""
+(function () {
+  if (location.hostname !== "web.whatsapp.com") return;
+  if (window.__cheipWA) return; window.__cheipWA = 1;
+
+  // Ensure crisp mobile viewport
+  var vp = document.querySelector('meta[name="viewport"]');
+  if (!vp) { vp = document.createElement('meta'); vp.name = 'viewport'; document.head.appendChild(vp); }
+  vp.content = 'width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';
+
+  var css = document.createElement('style');
+  css.id = 'cheip-wa-css';
+  css.textContent = [
+    '@media (max-width: 680px) {',
+    '  html, body, #app, #app > div { width: 100vw !important; min-width: 0 !important; max-width: 100vw !important; overflow-x: hidden !important; }',
+    '  .app-wrapper-web, .two, .three { min-width: 0 !important; max-width: 100vw !important; width: 100vw !important; }',
+    '  .landing-wrapper, .landing-window, .landing-main { min-width: 0 !important; width: 100vw !important; max-width: 100vw !important; padding: 12px !important; box-sizing: border-box !important; }',
+    '  .landing-window > div { flex-direction: column !important; align-items: center !important; }',
+    '  canvas { max-width: 82vw !important; height: auto !important; }',
+    '  body.cheip-wa-list #main { display: none !important; }',
+    '  body.cheip-wa-list #side, body.cheip-wa-list [data-testid="chat-list"] { width: 100% !important; max-width: 100% !important; min-width: 0 !important; flex: 1 1 auto !important; }',
+    '  body.cheip-wa-list #side { display: flex !important; }',
+    '  body.cheip-wa-chat #side { display: none !important; }',
+    '  body.cheip-wa-chat #main { width: 100% !important; max-width: 100% !important; min-width: 0 !important; flex: 1 1 auto !important; display: flex !important; }',
+    '  body.cheip-wa-chat #main header { padding-left: 48px !important; }',
+    '  #cheip-wa-back { position: fixed; top: 8px; left: 6px; z-index: 99999; width: 38px; height: 38px; border-radius: 19px; border: 0; background: #1f2c34ee; color: #e9edef; font-size: 20px; font-weight: 700; display: none; align-items: center; justify-content: center; box-shadow: 0 2px 8px #0006; }',
+    '  body.cheip-wa-chat #cheip-wa-back { display: flex; }',
+    '}'
+  ].join('\n');
+  document.head.appendChild(css);
+
+  var back = document.createElement('button');
+  back.id = 'cheip-wa-back';
+  back.textContent = '←';
+  back.setAttribute('aria-label', 'Kembali ke daftar chat');
+  var forceList = true;
+
+  function syncMode() {
+    if (window.innerWidth > 680) {
+      document.body.classList.remove('cheip-wa-list', 'cheip-wa-chat');
+      return;
+    }
+    var hasSide = !!document.getElementById('side');
+    var hasMain = !!document.getElementById('main');
+    if (!hasSide) {
+      // Still on login / loading screen
+      document.body.classList.remove('cheip-wa-list', 'cheip-wa-chat');
+      return;
+    }
+    if (hasMain && !forceList) {
+      document.body.classList.remove('cheip-wa-list');
+      document.body.classList.add('cheip-wa-chat');
+    } else {
+      document.body.classList.remove('cheip-wa-chat');
+      document.body.classList.add('cheip-wa-list');
+    }
+  }
+
+  back.addEventListener('click', function () {
+    forceList = true;
+    syncMode();
+  });
+
+  document.addEventListener('click', function (e) {
+    if (window.innerWidth > 680) return;
+    var side = document.getElementById('side');
+    if (side && side.contains(e.target)) {
+      var pane = document.getElementById('pane-side');
+      var inPane = pane && pane.contains(e.target);
+      var row = e.target.closest('[role="listitem"], [role="row"], [data-testid="cell-frame-container"]');
+      if (inPane || row) {
+        forceList = false;
+        setTimeout(syncMode, 80);
+        setTimeout(syncMode, 300);
+        setTimeout(syncMode, 600);
+      }
+    }
+  }, true);
+
+  function mount() {
+    if (!document.getElementById('cheip-wa-back') && document.body) {
+      document.body.appendChild(back);
+    }
+    syncMode();
+  }
+  mount();
+  window.addEventListener('resize', syncMode);
+  var mTimer = null;
+  var obs = new MutationObserver(function () {
+    if (!mTimer) {
+      mTimer = setTimeout(function () { mTimer = null; mount(); }, 150);
+    }
+  });
+  obs.observe(document.documentElement, { childList: true, subtree: true });
+})();
+"""
+
+
+# ---- Ad & Tracker Blocking (Lite Mode) ----
 BLOCK = [
     "doubleclick.net", "googlesyndication.com", "googleadservices.com", "google-analytics.com",
     "googletagmanager.com", "googletagservices.com", "adservice.google.", "pagead2.",
@@ -348,13 +1128,28 @@ def rules():
     r = []
     for d in BLOCK:
         pat = d.replace(".", "\\.")
-        r.append({"trigger": {"url-filter": "^https?://([^/]*\\.)?" + pat, "load-type": ["third-party"]},
-                  "action": {"type": "block"}})
-    # cookie banners: hide the most common ones instead of drawing them
-    r.append({"trigger": {"url-filter": ".*"}, "action": {"type": "css-display-none", "selector":
-              "#onetrust-banner-sdk, #CybotCookiebotDialog, .qc-cmp2-container, #didomi-host, "
-              ".fc-consent-root, #cookie-law-info-bar, .cc-window, #usercentrics-root, "
-              ".adsbygoogle, ins.adsbygoogle, [id^=google_ads_iframe], .ad-slot, .advertisement"}})
+        r.append({
+            "trigger": {
+                "url-filter": "^https?://([^/]*\\.)?" + pat,
+                "load-type": ["third-party"],
+                "unless-domain": ["*whatsapp.com", "*whatsapp.net"],
+            },
+            "action": {"type": "block"},
+        })
+    r.append({
+        "trigger": {
+            "url-filter": ".*",
+            "unless-domain": ["*whatsapp.com", "*whatsapp.net"],
+        },
+        "action": {
+            "type": "css-display-none",
+            "selector": (
+                "#onetrust-banner-sdk, #CybotCookiebotDialog, .qc-cmp2-container, #didomi-host, "
+                ".fc-consent-root, #cookie-law-info-bar, .cc-window, #usercentrics-root, "
+                ".adsbygoogle, ins.adsbygoogle, [id^=google_ads_iframe], .ad-slot, .advertisement"
+            ),
+        },
+    })
     return json.dumps(r)
 
 
@@ -362,6 +1157,11 @@ def to_url(text, lite):
     t = (text or "").strip()
     if not t:
         return HOME
+    low = t.lower()
+    if low in ("wa", "whatsapp", "whatsapp web"):
+        return "https://web.whatsapp.com/"
+    if low in ("yt", "youtube"):
+        return "https://m.youtube.com/"
     if "://" in t or t.startswith("about:"):
         return t
     if " " not in t and "." in t:
@@ -374,6 +1174,8 @@ class Tab:
         self.url = url
         self.title = ""
         self.view = None
+        self.desktop = needs_desktop_ua(url)
+        self.playing = False
 
 
 class Engine(Gtk.ApplicationWindow):
@@ -382,36 +1184,35 @@ class Engine(Gtk.ApplicationWindow):
         self.set_default_size(360, 560)
         self.set_decorated(False)
         self.lite = True
+        self.bg_keep = False
         self.filter = None
         self.clients = []
+
         mps = self.memory_pressure()
         if mps is not None:
             try:
-                # must come before the first network session
                 WebKit.NetworkSession.set_memory_pressure_settings(mps)
             except (AttributeError, TypeError) as e:
                 print("cheip-web: network memory settings", e, file=sys.stderr)
+
         self.session = WebKit.NetworkSession.new(DATA, CACHE)
-        # downloads go to the Downloads folder of Cheip OS (Files shows it),
-        # the shell says when they start and when they are done
         self.session.connect("download-started", self.on_download)
-        # Cookies kept on disk: logins and "accept cookies" choices stay
-        # after the browser closes (they lived only in memory, YouTube asked
-        # every time, 04/12). Third party cookies are refused instead of
-        # tracking prevention, which also threw away the consent cookies
         try:
             cm = self.session.get_cookie_manager()
             os.makedirs(DATA, exist_ok=True)
-            cm.set_persistent_storage(os.path.join(DATA, "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
+            cm.set_persistent_storage(
+                os.path.join(DATA, "cookies.sqlite"),
+                WebKit.CookiePersistentStorage.SQLITE,
+            )
             cm.set_accept_policy(WebKit.CookieAcceptPolicy.NO_THIRD_PARTY)
         except (AttributeError, TypeError, GLib.Error) as e:
             print("cheip-web: cookies", e, file=sys.stderr)
         self.session.set_itp_enabled(False)
-        # site icons, for "Add to home screen"
         try:
             self.session.get_website_data_manager().set_favicons_enabled(True)
         except (AttributeError, TypeError) as e:
             print("cheip-web: favicons", e, file=sys.stderr)
+
         self.ctx = None
         if mps is not None:
             try:
@@ -420,18 +1221,33 @@ class Engine(Gtk.ApplicationWindow):
                 print("cheip-web: web memory settings", e, file=sys.stderr)
         if self.ctx is None:
             self.ctx = WebKit.WebContext.get_default()
-        self.ctx.set_cache_model(WebKit.CacheModel.DOCUMENT_BROWSER)
+        self.ctx.set_cache_model(WebKit.CacheModel.WEB_BROWSER)
+
         self.ucm = WebKit.UserContentManager()
-        # Text selection by touch, as on Android: hold a word to select it,
-        # keep the finger down and move to select more. The page tells the
-        # shell what is selected, the shell shows Copy, Select all, Search
-        self.ucm.add_script(WebKit.UserScript.new(SELECT_JS, WebKit.UserContentInjectedFrames.ALL_FRAMES,
-                                                  WebKit.UserScriptInjectionTime.END, None, None))
+        self.ucm.add_script(
+            WebKit.UserScript.new(
+                SELECT_JS,
+                WebKit.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit.UserScriptInjectionTime.END,
+                None,
+                None,
+            )
+        )
+        self.ucm.add_script(
+            WebKit.UserScript.new(
+                WA_MOBILE_JS,
+                WebKit.UserContentInjectedFrames.TOP_FRAME,
+                WebKit.UserScriptInjectionTime.END,
+                ["https://web.whatsapp.com/*"],
+                None,
+            )
+        )
         try:
             self.ucm.register_script_message_handler("cheip", None)
         except TypeError:
             self.ucm.register_script_message_handler("cheip")
         self.ucm.connect("script-message-received::cheip", self.on_page_message)
+
         self.last_sel = ""
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
@@ -439,21 +1255,21 @@ class Engine(Gtk.ApplicationWindow):
         self.tabs = []
         self.cur = 0
         self.load_filter()
-        # the tabs of last time, then the link that opened us (if any)
+
         try:
             with open(TABS_FILE) as f:
                 saved = json.load(f)
             for t in saved.get("tabs", []):
                 tab = Tab(t.get("url") or HOME)
                 tab.title = t.get("title", "")
+                if "desktop" in t:
+                    tab.desktop = bool(t["desktop"])
                 self.tabs.append(tab)
             self.cur = min(int(saved.get("cur", 0)), max(len(self.tabs) - 1, 0))
+            self.bg_keep = bool(saved.get("bg_keep", False))
         except (OSError, ValueError):
             pass
-        # Standby (started by the shell ahead of time): GTK and WebKit are
-        # loaded and the window is there, but no page and no web process
-        # until the browser is opened ({"wake":1} or any command). Opening
-        # the browser is then as quick as a built-in app
+
         self.asleep = STANDBY and not url
         if self.asleep:
             if not self.tabs:
@@ -470,22 +1286,16 @@ class Engine(Gtk.ApplicationWindow):
     # ---- memory ----
     @staticmethod
     def memory_pressure():
-        """WebKit frees caches by itself as a process grows: from about 200
-        MB (conservative: dead resources, unused decoded images) and harder
-        from 300 MB (strict), checked every 20 s. The old 105/160 MB marks
-        were below what a normal page uses on the phone, so WebKit was
-        purging caches and collecting garbage all the time and pages
-        stuttered while it decoded the same pictures again (0.6.34). With
-        Android and the browser no longer kept running in the background
-        there is the room for it. Nothing is ever killed"""
         if not LOW_MEMORY:
             return None
         try:
             m = WebKit.MemoryPressureSettings.new()
-            m.set_memory_limit(400)
-            m.set_conservative_threshold(0.5)
-            m.set_strict_threshold(0.75)
-            m.set_poll_interval(20.0)
+            # With Android disabled on 925 MB RAM + 1 GB LZ4 zram, 480 MB gives
+            # smooth WhatsApp Web + YouTube without constant GC stalls
+            m.set_memory_limit(480)
+            m.set_conservative_threshold(0.6)
+            m.set_strict_threshold(0.8)
+            m.set_poll_interval(25.0)
             return m
         except (AttributeError, TypeError, GLib.Error) as e:
             print("cheip-web: memory settings", e, file=sys.stderr)
@@ -502,7 +1312,8 @@ class Engine(Gtk.ApplicationWindow):
                 self.apply_lite()
             except GLib.Error as e:
                 print("cheip-web: filter", e, file=sys.stderr)
-        store.save("cheip-lite-1", data, None, done)
+
+        store.save("cheip-lite-z2-2", data, None, done)
 
     def apply_lite(self):
         self.ucm.remove_all_filters()
@@ -511,49 +1322,197 @@ class Engine(Gtk.ApplicationWindow):
         for t in self.tabs:
             if t.view is not None:
                 s = t.view.get_settings()
-                s.set_media_playback_requires_user_gesture(self.lite)
+                # Never block autoplay on YouTube player or WhatsApp Web
+                u = t.view.get_uri() or t.url
+                s.set_media_playback_requires_user_gesture(
+                    self.lite and not YT_RE.match(u) and not needs_desktop_ua(u)
+                )
 
-    # ---- tabs ----
+    # ---- page <-> shell messages ----
     def on_page_message(self, ucm, value):
         try:
             m = json.loads(value.to_string())
         except (ValueError, AttributeError):
             return
-        sel = str(m.get("sel", ""))[:2000]
-        if sel != self.last_sel or m.get("done"):
-            self.last_sel = sel
-            self.send({"selection": sel})
+        if "sel" in m:
+            sel = str(m.get("sel", ""))[:2000]
+            if sel != self.last_sel or m.get("done"):
+                self.last_sel = sel
+                self.send({"selection": sel})
+        if "playing" in m:
+            pl = bool(m["playing"])
+            if 0 <= self.cur < len(self.tabs) and self.tabs[self.cur].playing != pl:
+                self.tabs[self.cur].playing = pl
+                self.changed()
+        if "play_audio" in m and isinstance(m["play_audio"], dict):
+            self.send({"play_audio": m["play_audio"]})
+        if "yt_download" in m and isinstance(m["yt_download"], dict):
+            self.start_yt_download(m["yt_download"])
 
-    def make_view(self):
-        v = WebKit.WebView(network_session=self.session, web_context=self.ctx, user_content_manager=self.ucm)
+    def start_yt_download(self, info):
+        url = str(info.get("url") or "")
+        audio_url = str(info.get("audio_url") or "")
+        if not url.startswith("http"):
+            return
+        kind = "audio" if info.get("kind") == "audio" else "video"
+        raw_title = re.sub(r'[\\/:*?"<>|]+', "_", str(info.get("title") or "youtube")).strip()[:80] or "youtube"
+        ext = ".m4a" if kind == "audio" else ".mp4"
+        folder = MUSIC_DIR if kind == "audio" else VIDEOS_DIR
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, raw_title + ext)
+        n = 1
+        while os.path.exists(path):
+            path = os.path.join(folder, f"{raw_title} ({n}){ext}")
+            n += 1
+        name = os.path.basename(path)
+        self.send({"download": {"name": name, "done": False}})
+
+        def worker():
+            part = path + ".part" + ext
+            try:
+                is_hls = ".m3u8" in url or "hls_playlist" in url or "hls_variant" in url
+                if kind == "video" and audio_url.startswith("http") and not is_hls:
+                    # Fast lossless mux of 360p H.264 MP4 + M4A AAC via ffmpeg
+                    cmd = [
+                        "ffmpeg", "-y", "-v", "error",
+                        "-i", url, "-i", audio_url,
+                        "-c", "copy", "-movflags", "+faststart", part,
+                    ]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                    if r.returncode != 0:
+                        raise RuntimeError((r.stderr or "ffmpeg failed").strip()[:80])
+                elif is_hls:
+                    cmd = ["ffmpeg", "-y", "-v", "error", "-i", url]
+                    if kind == "audio":
+                        cmd += ["-vn", "-c:a", "copy", part]
+                    else:
+                        cmd += ["-c", "copy", "-movflags", "+faststart", part]
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                    if r.returncode != 0:
+                        raise RuntimeError((r.stderr or "ffmpeg hls failed").strip()[:80])
+                else:
+                    req = urllib.request.Request(url, headers={"User-Agent": YT_VR_UA})
+                    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as out:
+                        while True:
+                            chunk = resp.read(65536)
+                            if not chunk:
+                                break
+                            out.write(chunk)
+                os.replace(part, path)
+                GLib.idle_add(lambda: (self.send({"download": {"name": name, "path": path, "done": True}}), False)[1])
+            except Exception as e:
+                try:
+                    os.unlink(part)
+                except OSError:
+                    pass
+                err = str(e)[:80]
+                GLib.idle_add(lambda: (self.send({"download": {"name": name, "failed": err}}), False)[1])
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---- views & permissions ----
+    def apply_tab_ua(self, tab, uri=None):
+        if tab.view is None:
+            return
+        u = uri or tab.view.get_uri() or tab.url
+        if needs_desktop_ua(u):
+            tab.desktop = True
+        s = tab.view.get_settings()
+        target_ua = UA_DESKTOP if tab.desktop else UA_MOBILE
+        if s.get_user_agent() != target_ua:
+            s.set_user_agent(target_ua)
+
+    def on_permission_request(self, view, request):
+        # Allow WhatsApp Web / modern web apps to use Notifications, Mic (voice notes),
+        # Media keys, and persistent storage on HTTPS pages
+        uri = view.get_uri() or ""
+        if not uri.startswith("https://"):
+            request.deny()
+            return True
+        allow_types = tuple(
+            t for t in (
+                getattr(WebKit, "NotificationPermissionRequest", None),
+                getattr(WebKit, "UserMediaPermissionRequest", None),
+                getattr(WebKit, "WebsiteDataAccessPermissionRequest", None),
+                getattr(WebKit, "MediaKeySystemPermissionRequest", None),
+                getattr(WebKit, "DeviceInfoPermissionRequest", None),
+                getattr(WebKit, "ClipboardPermissionRequest", None),
+            )
+            if t is not None
+        )
+        if allow_types and isinstance(request, allow_types):
+            request.allow()
+            return True
+        return False
+
+    def on_web_notification(self, view, notification):
+        title = (notification.get_title() or host_of(view.get_uri()) or "Browser")[:80]
+        body = (notification.get_body() or "")[:200]
+        self.send({"notify": {"title": title, "body": body, "host": host_of(view.get_uri())}})
+        return True
+
+    def on_audio_changed(self, view, *_):
+        playing = bool(view.is_playing_audio())
+        for t in self.tabs:
+            if t.view is view:
+                if t.playing != playing:
+                    t.playing = playing
+                    self.changed()
+                break
+
+    def make_view(self, tab):
+        v = WebKit.WebView(
+            network_session=self.session,
+            web_context=self.ctx,
+            user_content_manager=self.ucm,
+        )
         s = v.get_settings()
-        s.set_user_agent(UA)
-        s.set_enable_smooth_scrolling(False)
+        s.set_user_agent(UA_DESKTOP if tab.desktop else UA_MOBILE)
+        s.set_enable_smooth_scrolling(True)
         s.set_enable_back_forward_navigation_gestures(False)
         s.set_enable_webgl(False)
-        s.set_enable_webaudio(False)
-        s.set_enable_media_stream(False)
+        # Full WebAudio + MediaStream + MediaSource for WhatsApp voice notes & web players
+        s.set_enable_webaudio(True)
+        s.set_enable_media_stream(True)
+        if hasattr(s, "set_enable_mediasource"):
+            s.set_enable_mediasource(True)
+        if hasattr(s, "set_enable_dns_prefetching"):
+            s.set_enable_dns_prefetching(True)
         s.set_enable_developer_extras(False)
-        s.set_enable_page_cache(False)
-        s.set_media_playback_requires_user_gesture(self.lite)
-        s.set_hardware_acceleration_policy(WebKit.HardwareAccelerationPolicy.ALWAYS if GPU else WebKit.HardwareAccelerationPolicy.NEVER)
+        s.set_enable_page_cache(True)
+        s.set_media_playback_requires_user_gesture(self.lite and not tab.desktop)
+        s.set_hardware_acceleration_policy(
+            WebKit.HardwareAccelerationPolicy.ALWAYS if GPU else WebKit.HardwareAccelerationPolicy.NEVER
+        )
         v.set_vexpand(True)
         v.set_hexpand(True)
         v.connect("notify::uri", self.changed)
         v.connect("notify::title", self.changed)
         v.connect("notify::estimated-load-progress", self.changed)
         v.connect("notify::is-loading", self.changed)
+        v.connect("notify::is-playing-audio", self.on_audio_changed)
         v.connect("create", self.on_create)
         v.connect("load-changed", self.on_load)
         v.connect("run-file-chooser", self.on_file_chooser)
-        # the desktop right-click menu makes no sense under a finger: the
-        # shell shows Copy and the rest for a selection instead
+        v.connect("permission-request", self.on_permission_request)
+        v.connect("show-notification", self.on_web_notification)
         v.connect("context-menu", lambda *a: True)
         v.connect("decide-policy", self.on_policy)
         v.connect("notify::uri", self.on_uri_yt)
         return v
 
-    # ---- YouTube: the video alone, without YouTube's page ----
+    # ---- Navigation policy: Start Page, WhatsApp Web UA, YouTube Fast Engine ----
+    def load_start_page(self, v):
+        v.yt_vid = None
+        v.yt_list = None
+        v.load_html(START_PAGE, HOME)
+
+    def tab_for_view(self, v):
+        for t in self.tabs:
+            if t.view is v:
+                return t
+        return None
+
     def on_policy(self, v, decision, kind):
         if kind != WebKit.PolicyDecisionType.NAVIGATION_ACTION:
             return False
@@ -561,12 +1520,37 @@ class Engine(Gtk.ApplicationWindow):
             uri = decision.get_navigation_action().get_request().get_uri() or ""
         except Exception:
             return False
+
+        # Start page
+        if uri.startswith(HOME):
+            if getattr(v, "cheip_home", False):
+                v.cheip_home = False
+                return False
+            decision.ignore()
+            v.cheip_home = True
+            self.load_start_page(v)
+            return True
+
+        # WhatsApp Web auto Desktop Chrome UA (never let WhatsApp reject mobile UA)
+        tab = self.tab_for_view(v)
+        if tab is not None and needs_desktop_ua(uri):
+            if not tab.desktop:
+                tab.desktop = True
+                self.apply_tab_ua(tab, uri)
+                decision.ignore()
+                v.load_uri(uri)
+                return True
+            self.apply_tab_ua(tab, uri)
+
+        # YouTube light home / search / categories
         if "cheip-full" not in uri and getattr(v, "yt_list", None) != uri:
             h = YT_HOME_RE.match(uri)
             if h:
                 decision.ignore()
                 self.yt_list(v, uri, urllib.parse.unquote_plus(h.group(1) or ""))
                 return True
+
+        # YouTube light video player
         m = YT_RE.match(uri)
         if not m or "cheip-full" in uri or getattr(v, "yt_vid", None) == m.group(1):
             return False
@@ -574,35 +1558,80 @@ class Engine(Gtk.ApplicationWindow):
         self.yt_play(v, m.group(1))
         return True
 
+    def yt_cats_html(self, active_q):
+        out = []
+        low = (active_q or "").strip().lower()
+        for label, query in YT_CATS:
+            on = " on" if low == query.lower() else ""
+            href = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
+            out.append(f'<a class="cat{on}" href="{href}">{html.escape(label)}</a>')
+        return "".join(out)
+
     def yt_list(self, v, uri, q):
         v.yt_list = uri
         v.yt_vid = None
-        v.load_html(YT_LIST.format(q=html.escape(q, quote=True), items='<div style="padding:30px;text-align:center;color:#aaa">Loading…</div>' if q else ""), uri)
-        if not q:
-            q = "music"
+        is_search = "search_query=" in uri
+        active_q = q if is_search else YT_CATS[0][1]
+        cats = self.yt_cats_html(active_q)
+        box_q = html.escape(q if is_search else "", quote=True)
+        page_title = f"{q} - YouTube" if (is_search and q) else "YouTube"
+        v.load_html(
+            YT_LIST.format(
+                page_title=html.escape(page_title),
+                q=box_q,
+                cats=cats,
+                items='<div style="padding:36px;text-align:center;color:#9aa4af">Memuat video...</div>',
+            ),
+            uri,
+        )
 
         def work():
             items = ""
             try:
                 vids = []
-                yt_videos(yt_api("search", {"query": q}), vids)
-                for x in vids[:30]:
-                    items += YT_ITEM.format(vid=x["videoId"], title=html.escape(yt_text(x.get("title"))), ch=html.escape(yt_text(x.get("ownerText"))),
-                                            views=html.escape(yt_text(x.get("viewCountText"))), dur=html.escape(yt_text(x.get("lengthText")) or "LIVE"))
+                yt_videos(yt_api("search", {"query": active_q}), vids)
+                seen = set()
+                for x in vids:
+                    vid = x.get("videoId")
+                    if not vid or vid in seen:
+                        continue
+                    seen.add(vid)
+                    items += YT_ITEM.format(
+                        vid=vid,
+                        title=html.escape(yt_text(x.get("title"))),
+                        ch=html.escape(yt_text(x.get("ownerText") or x.get("shortBylineText"))),
+                        views=html.escape(yt_text(x.get("shortViewCountText") or x.get("viewCountText"))),
+                        dur=html.escape(yt_text(x.get("lengthText")) or "LIVE"),
+                    )
+                    if len(seen) >= 30:
+                        break
+                if not items:
+                    items = '<div style="padding:36px;text-align:center;color:#9aa4af">Tidak ada hasil.</div>'
             except Exception as e:
                 print("cheip-web: youtube search", e, file=sys.stderr)
-                items = '<div style="padding:30px;text-align:center;color:#aaa">No connection to YouTube. <a style="color:#9fe0cf" href="https://m.youtube.com/#cheip-full">Open its page</a></div>'
-            page = YT_LIST.format(q=html.escape(q if uri.find("search_query") >= 0 else "", quote=True), items=items)
+                items = (
+                    '<div style="padding:32px;text-align:center;color:#9aa4af">'
+                    'Gagal menghubungi YouTube. Periksa koneksi Wi-Fi.<br><br>'
+                    '<a style="color:#6ee7c8;text-decoration:none;font-weight:700" href="https://m.youtube.com/#cheip-full">'
+                    'Buka halaman asli YouTube</a></div>'
+                )
+            page = YT_LIST.format(
+                page_title=html.escape(page_title),
+                q=box_q,
+                cats=cats,
+                items=items,
+            )
 
             def show():
                 if getattr(v, "yt_list", None) == uri:
                     v.load_html(page, uri)
                 return False
+
             GLib.idle_add(show)
+
         threading.Thread(target=work, daemon=True).start()
 
     def on_uri_yt(self, v, *_):
-        # YouTube's own pages move to a video without a new page load
         uri = v.get_uri() or ""
         m = YT_RE.match(uri)
         if not m:
@@ -611,6 +1640,51 @@ class Engine(Gtk.ApplicationWindow):
         if "cheip-full" not in uri and getattr(v, "yt_vid", None) != m.group(1):
             v.stop_loading()
             self.yt_play(v, m.group(1))
+
+    def _show_yt_player(self, v, vid, page, data):
+        v.yt_state = "shown"
+        v.get_settings().set_media_playback_requires_user_gesture(False)
+        thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        meta_parts = [p for p in (data.get("channel"), data.get("views")) if p]
+        default_q = data.get("default_q") or "360p"
+        cfg = {
+            "vid": vid,
+            "title": data.get("title") or "YouTube",
+            "channel": data.get("channel") or "YouTube",
+            "thumb": thumb,
+            "default_q": default_q,
+            "variants": data.get("variants") or {},
+            "video_src": data["video_src"],
+            "audio_src": data.get("audio_src") or data["video_src"],
+            "dl_video_src": data.get("dl_video_src") or data["video_src"],
+            "dl_audio_src": data.get("dl_audio_src") or "",
+        }
+        v.load_html(
+            YT_PAGE.format(
+                title=html.escape(cfg["title"]),
+                meta=html.escape(" · ".join(meta_parts) or "YouTube"),
+                thumb=html.escape(thumb, quote=True),
+                video_src=html.escape(cfg["video_src"], quote=True),
+                default_q=html.escape(default_q),
+                vid=vid,
+                cfg_json=json.dumps(cfg).replace("</", "<\\/"),
+            ),
+            page,
+        )
+
+        # Fetch related / up-next videos in background
+        def load_rel():
+            rel = yt_related(vid)
+            js = "window.__ytRelated && window.__ytRelated(" + json.dumps(rel).replace("</", "<\\/") + ");"
+
+            def push():
+                if getattr(v, "yt_vid", None) == vid:
+                    v.evaluate_javascript(js, -1, None, None, None, None, None)
+                return False
+
+            GLib.idle_add(push)
+
+        threading.Thread(target=load_rel, daemon=True).start()
 
     def yt_play(self, v, vid):
         v.yt_vid = vid
@@ -626,31 +1700,41 @@ class Engine(Gtk.ApplicationWindow):
                 if getattr(v, "yt_vid", None) != vid:
                     return False
                 if got:
-                    v.yt_state = "shown"
-                    # a video you tapped plays at once (Lite blocks autoplay)
-                    v.get_settings().set_media_playback_requires_user_gesture(False)
-                    v.load_html(YT_PAGE.format(title=html.escape(got[0]), src=html.escape(got[1], quote=True), vid=vid), page)
+                    self._show_yt_player(v, vid, page, got)
                 else:
                     self.yt_dlp(v, vid, page)
                 return False
+
             GLib.idle_add(show)
+
         threading.Thread(target=direct, daemon=True).start()
 
-        # never a spinner for ever: after 40 s a page that says so, with a retry
         def watchdog():
-            if getattr(v, "yt_vid", None) == vid and getattr(v, "yt_state", "") != "shown" and time.time() - started >= 39:
-                print("cheip-web: youtube", vid, "no video after 40 s", file=sys.stderr)
+            if getattr(v, "yt_vid", None) == vid and getattr(v, "yt_state", "") != "shown" and time.time() - started >= 34:
+                print("cheip-web: youtube", vid, "timeout 35s", file=sys.stderr)
                 v.yt_vid = None
-                v.load_html(YT_FAIL.format(vid=vid), page + "#cheip-full")
+                v.load_html(YT_FAIL.format(vid=vid, reason="Waktu tunggu habis (35 dtk)."), page + "#cheip-full")
             return False
+
         v.yt_state = ""
-        GLib.timeout_add_seconds(40, watchdog)
+        GLib.timeout_add_seconds(35, watchdog)
 
     def yt_dlp(self, v, vid, page):
         try:
             proc = Gio.Subprocess.new(
-                ["yt-dlp", "--no-playlist", "--no-warnings", "-f", YT_FORMAT, "-e", "-g", page],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+                [
+                    "yt-dlp",
+                    "--force-ipv4",
+                    "--no-playlist",
+                    "--no-warnings",
+                    "-f",
+                    YT_FORMAT,
+                    "-e",
+                    "-g",
+                    page,
+                ],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
+            )
         except GLib.Error as e:
             print("cheip-web: yt-dlp", e, file=sys.stderr)
             v.load_uri(page + "#cheip-full")
@@ -668,39 +1752,79 @@ class Engine(Gtk.ApplicationWindow):
                 print("cheip-web: yt-dlp found no file", file=sys.stderr)
                 v.yt_state = "shown"
                 v.yt_vid = None
-                v.load_html(YT_FAIL.format(vid=vid), page + "#cheip-full")
+                v.load_html(
+                    YT_FAIL.format(vid=vid, reason="Stream tidak tersedia (mungkin dibatasi login/usia)."),
+                    page + "#cheip-full",
+                )
                 return
-            title = html.escape(lines[0])
-            v.yt_state = "shown"
-            v.get_settings().set_media_playback_requires_user_gesture(False)
-            v.load_html(YT_PAGE.format(title=title, src=html.escape(lines[-1], quote=True), vid=vid), page)
+            self._show_yt_player(
+                v,
+                vid,
+                page,
+                {
+                    "title": lines[0],
+                    "channel": "YouTube",
+                    "views": "",
+                    "video_src": lines[-1],
+                    "audio_src": lines[-1],
+                },
+            )
+
         proc.communicate_utf8_async(None, None, done)
 
     def on_load(self, view, event):
-        # every page starts at 100%: a zoom level left by a key or a site
-        # made DuckDuckGo and the next sites huge (04/12). Pinch zoom is a
-        # page scale, not this, so it is not undone
         if event == WebKit.LoadEvent.COMMITTED and abs(view.get_zoom_level() - 1.0) > 0.01:
             view.set_zoom_level(1.0)
-        # a page shown with the GPU: the GPU start worked
         if GPU and event == WebKit.LoadEvent.FINISHED:
             gpu_ok()
 
+    # ---- tabs ----
     def ensure_view(self, i):
         t = self.tabs[i]
         if t.view is None:
-            t.view = self.make_view()
+            t.view = self.make_view(t)
             self.stack.add_child(t.view)
-            t.view.load_uri(t.url)
-        # keep only the most recent pages alive
+            if t.url.startswith(HOME):
+                t.view.cheip_home = True
+                self.load_start_page(t.view)
+            else:
+                t.view.load_uri(t.url)
+        # Keep active tab + any playing audio tab or pinned WhatsApp/Telegram tab alive (max 2 live on 1 GB)
         alive = [k for k, x in enumerate(self.tabs) if x.view is not None and k != i]
-        while len(alive) >= LIVE_TABS:
+        # Evict non-playing, non-pinned tabs first
+        evictable = [
+            k for k in alive
+            if not self.tabs[k].playing and not is_pinned_app(self.tabs[k].view.get_uri() or self.tabs[k].url)
+        ]
+        max_bg = 1 if (self.any_playing() or self.any_pinned_live()) else max(LIVE_TABS - 1, 0)
+        while len(alive) > max_bg and evictable:
+            k = evictable.pop(0)
+            alive.remove(k)
+            x = self.tabs[k]
+            x.url = x.view.get_uri() or x.url
+            x.playing = False
+            self.stack.remove(x.view)
+            x.view = None
+        while len(alive) > 2:
             k = alive.pop(0)
             x = self.tabs[k]
             x.url = x.view.get_uri() or x.url
+            x.playing = False
             self.stack.remove(x.view)
             x.view = None
         return t.view
+
+    def any_playing(self):
+        return any(
+            t.playing or (t.view is not None and t.view.is_playing_audio())
+            for t in self.tabs
+        )
+
+    def any_pinned_live(self):
+        return any(
+            t.view is not None and is_pinned_app(t.view.get_uri() or t.url)
+            for t in self.tabs
+        )
 
     def show_tab(self, i):
         self.cur = max(0, min(i, len(self.tabs) - 1))
@@ -734,8 +1858,6 @@ class Engine(Gtk.ApplicationWindow):
         return None
 
     # ---- downloads ----
-    # The shell asks where it goes (its own picker on the Cheip OS folders);
-    # with no shell listening, or no answer in a minute, it goes to Downloads
     def on_download(self, session, download):
         self.ask_seq = getattr(self, "ask_seq", 0) + 1
         aid = self.ask_seq
@@ -766,6 +1888,7 @@ class Engine(Gtk.ApplicationWindow):
                     dd, nn = self.asking.pop(aid)
                     place(dd, DOWNLOADS, nn)
                 return False
+
             GLib.timeout_add_seconds(60, too_late)
             return True
 
@@ -798,7 +1921,7 @@ class Engine(Gtk.ApplicationWindow):
         else:
             d.cancel()
 
-    # ---- uploads: a site asks for files, the shell's picker answers ----
+    # ---- uploads ----
     def on_file_chooser(self, view, request):
         self.pick_seq = getattr(self, "pick_seq", 0) + 1
         if not self.clients:
@@ -818,38 +1941,42 @@ class Engine(Gtk.ApplicationWindow):
         else:
             cur[1].cancel()
 
-    # ---- state to the shell ----
+    # ---- state to shell ----
     def state(self):
-        v = self.tabs[self.cur].view
+        cur_tab = self.tabs[self.cur]
+        v = cur_tab.view
         tabs = []
         for t in self.tabs:
             if t.view is not None:
                 t.url = t.view.get_uri() or t.url
                 t.title = t.view.get_title() or t.title
-            tabs.append({"title": t.title or t.url, "url": t.url})
-        uri = (v.get_uri() if v else None) or self.tabs[self.cur].url
+            tabs.append({"title": t.title or t.url, "url": t.url, "desktop": t.desktop})
+        uri = (v.get_uri() if v else None) or cur_tab.url
+        display_url = "" if uri.startswith(HOME) else uri
         return {
-            "url": uri,
-            "title": (v.get_title() if v else "") or "",
+            "url": display_url,
+            "title": (v.get_title() if v else "") or ("Start Page" if uri.startswith(HOME) else ""),
             "progress": v.get_estimated_load_progress() if v else 1.0,
             "loading": bool(v and v.is_loading()),
             "can_back": bool(v and v.can_go_back()),
             "can_forward": bool(v and v.can_go_forward()),
-            "secure": uri.startswith("https://"),
+            "secure": uri.startswith("https://") or uri.startswith(HOME),
             "tabs": tabs,
             "cur": self.cur,
             "lite": self.lite,
+            "desktop": bool(cur_tab.desktop),
+            "playing": bool(self.any_playing()),
+            "bg_keep": bool(self.bg_keep),
         }
 
     def changed(self, *_):
         st = self.state()
         self.send({"state": st})
-        # remember the tabs (not while a page is still loading: fewer writes)
         if not st["loading"]:
             try:
                 os.makedirs(DATA, exist_ok=True)
                 with open(TABS_FILE + ".tmp", "w") as f:
-                    json.dump({"tabs": st["tabs"], "cur": st["cur"]}, f)
+                    json.dump({"tabs": st["tabs"], "cur": st["cur"], "bg_keep": self.bg_keep}, f)
                 os.replace(TABS_FILE + ".tmp", TABS_FILE)
             except OSError:
                 pass
@@ -862,7 +1989,7 @@ class Engine(Gtk.ApplicationWindow):
             except OSError:
                 self.clients.remove(c)
 
-    # ---- commands from the shell ----
+    # ---- commands from shell ----
     def serve(self):
         try:
             os.unlink(SOCK)
@@ -902,9 +2029,10 @@ class Engine(Gtk.ApplicationWindow):
                 del buf[: i + 1]
                 try:
                     self.command(json.loads(line))
-                except Exception as e:  # a bad line never stops the browser
+                except Exception as e:
                     print("cheip-web: command", e, file=sys.stderr)
             return True
+
         GLib.io_add_watch(c.fileno(), GLib.IO_IN | GLib.IO_HUP, on_data)
         self.changed()
         return True
@@ -918,8 +2046,18 @@ class Engine(Gtk.ApplicationWindow):
             self.changed()
             return
         v = self.view()
+        cur_tab = self.tabs[self.cur]
         if "go" in m:
-            v.load_uri(to_url(m["go"], self.lite))
+            target = to_url(m["go"], self.lite)
+            if target.startswith(HOME):
+                cur_tab.desktop = False
+                self.apply_tab_ua(cur_tab, target)
+                v.cheip_home = True
+                self.load_start_page(v)
+            else:
+                cur_tab.desktop = needs_desktop_ua(target)
+                self.apply_tab_ua(cur_tab, target)
+                v.load_uri(target)
             v.grab_focus()
         elif "back" in m:
             if v.can_go_back():
@@ -932,7 +2070,10 @@ class Engine(Gtk.ApplicationWindow):
             v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
         elif "select_all" in m:
             v.execute_editing_command(WebKit.EDITING_COMMAND_SELECT_ALL)
-            v.evaluate_javascript("window.webkit.messageHandlers.cheip.postMessage(JSON.stringify({sel: String(window.getSelection())}))", -1, None, None, None, None, None)
+            v.evaluate_javascript(
+                "window.webkit.messageHandlers.cheip.postMessage(JSON.stringify({sel: String(window.getSelection())}))",
+                -1, None, None, None, None, None,
+            )
         elif "unselect" in m:
             v.evaluate_javascript("window.getSelection().removeAllRanges()", -1, None, None, None, None, None)
         elif "reload" in m:
@@ -949,12 +2090,17 @@ class Engine(Gtk.ApplicationWindow):
             self.lite = bool(m["lite"])
             self.apply_lite()
             v.reload()
+        elif "desktop" in m:
+            cur_tab.desktop = bool(m["desktop"])
+            self.apply_tab_ua(cur_tab)
+            v.reload()
+        elif "bg_keep" in m:
+            self.bg_keep = bool(m["bg_keep"])
         elif "picked" in m:
             self.answer_pick(m["picked"])
         elif "dest" in m:
             self.answer_dest(m["dest"])
         elif "save_icon" in m:
-            # Add to home screen: the page's own icon as a PNG for the shell
             path = str(m["save_icon"])
             try:
                 tex = v.get_favicon()
@@ -992,15 +2138,12 @@ class App(Gtk.Application):
         if win is None:
             win = Engine(self, self.url)
             if GPU:
-                # alive with a window for half a minute counts as working
-                # too (a page that never finishes loading is not the GPU)
                 GLib.timeout_add_seconds(30, gpu_ok)
         elif self.url:
             win.new_tab(self.url)
         win.present()
 
     def do_open(self, files, n, hint):
-        # a link from another app: a new tab in the open browser
         self.url = files[0].get_uri() if files else None
         self.do_activate()
 

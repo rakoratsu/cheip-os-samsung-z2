@@ -120,6 +120,11 @@ fn stop_sensor() {
     WANTED.store(0, Ordering::Relaxed);
 }
 
+/// Current applied screen rotation in degrees (0, 90, 270)
+pub fn current_deg() -> u32 {
+    NOW.with(|n| n.get())
+}
+
 /// Turn the screen to `deg` with the animation
 fn turn(ui: &AppWindow, deg: u32) {
     let from = NOW.with(|n| n.replace(deg));

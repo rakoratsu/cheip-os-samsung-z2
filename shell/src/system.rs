@@ -737,6 +737,12 @@ pub fn has_windows_boot() -> bool {
         .unwrap_or(false))
 }
 
+/// Hardware bootloader download-mode restart knob (e.g. sprd-restart)
+pub fn has_download_mode() -> bool {
+    static DL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DL.get_or_init(|| std::path::Path::new("/sys/module/restart/parameters/mode").exists())
+}
+
 /// The helper's output (Android queries): None when it failed
 pub fn helper_out(args: &[&str]) -> Option<String> {
     let mut full = vec!["/usr/libexec/cheip/cheip-helper"];
@@ -1430,10 +1436,39 @@ pub fn asound_conf(bt: Option<&str>) -> String {
     }
 }
 
+pub fn audio_is_bt() -> bool {
+    fs::read_to_string(ASOUND_CONF)
+        .map(|s| s.contains("bluealsa"))
+        .unwrap_or(false)
+}
+
+fn bluealsa_ready() -> bool {
+    Command::new("amixer")
+        .args(["-D", "bluealsa", "scontrols"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("A2DP"))
+        .unwrap_or(false)
+}
+
 pub fn audio_route() {
-    let want = asound_conf(bt_audio_sink().as_deref());
-    if fs::read_to_string(ASOUND_CONF).ok().as_deref() != Some(want.as_str()) {
-        let _ = fs::write(ASOUND_CONF, want);
+    let bt = bt_audio_sink();
+    let want = asound_conf(bt.as_deref());
+    if fs::read_to_string(ASOUND_CONF).ok().as_deref() == Some(want.as_str()) {
+        return;
+    }
+    if bt.is_some() {
+        // Wait briefly for BlueALSA AVDTP transport negotiation before writing
+        // /etc/asound.conf and switching active players over to Bluetooth
+        for _ in 0..12 {
+            if bluealsa_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
+    if fs::write(ASOUND_CONF, want).is_ok() {
+        crate::player::reopen_audio();
+        crate::controller::on_audio_route_changed();
     }
 }
 

@@ -370,6 +370,59 @@ fn open_category(ui: &AppWindow, st: &mut State, id: &str) {
     load_meta(ui, st, list);
 }
 
+/// Open a specific photo or video file directly in Files' viewer (used by Camera last-media button)
+pub fn open_image_path(ui: &AppWindow, st: &mut State, path: &Path) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov") {
+        if !ensure_player(ui, st) {
+            return;
+        }
+        let f = ui.global::<Files>();
+        f.set_audio_active(false);
+        f.set_audio_full(false);
+        st.fx.video = true;
+        if let Some(p) = st.fx.player.as_mut() {
+            let _ = p.load(path);
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Video".into());
+        f.set_viewer_image(Image::default());
+        f.set_viewer_title(name.into());
+        f.set_viewer_pos("".into());
+        f.set_playing(true);
+        f.set_viewer("video".into());
+        return;
+    }
+
+    let dir = path.parent().unwrap_or_else(|| Path::new("/"));
+    let mut imgs: Vec<Entry> = files::list(dir, false)
+        .into_iter()
+        .filter(|e| e.kind == Kind::Image)
+        .collect();
+    imgs.sort_by(|a, b| b.modified.cmp(&a.modified));
+    if imgs.is_empty() {
+        if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
+            imgs.push(Entry {
+                path: path.to_path_buf(),
+                name,
+                kind: Kind::Image,
+                size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                modified: chrono::Local::now().timestamp(),
+            });
+        }
+    }
+    let idx = imgs.iter().position(|x| x.path == path).unwrap_or(0);
+    st.fx.viewer_list = imgs;
+    st.fx.viewer_idx = idx;
+    show_image(ui, st);
+}
+
 // ---------- visori e lettore ----------
 
 fn show_image(ui: &AppWindow, st: &mut State) {

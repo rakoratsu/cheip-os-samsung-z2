@@ -187,6 +187,7 @@ pub fn open_url(ui: &AppWindow, url: &str) {
         .env("MOZ_ENABLE_WAYLAND", "1")
         .env("GDK_BACKEND", "wayland")
         .env("CHEIP_WL_GPU", if GPU_IMPORT.load(Ordering::Relaxed) { "1" } else { "0" })
+        .env("GST_PLUGIN_FEATURE_RANK", "pulsesink:0,pipewiresink:0,alsasink:300")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -290,7 +291,9 @@ pub fn start(ui: &AppWindow) {
     // GPU import of app pictures (dmabuf zero copy, kept textures for shared
     // memory) whenever the shell draws with GL; a failed import turns it off
     // again (ToWl::Gpu(false)) and the CPU path takes over
-    if h.is_some() && std::env::var("CHEIP_RENDERER").map(|r| r == "gpu").unwrap_or(false) && gpu::available() {
+    let gl_shell = std::env::var("CHEIP_RENDERER").map(|r| r == "gpu").unwrap_or(false)
+        || std::env::var("SLINT_BACKEND").map(|b| b.contains("opengl")).unwrap_or(false);
+    if h.is_some() && gl_shell && gpu::available() {
         if let Some(h) = &h {
             let _ = h.tx.send(ToWl::Gpu(true));
             GPU_IMPORT.store(true, Ordering::Relaxed);
@@ -967,6 +970,7 @@ fn spawn_app(app: &str, prog: &str, args: &[String], socket: &str) {
     // read-back of every page tile
     if app == "browser" {
         c.env("CHEIP_WL_GPU", if GPU_IMPORT.load(Ordering::Relaxed) { "1" } else { "0" });
+        c.env("GST_PLUGIN_FEATURE_RANK", "pulsesink:0,pipewiresink:0,alsasink:300");
         if BROWSER_STANDBY.swap(false, Ordering::Relaxed) {
             c.env("CHEIP_WEB_STANDBY", "1");
         }

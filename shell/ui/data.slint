@@ -236,6 +236,8 @@ export global Sys {
     in-out property <bool> update-dialog: false;
     callback reboot-now();
     callback toggle(string);
+    callback toggle-long(string);
+    callback lock-screen();
     callback brightness-changed(float);
     callback volume-changed(float);
     callback check-update();
@@ -418,6 +420,21 @@ export global Notes {
 export global Cam {
     in property <bool> available: false;
     in property <string> message: "Camera sensor not supported on this model yet";
+    in property <image> frame;
+    in property <bool> has-frame: false;
+    in property <image> last-photo;
+    in property <bool> has-last-photo: false;
+    in property <int> flash-mode: 0;       // 0 = Off, 1 = Flash, 2 = Torch
+    in property <int> filter-mode: 0;      // 0 = Normal, 1 = Analog, 2 = B&W
+    in property <bool> capturing: false;
+    in property <bool> rec: false;
+    in property <string> rec-time: "00:00";
+    in property <string> status: "";
+    callback capture();
+    callback toggle-record();
+    callback toggle-flash();
+    callback cycle-filter();
+    callback open-last();
 }
 
 export global Phone {
@@ -678,6 +695,9 @@ export global WebG {
     in property <[WebTab]> tabs;
     in property <int> cur: 0;
     in-out property <bool> lite: true;
+    in-out property <bool> desktop: false;
+    in-out property <bool> bg-keep: false;
+    in property <bool> playing: false;
     in-out property <bool> editing: false;
     in-out property <bool> tabs-open: false;
     in-out property <bool> menu-open: false;
@@ -691,6 +711,8 @@ export global WebG {
     callback select(int);
     callback close(int);
     callback set-lite(bool);
+    callback set-desktop(bool);
+    callback set-bg-keep(bool);
     callback typed(string);
     callback copy-link();
     // bookmarks (a row under the address field) and the star in the menu

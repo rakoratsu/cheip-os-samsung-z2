@@ -51,6 +51,7 @@ thread_local! {
     static ERASE_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BUILD_TAPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static WIN_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DL_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BT: std::cell::RefCell<Vec<sys::BtDev>> = const { std::cell::RefCell::new(Vec::new()) };
     static BT_SCANNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BT_FORGET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -702,6 +703,10 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             if !st.live || sys::has_windows_boot() {
                 v.push(act("act:windows", "Restart into Windows Phone", if WIN_ARMED.with(|e| e.get()) { "Tap again to restart now" } else { "Windows starts first after this" }, i.get_restart()));
             }
+            // bootloader download mode: only when kernel exposes restart mode
+            if !st.live || sys::has_download_mode() {
+                v.push(act("act:download", "Restart into Download Mode", if DL_ARMED.with(|e| e.get()) { "Tap again to restart now" } else { "Bootloader flashing mode (Odin / Heimdall)" }, i.get_restart()));
+            }
             ("System".into(), v)
         }
         "gestures" => ("Gestures".into(), vec![
@@ -1056,6 +1061,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         STACK.with(|k| *k.borrow_mut() = if page.is_empty() { vec![] } else { vec![page.to_string()] });
         ERASE_ARMED.with(|e| e.set(false));
         show(&ui, &s);
+        if s.live && page.as_str() == "devices" && s.toggle_on("bt") {
+            bt_job(&ui, || None);
+        }
         if page.as_str() == "display" {
             apply_frame_rate(&ui, &s);
         }
@@ -1152,6 +1160,17 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                     busy_then("act:windows", || {
                         Some(if sys::helper(&["windows"]) { "Restarting into Windows Phone" } else { "Boot menu not found: set it up again from the installer page" }.to_string())
                     });
+                }
+            }
+            show(&ui, &s);
+        } else if key == "act:download" {
+            if DL_ARMED.with(|e| e.replace(true)) {
+                DL_ARMED.with(|e| e.set(false));
+                if s.live {
+                    ui.global::<Shell>().set_powering("reboot".into());
+                    std::thread::spawn(|| { sys::helper(&["power", "download"]); });
+                } else {
+                    toast(&ui, "Restarting into Download Mode");
                 }
             }
             show(&ui, &s);

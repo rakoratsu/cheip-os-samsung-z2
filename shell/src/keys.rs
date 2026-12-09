@@ -9,6 +9,10 @@ pub enum Key {
     PowerLong,
     /// Power and volume down together: a screenshot
     Screenshot,
+    /// Hardware or capacitive navigation keys (Home, Back, Recents/Menu)
+    Home,
+    Back,
+    Recents,
 }
 
 /// Power held right now (the keys sit on two input devices: the combo for a
@@ -41,10 +45,21 @@ pub fn touch_activity() {
 
 #[cfg(feature = "native")]
 pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
-    use crate::evdev_lite::{enumerate, EV_KEY, KEY_POWER, KEY_VOLUMEDOWN, KEY_VOLUMEUP};
+    use crate::evdev_lite::{
+        enumerate, EV_KEY, KEY_APPSELECT, KEY_BACK, KEY_HOME, KEY_HOMEPAGE, KEY_MENU, KEY_POWER,
+        KEY_VOLUMEDOWN, KEY_VOLUMEUP,
+    };
     touch_activity();
     for mut dev in enumerate() {
-        if !(dev.has_key(KEY_VOLUMEUP) || dev.has_key(KEY_VOLUMEDOWN) || dev.has_key(KEY_POWER)) {
+        let has_keys = dev.has_key(KEY_VOLUMEUP)
+            || dev.has_key(KEY_VOLUMEDOWN)
+            || dev.has_key(KEY_POWER)
+            || dev.has_key(KEY_HOME)
+            || dev.has_key(KEY_HOMEPAGE)
+            || dev.has_key(KEY_BACK)
+            || dev.has_key(KEY_APPSELECT)
+            || dev.has_key(KEY_MENU);
+        if !has_keys {
             // Touchscreen and the rest: only note that the user is there
             let _ = std::thread::Builder::new().name("touch-watch".into()).spawn(move || loop {
                 if dev.read_events().is_err() {
@@ -60,10 +75,10 @@ pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
         let _ = std::thread::Builder::new().name("keys".into()).spawn(move || loop {
             let Ok(events) = dev.read_events() else { return };
             for ev in events {
+                touch_activity();
                 if ev.kind != EV_KEY {
                     continue;
                 }
-                touch_activity();
                 if ev.code == KEY_POWER {
                     use std::sync::atomic::Ordering::SeqCst;
                     if ev.value == 1 {
@@ -116,6 +131,9 @@ pub fn listen<F: Fn(Key) + Send + Sync + Clone + 'static>(on_key: F) {
                 match ev.code {
                     KEY_VOLUMEUP => on_key(Key::VolumeUp),
                     KEY_VOLUMEDOWN => on_key(Key::VolumeDown),
+                    KEY_HOME | KEY_HOMEPAGE if ev.value == 1 => on_key(Key::Home),
+                    KEY_BACK if ev.value == 1 => on_key(Key::Back),
+                    KEY_APPSELECT | KEY_MENU if ev.value == 1 => on_key(Key::Recents),
                     _ => {}
                 }
             }
