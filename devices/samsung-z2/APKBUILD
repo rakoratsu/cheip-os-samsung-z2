@@ -6,7 +6,7 @@ pkgdesc="Cheip OS: Samsung Z2 (samsung-z2) device fixes"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
 arch="noarch"
 license="GPL-3.0-or-later"
-depends="cheip-shell alsa-utils"
+depends="cheip-shell alsa-utils font-noto-emoji"
 options="!check"
 source="
 	00-z2-safety.start

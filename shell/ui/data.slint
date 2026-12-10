@@ -424,6 +424,8 @@ export global Cam {
     in property <bool> has-frame: false;
     in property <image> last-photo;
     in property <bool> has-last-photo: false;
+    in-out property <int> mode: 0;         // 0 = Photo, 1 = Video
+    in-out property <bool> grid: false;    // optional 3x3 rule-of-thirds overlay
     in property <int> flash-mode: 0;       // 0 = Off, 1 = Flash, 2 = Torch
     in property <int> filter-mode: 0;      // 0 = Normal, 1 = Analog, 2 = B&W
     in property <bool> capturing: false;
@@ -827,6 +829,11 @@ export global Files {
     callback track-next();
     callback track-prev();
     callback stop-audio();
+    // Wi-Fi File Drop (local HTTP server :8080 for wireless transfer)
+    in property <bool> drop-on: false;
+    in property <string> drop-url: "";
+    in property <string> drop-note: "";
+    callback drop-toggle();
 }
 
 export global Settings {
@@ -1320,14 +1327,37 @@ export global TgG {
     in property <string> error: "";
     in property <bool> busy: false;
     in property <int> unread-total: 0;
+    in property <int> archived-count: 0;
 
+    // "all" | "unread" | "groups" | "archived"
+    in-out property <string> tab: "all";
     in property <[ChatListRow]> chats;
     in-out property <string> open-chat-id: "";
     in property <string> open-chat-name: "";
     in property <string> open-chat-initial: "";
     in property <bool> open-chat-group: false;
+    in property <bool> open-chat-muted: false;
+    in property <bool> open-chat-pinned: false;
+    in property <bool> open-chat-archived: false;
+    in property <image> open-chat-avatar;
+    in property <bool> open-chat-has-avatar: false;
     in property <[ChatMsgRow]> messages;
+    in property <int> scroll-seq: 0;
     in-out property <string> query: "";
+
+    // Reply (quote) draft
+    in-out property <string> reply-id: "";
+    in-out property <string> reply-sender: "";
+    in-out property <string> reply-text: "";
+
+    // Full-screen photo viewer
+    in-out property <bool> viewer-open: false;
+    in property <string> viewer-msg-id: "";
+    in property <string> viewer-path: "";
+    in property <string> viewer-caption: "";
+    in property <bool> viewer-loading: false;
+    in property <image> viewer-img;
+    in property <bool> viewer-has-img: false;
 
     callback refresh();
     callback save-config(string, string);
@@ -1337,8 +1367,20 @@ export global TgG {
     callback submit-password(string);
     callback logout();
     callback search(string);
+    callback set-tab(string);
     callback open-chat(string, string, bool);
     callback close-chat();
     callback send(string);
+    callback pick-media(string);
     callback new-chat(string);
+    callback play-voice(string);
+    callback toggle-mute(string, bool);
+    callback toggle-pin(string, bool);
+    callback toggle-archive(string, bool);
+    callback open-photo(string, string, string, bool);
+    callback download-media(string);
+    callback save-viewer-photo();
+    callback delete-msg(string, bool);
+    callback set-reply(string, string, string);
+    callback clear-reply();
 }

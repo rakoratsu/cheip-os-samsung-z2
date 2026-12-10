@@ -429,6 +429,7 @@ export component AppWindow inherits Window {
             if (Shell.app-id == "tube" && TubeG.open-col-id != "") { TubeG.close-col(); return; }
             if (Shell.app-id == "wa" && WaG.viewer-open) { WaG.viewer-open = false; return; }
             if (Shell.app-id == "wa" && WaG.open-chat-id != "") { WaG.close-chat(); return; }
+            if (Shell.app-id == "tg" && TgG.viewer-open) { TgG.viewer-open = false; return; }
             if (Shell.app-id == "tg" && TgG.open-chat-id != "") { TgG.close-chat(); return; }
             if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
             if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }

@@ -63,6 +63,7 @@ pub mod ctl_games;
 pub mod ctl_weather;
 pub mod ctl_audio;
 pub mod ctl_camera;
+pub mod ctl_drop;
 pub mod ctl_tube;
 pub mod ctl_chat;
 pub mod system;

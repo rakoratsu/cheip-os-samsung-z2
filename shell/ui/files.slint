@@ -138,7 +138,7 @@ export component FilesApp inherits Rectangle {
     // ---------- Home di Files ----------
     if Files.view == "home" || root.wide: Flickable {
         x: 0; y: 0; width: root.wide ? root.lx : root.width; height: root.height;
-        viewport-height: max(self.height, (root.wide ? 230px + Files.categories.length * 62px : 238px + ceil(Files.categories.length / 2) * 82px) + 24px);
+        viewport-height: max(self.height, (root.wide ? 314px + Files.categories.length * 62px : 322px + ceil(Files.categories.length / 2) * 82px) + 28px);
         Title { x: 16px; y: 34px; text: "Files"; }
         AppGear { x: parent.width - 60px; y: 36px; app: "files"; }
         Card {
@@ -156,10 +156,51 @@ export component FilesApp inherits Rectangle {
             }
             sta := TouchArea { clicked => { Files.open-storage(); } }
         }
-        Text { x: 16px; y: 210px; text: "Categories"; color: Theme.muted; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+        // Wi-Fi File Drop card (wireless browser file transfer on :8080)
+        Card {
+            x: 16px; y: 198px; width: parent.width - 32px; height: 74px;
+            background: dta.pressed ? Theme.container-highest : (Files.drop-on ? Theme.secondary-container : Theme.bg);
+            Rectangle {
+                x: 16px; y: 17px; width: 40px; height: 40px; border-radius: 20px;
+                background: Files.drop-on ? Theme.accent : Theme.raised;
+                Icon { d: Icons.wifi; size: 19px; tint: Files.drop-on ? Theme.on-primary : Theme.text; }
+            }
+            Text {
+                x: 68px; y: 14px; width: parent.width - 154px; overflow: elide;
+                text: "Wi-Fi File Drop";
+                color: Files.drop-on ? Theme.on-secondary-container : Theme.text;
+                font-family: Theme.body; font-size: 14.5px; font-weight: 600;
+            }
+            Text {
+                x: 68px; y: 35px; width: parent.width - 154px; overflow: elide;
+                text: Files.drop-on ? Files.drop-url : "Kirim/ambil file via browser Wi-Fi";
+                color: Files.drop-on ? Theme.accent : Theme.muted;
+                font-family: Theme.body; font-size: 11.5px; font-weight: Files.drop-on ? 700 : 400;
+            }
+            if Files.drop-on: Text {
+                x: 68px; y: 51px; width: parent.width - 154px; overflow: elide;
+                text: Files.drop-note; color: Theme.on-secondary-container.with-alpha(0.75);
+                font-family: Theme.body; font-size: 10px;
+            }
+            Rectangle {
+                x: parent.width - 80px; y: 21px; width: 68px; height: 32px; border-radius: 16px;
+                background: Files.drop-on ? Theme.error : Theme.accent;
+                Text {
+                    text: Files.drop-on ? "Stop" : "Mulai";
+                    color: Files.drop-on ? Theme.on-error : Theme.on-primary;
+                    font-family: Theme.body; font-size: 12px; font-weight: 700;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            dta := TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                clicked => { Files.drop-toggle(); }
+            }
+        }
+        Text { x: 16px; y: 294px; text: "Categories"; color: Theme.muted; font-family: Theme.body; font-size: 13px; font-weight: 600; }
         for c[i] in Files.categories: Rectangle {
             x: root.wide ? 16px : 16px + mod(i, 2) * (root.cell2 + 10px);
-            y: root.wide ? 230px + i * 62px : 238px + floor(i / 2) * 82px;
+            y: root.wide ? 314px + i * 62px : 322px + floor(i / 2) * 82px;
             width: root.wide ? parent.width - 32px : root.cell2; height: root.wide ? 56px : 72px;
             property <bool> on: root.wide && Files.view == c.id;
             border-radius: 18px; background: cta.pressed ? Theme.container-highest : self.on ? Theme.secondary-container : Theme.raised;
@@ -173,7 +214,7 @@ export component FilesApp inherits Rectangle {
             cta := TouchArea { clicked => { Files.open-category(c.id); } }
         }
         if Files.scanning && !root.wide: Text {
-            x: 16px; y: 490px; text: "Indexing files…"; color: Theme.faint; font-family: Theme.body; font-size: 12px;
+            x: 16px; y: 574px; text: "Indexing files…"; color: Theme.faint; font-family: Theme.body; font-size: 12px;
         }
     }
 

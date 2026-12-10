@@ -740,8 +740,24 @@ pub fn on_key(k: crate::keys::Key) {
             drop(s);
             take_screenshot(&ui);
         }
-        crate::keys::Key::VolumeUp => volume_step(&ui, &mut s, 1),
-        crate::keys::Key::VolumeDown => volume_step(&ui, &mut s, -1),
+        crate::keys::Key::VolumeUp => {
+            let sh = ui.global::<Shell>();
+            if sh.get_app_open() && sh.get_app_id().as_str() == "camera" && !s.screen_off {
+                drop(s);
+                crate::ctl_camera::trigger_shutter(&ui);
+                return;
+            }
+            volume_step(&ui, &mut s, 1);
+        }
+        crate::keys::Key::VolumeDown => {
+            let sh = ui.global::<Shell>();
+            if sh.get_app_open() && sh.get_app_id().as_str() == "camera" && !s.screen_off {
+                drop(s);
+                crate::ctl_camera::trigger_shutter(&ui);
+                return;
+            }
+            volume_step(&ui, &mut s, -1);
+        }
         crate::keys::Key::Home => {
             if s.screen_off {
                 s.screen_off = false;
@@ -968,9 +984,16 @@ fn standby_clean() {
             crate::ctl_wl::kill_app(&r.id);
         }
     }
-    let audio_active = ui.global::<crate::Audio>().get_active();
+    let audio_active = ui.global::<crate::Audio>().get_active() || ui.global::<crate::Files>().get_audio_active();
+    let drop_on = ui.global::<crate::Files>().get_drop_on();
+    let live = s.live;
     s.recents.retain(|r| keep.contains(&r.id) || (audio_active && matches!(r.id.as_str(), "music" | "radio" | "tube")));
     push_recents(&ui, &s);
+    if live && !audio_active && !drop_on && std::path::Path::new("/var/lib/cheip/deepsleep").exists() {
+        std::thread::spawn(|| {
+            sys::helper(&["sleep"]);
+        });
+    }
 }
 
 /// The apps that can be kept running in standby: the ones with a process
@@ -3814,6 +3837,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     crate::ctl_comm::wire_sim(ui);
     crate::ctl_web::wire(ui, &st);
     crate::ctl_files::wire(ui, &st);
+    crate::ctl_drop::wire(ui, &st);
     crate::ctl_settings::wire(ui, &st);
     crate::ctl_files::wire_apk(ui, &st);
     crate::ctl_style::wire(ui, &st);

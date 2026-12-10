@@ -1,0 +1,223 @@
+From f79892c2b5850343624cad4331a42f5b795e4f09 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Thu, 10 Dec 2026 15:13:05 +0700
+Subject: [PATCH] ARM: sprd: z2: enable safe suspend-to-RAM (SC2331 SDIO PM,
+ SDHCI PM, vddsdcore)
+
+---
+ .../arm/boot/dts/unisoc/sc9830-samsung-z2.dts |  6 ++
+ drivers/mmc/host/sdhci-sc7730.c               |  1 +
+ drivers/net/wireless/sprd/sc2331.h            |  2 +
+ drivers/net/wireless/sprd/sc2331_sdio.c       | 81 +++++++++++++++++++
+ drivers/net/wireless/sprd/sc2331_wlan.c       | 16 ++++
+ 5 files changed, 106 insertions(+)
+
+diff --git a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+index dda391c3a..38506ba41 100644
+--- a/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
++++ b/arch/arm/boot/dts/unisoc/sc9830-samsung-z2.dts
+@@ -118,6 +118,12 @@ vddsdcore: regulator-vddsdcore {
+ 		sprd,vsel-reg = <0x830 0xff00>;
+ 		regulator-min-microvolt = <3000000>;
+ 		regulator-max-microvolt = <3000000>;
++		/*
++		 * Keep VDD clean during suspend: vddsdio (3.0 V I/O pull-ups)
++		 * stays always-on, so cutting vddsdcore back-powers and wedges
++		 * the microSD rootfs card across suspend/resume.
++		 */
++		regulator-always-on;
+ 	};
+ 
+ 	/* SC2723 LDO_SDIO: microSD I/O pad rail (3.0 V) */
+diff --git a/drivers/mmc/host/sdhci-sc7730.c b/drivers/mmc/host/sdhci-sc7730.c
+index 3bc172086..1fd5226fc 100644
+--- a/drivers/mmc/host/sdhci-sc7730.c
++++ b/drivers/mmc/host/sdhci-sc7730.c
+@@ -215,6 +215,7 @@ static struct platform_driver sc7730_sdhci_driver = {
+ 		.name = "sdhci-sc7730",
+ 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+ 		.of_match_table = sc7730_sdhci_of_match,
++		.pm = &sdhci_pltfm_pmops,
+ 	},
+ };
+ module_platform_driver(sc7730_sdhci_driver);
+diff --git a/drivers/net/wireless/sprd/sc2331.h b/drivers/net/wireless/sprd/sc2331.h
+index 0b1a5cb9f..f5f79ed0f 100644
+--- a/drivers/net/wireless/sprd/sc2331.h
++++ b/drivers/net/wireless/sprd/sc2331.h
+@@ -189,6 +189,8 @@ void sc2331_sdio_unregister(void);
+ struct sc2331_wlan *sc2331_wlan_create(struct sc2331_sdio *sdio);
+ void sc2331_wlan_destroy(struct sc2331_wlan *wlan);
+ void sc2331_wlan_rx_frame(struct sc2331_wlan *wlan, const u8 *buf, size_t len);
++void sc2331_wlan_suspend(struct sc2331_wlan *wlan);
++void sc2331_wlan_resume(struct sc2331_wlan *wlan);
+ 
+ /* sc2331_bt.c */
+ #if IS_ENABLED(CONFIG_BT)
+diff --git a/drivers/net/wireless/sprd/sc2331_sdio.c b/drivers/net/wireless/sprd/sc2331_sdio.c
+index fe1d885ac..38135a9ee 100644
+--- a/drivers/net/wireless/sprd/sc2331_sdio.c
++++ b/drivers/net/wireless/sprd/sc2331_sdio.c
+@@ -22,11 +22,14 @@
+ #include <linux/interrupt.h>
+ #include <linux/jiffies.h>
+ #include <linux/mmc/card.h>
++#include <linux/mmc/host.h>
+ #include <linux/mmc/sdio.h>
+ #include <linux/mmc/sdio_func.h>
+ #include <linux/mmc/sdio_ids.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/pm.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/slab.h>
+ #include <linux/timer.h>
+ #include <linux/unaligned.h>
+@@ -58,6 +61,7 @@ struct sc2331_sdio {
+ 
+ 	struct mutex bus_lock;
+ 	bool download_fin;
++	bool suspended;
+ 	bool fw_wait_ready;
+ 	bool fw_pulse_high;
+ 	struct completion fw_ready;
+@@ -233,6 +237,8 @@ static irqreturn_t sc2331_data_irq_isr(int irq, void *data)
+ 
+ 	if (!sdio->download_fin)
+ 		complete(&sdio->dl_rx_ready);
++	else if (READ_ONCE(sdio->suspended))
++		pm_wakeup_event(&sdio->func->dev, 2000);
+ 	else
+ 		queue_delayed_work(sdio->wq, &sdio->rx_work, 0);
+ 
+@@ -1009,6 +1015,8 @@ static int sc2331_sdio_probe(struct sdio_func *func,
+ 		goto err_wake_irq;
+ 	}
+ 
++	device_init_wakeup(dev, true);
++
+ 	dev_info(dev,
+ 		 "SC2331 SDIO func 1 bound (wake_irq=%d data_irq=%d blk=%u/%u mb=%u)\n",
+ 		 sdio->wake_ack_irq, sdio->data_irq_num,
+@@ -1047,11 +1055,81 @@ static void sc2331_sdio_remove(struct sdio_func *func)
+ 	cancel_delayed_work_sync(&sdio->rx_work);
+ 	destroy_workqueue(sdio->wq);
+ 
++	device_init_wakeup(&func->dev, false);
++
+ 	sdio_claim_host(func);
+ 	sdio_disable_func(func);
+ 	sdio_release_host(func);
+ }
+ 
++static int sc2331_sdio_suspend(struct device *dev)
++{
++	struct sdio_func *func = dev_to_sdio_func(dev);
++	struct sc2331_sdio *sdio = sdio_get_drvdata(func);
++	mmc_pm_flag_t pm_caps = sdio_get_host_pm_caps(func);
++	int ret;
++
++	if (!(pm_caps & MMC_PM_KEEP_POWER)) {
++		dev_warn(dev, "SDIO host lacks MMC_PM_KEEP_POWER\n");
++		return -ENOSYS;
++	}
++
++	ret = sdio_set_host_pm_flags(func, MMC_PM_KEEP_POWER);
++	if (ret) {
++		dev_err(dev, "failed to set MMC_PM_KEEP_POWER: %d\n", ret);
++		return ret;
++	}
++
++	if (sdio->wlan)
++		sc2331_wlan_suspend(sdio->wlan);
++
++	WRITE_ONCE(sdio->suspended, true);
++	cancel_delayed_work_sync(&sdio->rx_work);
++	flush_workqueue(sdio->wq);
++	sc2331_invalidate_awake(sdio);
++	timer_delete_sync(&sdio->bt_wake_timer);
++
++	if (sdio->download_fin) {
++		if (gpiod_get_value_cansleep(sdio->pdata->data_irq)) {
++			pm_wakeup_event(dev, 500);
++			WRITE_ONCE(sdio->suspended, false);
++			if (sdio->wlan)
++				sc2331_wlan_resume(sdio->wlan);
++			queue_delayed_work(sdio->wq, &sdio->rx_work, 0);
++			return -EBUSY;
++		}
++		if (device_may_wakeup(dev) && sdio->data_irq_num >= 0)
++			enable_irq_wake(sdio->data_irq_num);
++	}
++
++	return 0;
++}
++
++static int sc2331_sdio_resume(struct device *dev)
++{
++	struct sdio_func *func = dev_to_sdio_func(dev);
++	struct sc2331_sdio *sdio = sdio_get_drvdata(func);
++
++	if (sdio->download_fin && device_may_wakeup(dev) &&
++	    sdio->data_irq_num >= 0)
++		disable_irq_wake(sdio->data_irq_num);
++
++	sc2331_invalidate_awake(sdio);
++	WRITE_ONCE(sdio->suspended, false);
++
++	if (sdio->wlan)
++		sc2331_wlan_resume(sdio->wlan);
++
++	if (sdio->download_fin &&
++	    gpiod_get_value_cansleep(sdio->pdata->data_irq))
++		queue_delayed_work(sdio->wq, &sdio->rx_work, 0);
++
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sc2331_sdio_pm_ops,
++				sc2331_sdio_suspend, sc2331_sdio_resume);
++
+ static const struct sdio_device_id sc2331_sdio_ids[] = {
+ 	{ SDIO_DEVICE(SC2331_VENDOR_ID, SC2331_DEVICE_ID) },
+ 	{ }
+@@ -1063,6 +1141,9 @@ static struct sdio_driver sc2331_sdio_driver = {
+ 	.id_table = sc2331_sdio_ids,
+ 	.probe = sc2331_sdio_probe,
+ 	.remove = sc2331_sdio_remove,
++	.drv = {
++		.pm = pm_sleep_ptr(&sc2331_sdio_pm_ops),
++	},
+ };
+ 
+ int sc2331_sdio_register(void)
+diff --git a/drivers/net/wireless/sprd/sc2331_wlan.c b/drivers/net/wireless/sprd/sc2331_wlan.c
+index e472b782f..6f4938711 100644
+--- a/drivers/net/wireless/sprd/sc2331_wlan.c
++++ b/drivers/net/wireless/sprd/sc2331_wlan.c
+@@ -1281,6 +1281,22 @@ struct sc2331_wlan *sc2331_wlan_create(struct sc2331_sdio *sdio)
+ 	return ERR_PTR(ret);
+ }
+ 
++void sc2331_wlan_suspend(struct sc2331_wlan *wlan)
++{
++	if (!wlan)
++		return;
++	netif_device_detach(wlan->ndev);
++	flush_workqueue(wlan->tx_wq);
++	flush_work(&wlan->ip_work);
++}
++
++void sc2331_wlan_resume(struct sc2331_wlan *wlan)
++{
++	if (!wlan)
++		return;
++	netif_device_attach(wlan->ndev);
++}
++
+ void sc2331_wlan_destroy(struct sc2331_wlan *wlan)
+ {
+ 	unregister_inetaddr_notifier(&wlan->inetaddr_nb);
+-- 
+2.56.0
+

@@ -124,7 +124,9 @@ thread_local! {
     static WA_LAST_NOTIF: RefCell<String> = const { RefCell::new(String::new()) };
     static TG_LAST_NOTIF: RefCell<String> = const { RefCell::new(String::new()) };
     static WA_LAST_MSG_ID: RefCell<String> = const { RefCell::new(String::new()) };
+    static TG_LAST_MSG_ID: RefCell<String> = const { RefCell::new(String::new()) };
     static WA_CHAT_META: RefCell<HashMap<String, ChatJson>> = RefCell::new(HashMap::new());
+    static TG_CHAT_META: RefCell<HashMap<String, ChatJson>> = RefCell::new(HashMap::new());
     static IMG_CACHE: RefCell<HashMap<(String, u32), Image>> = RefCell::new(HashMap::new());
 }
 
@@ -474,6 +476,29 @@ fn poll_wa(ui: &AppWindow, force: bool) {
     });
 }
 
+fn sync_open_tg_header(ui: &AppWindow) {
+    let g = ui.global::<TgG>();
+    let open = g.get_open_chat_id().to_string();
+    if open.is_empty() {
+        return;
+    }
+    let meta = TG_CHAT_META.with(|m| m.borrow().get(&open).cloned());
+    if let Some(c) = meta {
+        g.set_open_chat_name(c.name.clone().into());
+        g.set_open_chat_initial(initial_of(&c.name));
+        g.set_open_chat_group(c.is_group);
+        g.set_open_chat_muted(c.muted);
+        g.set_open_chat_pinned(c.pinned);
+        g.set_open_chat_archived(c.archived);
+        if let Some(av) = load_scaled_image(&c.avatar_path, 96) {
+            g.set_open_chat_avatar(av);
+            g.set_open_chat_has_avatar(true);
+        } else {
+            g.set_open_chat_has_avatar(false);
+        }
+    }
+}
+
 #[cfg(feature = "native")]
 fn poll_tg(ui: &AppWindow, force: bool) {
     if TG_POLLING
@@ -483,8 +508,10 @@ fn poll_tg(ui: &AppWindow, force: bool) {
         return;
     }
     let w = ui.as_weak();
-    let query = ui.global::<TgG>().get_query().to_string();
-    let open_chat = ui.global::<TgG>().get_open_chat_id().to_string();
+    let g = ui.global::<TgG>();
+    let query = g.get_query().to_string();
+    let tab = g.get_tab().to_string();
+    let open_chat = g.get_open_chat_id().to_string();
     crate::bg(move || {
         let status_res = http_get_json::<StatusResp>(&format!("{TG_BASE}/status"), 4);
         let (chats_opt, msgs_opt) = match &status_res {
@@ -494,7 +521,7 @@ fn poll_tg(ui: &AppWindow, force: bool) {
                     TG_REV.store(s.rev, Ordering::Release);
                     let chats = if s.state == "ready" || s.state == "connecting" || !query.is_empty() {
                         let u = if query.is_empty() {
-                            format!("{TG_BASE}/chats")
+                            format!("{TG_BASE}/chats?tab={}", url_enc(&tab))
                         } else {
                             format!("{TG_BASE}/chats?q={}", url_enc(&query))
                         };
@@ -504,7 +531,7 @@ fn poll_tg(ui: &AppWindow, force: bool) {
                     };
                     let msgs = if !open_chat.is_empty() && (s.state == "ready" || s.state == "connecting") {
                         http_get_json::<Vec<MsgJson>>(
-                            &format!("{TG_BASE}/messages?chat={}&limit=50", url_enc(&open_chat)),
+                            &format!("{TG_BASE}/messages?chat={}&limit=60", url_enc(&open_chat)),
                             12,
                         )
                         .ok()
@@ -530,6 +557,7 @@ fn poll_tg(ui: &AppWindow, force: bool) {
                     g.set_self_id(s.self_id.into());
                     g.set_error(s.error.into());
                     g.set_unread_total(s.unread_total);
+                    g.set_archived_count(s.archived_count);
                     if s.state == "qr" && !s.qr_path.is_empty() {
                         let p = PathBuf::from(&s.qr_path);
                         if p.exists() {
@@ -542,11 +570,42 @@ fn poll_tg(ui: &AppWindow, force: bool) {
                         g.set_has_qr(false);
                     }
                     if let Some(ch) = chats_opt {
+                        TG_CHAT_META.with(|m| {
+                            let mut m = m.borrow_mut();
+                            for c in &ch {
+                                m.insert(c.id.clone(), c.clone());
+                            }
+                        });
                         g.set_chats(to_chat_rows(&ch));
+                        sync_open_tg_header(&ui);
                     }
                     if let Some(ms) = msgs_opt {
                         if g.get_open_chat_id().as_str() == open_chat.as_str() {
+                            let newest_id = ms.last().map(|x| x.id.clone()).unwrap_or_default();
+                            let should_scroll = TG_LAST_MSG_ID.with(|last| {
+                                let mut last = last.borrow_mut();
+                                if *last != newest_id {
+                                    *last = newest_id;
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            if g.get_viewer_open() && !g.get_viewer_has_img() {
+                                let vid = g.get_viewer_msg_id().to_string();
+                                if let Some(hit) = ms.iter().find(|x| x.id == vid && !x.media_path.is_empty()) {
+                                    if let Some(im) = load_scaled_image(&hit.media_path, 960) {
+                                        g.set_viewer_img(im);
+                                        g.set_viewer_has_img(true);
+                                        g.set_viewer_path(hit.media_path.clone().into());
+                                        g.set_viewer_loading(false);
+                                    }
+                                }
+                            }
                             g.set_messages(to_msg_rows(&ms));
+                            if should_scroll {
+                                g.set_scroll_seq(g.get_scroll_seq().wrapping_add(1));
+                            }
                         }
                     }
                     if let Some(n) = s.latest_notif {
@@ -1347,6 +1406,15 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
         }
     });
 
+    tg.on_set_tab({
+        let w = ui.as_weak();
+        move |tab| {
+            let Some(ui) = w.upgrade() else { return };
+            ui.global::<TgG>().set_tab(tab);
+            poll_tg(&ui, true);
+        }
+    });
+
     tg.on_open_chat({
         let w = ui.as_weak();
         move |id, name, is_group| {
@@ -1356,7 +1424,13 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             g.set_open_chat_initial(initial_of(name.as_str()));
             g.set_open_chat_name(name);
             g.set_open_chat_group(is_group);
+            g.set_reply_id("".into());
+            g.set_reply_sender("".into());
+            g.set_reply_text("".into());
+            g.set_viewer_open(false);
             g.set_messages(ModelRc::new(VecModel::from(Vec::<ChatMsgRow>::new())));
+            TG_LAST_MSG_ID.with(|l| l.borrow_mut().clear());
+            sync_open_tg_header(&ui);
             poll_tg(&ui, true);
         }
     });
@@ -1365,8 +1439,132 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
         let w = ui.as_weak();
         move || {
             let Some(ui) = w.upgrade() else { return };
-            ui.global::<TgG>().set_open_chat_id("".into());
+            let g = ui.global::<TgG>();
+            g.set_viewer_open(false);
+            g.set_reply_id("".into());
+            g.set_open_chat_id("".into());
             poll_tg(&ui, true);
+        }
+    });
+
+    tg.on_toggle_mute({
+        let w = ui.as_weak();
+        move |chat, muted| {
+            let Some(ui) = w.upgrade() else { return };
+            let cid = chat.to_string();
+            if cid.is_empty() {
+                return;
+            }
+            let g = ui.global::<TgG>();
+            if g.get_open_chat_id().as_str() == cid.as_str() {
+                g.set_open_chat_muted(muted);
+            }
+            TG_CHAT_META.with(|m| {
+                if let Some(c) = m.borrow_mut().get_mut(&cid) {
+                    c.muted = muted;
+                }
+            });
+            controller::toast(&ui, if muted { "Chat Telegram dibisukan" } else { "Notifikasi Telegram aktif" });
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let _ = http_post_json(&format!("{TG_BASE}/chat/mute"), json!({ "chat": cid, "muted": muted }), 10);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w2.upgrade() {
+                            poll_tg(&ui, true);
+                        }
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_toggle_pin({
+        let w = ui.as_weak();
+        move |chat, pinned| {
+            let Some(ui) = w.upgrade() else { return };
+            let cid = chat.to_string();
+            if cid.is_empty() {
+                return;
+            }
+            let g = ui.global::<TgG>();
+            if g.get_open_chat_id().as_str() == cid.as_str() {
+                g.set_open_chat_pinned(pinned);
+            }
+            TG_CHAT_META.with(|m| {
+                if let Some(c) = m.borrow_mut().get_mut(&cid) {
+                    c.pinned = pinned;
+                }
+            });
+            controller::toast(&ui, if pinned { "Chat disematkan (Pin)" } else { "Pin dilepas" });
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let _ = http_post_json(&format!("{TG_BASE}/chat/pin"), json!({ "chat": cid, "pinned": pinned }), 10);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w2.upgrade() {
+                            poll_tg(&ui, true);
+                        }
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_toggle_archive({
+        let w = ui.as_weak();
+        move |chat, archived| {
+            let Some(ui) = w.upgrade() else { return };
+            let cid = chat.to_string();
+            if cid.is_empty() {
+                return;
+            }
+            let g = ui.global::<TgG>();
+            if g.get_open_chat_id().as_str() == cid.as_str() {
+                g.set_open_chat_archived(archived);
+            }
+            TG_CHAT_META.with(|m| {
+                if let Some(c) = m.borrow_mut().get_mut(&cid) {
+                    c.archived = archived;
+                }
+            });
+            controller::toast(&ui, if archived { "Chat diarsipkan" } else { "Dikeluarkan dari Arsip" });
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let _ = http_post_json(&format!("{TG_BASE}/chat/archive"), json!({ "chat": cid, "archived": archived }), 10);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w2.upgrade() {
+                            poll_tg(&ui, true);
+                        }
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_set_reply({
+        let w = ui.as_weak();
+        move |id, sender, text| {
+            let Some(ui) = w.upgrade() else { return };
+            let g = ui.global::<TgG>();
+            g.set_reply_id(id);
+            g.set_reply_sender(sender);
+            g.set_reply_text(text);
+        }
+    });
+
+    tg.on_clear_reply({
+        let w = ui.as_weak();
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let g = ui.global::<TgG>();
+            g.set_reply_id("".into());
+            g.set_reply_sender("".into());
+            g.set_reply_text("".into());
         }
     });
 
@@ -1375,15 +1573,32 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
         move |text| {
             let Some(ui) = w.upgrade() else { return };
             let text = text.trim().to_string();
-            let chat = ui.global::<TgG>().get_open_chat_id().to_string();
+            let g = ui.global::<TgG>();
+            let chat = g.get_open_chat_id().to_string();
             if text.is_empty() || chat.is_empty() {
                 return;
             }
+            let reply_id = g.get_reply_id().to_string();
+            let reply_sender = g.get_reply_sender().to_string();
+            let reply_text = g.get_reply_text().to_string();
+            g.set_reply_id("".into());
+            g.set_reply_sender("".into());
+            g.set_reply_text("".into());
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
                 crate::bg(move || {
-                    let res = http_post_json(&format!("{TG_BASE}/send"), json!({ "chat": chat, "text": text }), 18);
+                    let res = http_post_json(
+                        &format!("{TG_BASE}/send"),
+                        json!({
+                            "chat": chat,
+                            "text": text,
+                            "reply_id": reply_id,
+                            "reply_sender": reply_sender,
+                            "reply_text": reply_text,
+                        }),
+                        18,
+                    );
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         if let Err(e) = res {
@@ -1392,6 +1607,195 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         poll_tg(&ui, true);
                     });
                 });
+            }
+        }
+    });
+
+    tg.on_pick_media({
+        let w = ui.as_weak();
+        move |caption| {
+            let Some(ui) = w.upgrade() else { return };
+            let chat = ui.global::<TgG>().get_open_chat_id().to_string();
+            if chat.is_empty() {
+                return;
+            }
+            let cap = caption.trim().to_string();
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::ctl_pick::ask(&ui, "Kirim Foto / File ke Telegram", false, false, "Pictures", move |picked| {
+                    let Some(paths) = picked else { return };
+                    let Some(path) = paths.into_iter().next() else { return };
+                    if let Some(ui) = w2.upgrade() {
+                        controller::toast(&ui, "Mengunggah & mengirim ke Telegram…");
+                    }
+                    let w3 = w2.clone();
+                    crate::bg(move || {
+                        let res = http_post_json(
+                            &format!("{TG_BASE}/send_media"),
+                            json!({ "chat": chat, "path": path, "caption": cap }),
+                            60,
+                        );
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = w3.upgrade() else { return };
+                            match res {
+                                Ok(_) => controller::toast(&ui, "Media Telegram terkirim"),
+                                Err(e) => controller::toast(&ui, &format!("Gagal kirim media: {e}")),
+                            }
+                            poll_tg(&ui, true);
+                        });
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_open_photo({
+        let w = ui.as_weak();
+        move |msg_id, media_path, caption, can_download| {
+            let Some(ui) = w.upgrade() else { return };
+            let g = ui.global::<TgG>();
+            let chat = g.get_open_chat_id().to_string();
+            let mpath = media_path.to_string();
+            let mid = msg_id.to_string();
+
+            g.set_viewer_msg_id(msg_id);
+            g.set_viewer_caption(caption);
+            g.set_viewer_path(mpath.clone().into());
+            if let Some(im) = load_scaled_image(&mpath, 960) {
+                g.set_viewer_img(im);
+                g.set_viewer_has_img(true);
+                g.set_viewer_loading(false);
+            } else {
+                g.set_viewer_has_img(false);
+                g.set_viewer_loading(can_download);
+            }
+            g.set_viewer_open(true);
+
+            #[cfg(feature = "native")]
+            if mpath.is_empty() && can_download && !mid.is_empty() {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let res = http_post_json(&format!("{TG_BASE}/media/download"), json!({ "chat": chat, "id": mid }), 35);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w2.upgrade() else { return };
+                        let g = ui.global::<TgG>();
+                        g.set_viewer_loading(false);
+                        match res {
+                            Ok(v) => {
+                                if let Some(p) = v.get("path").and_then(|x| x.as_str()) {
+                                    if !p.is_empty() {
+                                        if let Some(im) = load_scaled_image(p, 960) {
+                                            g.set_viewer_img(im);
+                                            g.set_viewer_has_img(true);
+                                            g.set_viewer_path(p.into());
+                                        }
+                                    }
+                                }
+                                poll_tg(&ui, true);
+                            }
+                            Err(e) => controller::toast(&ui, &format!("Gagal unduh foto: {e}")),
+                        }
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_download_media({
+        let w = ui.as_weak();
+        move |msg_id| {
+            let Some(ui) = w.upgrade() else { return };
+            let chat = ui.global::<TgG>().get_open_chat_id().to_string();
+            let mid = msg_id.to_string();
+            if mid.is_empty() {
+                return;
+            }
+            controller::toast(&ui, "Mengunduh media Telegram…");
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let res = http_post_json(&format!("{TG_BASE}/media/download"), json!({ "chat": chat, "id": mid }), 40);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w2.upgrade() else { return };
+                        match res {
+                            Ok(_) => controller::toast(&ui, "Media Telegram selesai diunduh"),
+                            Err(e) => controller::toast(&ui, &format!("Gagal unduh: {e}")),
+                        }
+                        poll_tg(&ui, true);
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_save_viewer_photo({
+        let w = ui.as_weak();
+        move || {
+            let Some(ui) = w.upgrade() else { return };
+            let path = ui.global::<TgG>().get_viewer_path().to_string();
+            if path.is_empty() {
+                controller::toast(&ui, "Foto belum siap disimpan");
+                return;
+            }
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let res = http_post_json(&format!("{TG_BASE}/media/save"), json!({ "path": path }), 8);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w2.upgrade() else { return };
+                        match res {
+                            Ok(_) => controller::toast(&ui, "Foto disimpan ke Pictures/Telegram"),
+                            Err(e) => controller::toast(&ui, &format!("Gagal simpan: {e}")),
+                        }
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_delete_msg({
+        let w = ui.as_weak();
+        move |msg_id, for_everyone| {
+            let Some(ui) = w.upgrade() else { return };
+            let chat = ui.global::<TgG>().get_open_chat_id().to_string();
+            let mid = msg_id.to_string();
+            if mid.is_empty() {
+                return;
+            }
+            #[cfg(feature = "native")]
+            {
+                let w2 = ui.as_weak();
+                crate::bg(move || {
+                    let res = http_post_json(
+                        &format!("{TG_BASE}/message/delete"),
+                        json!({ "chat": chat, "id": mid, "for_everyone": for_everyone }),
+                        12,
+                    );
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = w2.upgrade() else { return };
+                        match res {
+                            Ok(_) => controller::toast(&ui, if for_everyone { "Pesan dihapus untuk semua" } else { "Pesan dihapus" }),
+                            Err(e) => controller::toast(&ui, &e),
+                        }
+                        poll_tg(&ui, true);
+                    });
+                });
+            }
+        }
+    });
+
+    tg.on_play_voice({
+        let w = ui.as_weak();
+        move |path| {
+            let Some(ui) = w.upgrade() else { return };
+            let p = PathBuf::from(path.as_str());
+            if p.exists() {
+                crate::ctl_audio::play_tube_local(&ui, &p, "Voice Note Telegram", "Telegram", None);
+            } else {
+                controller::toast(&ui, "Audio sedang diunduh…");
             }
         }
     });

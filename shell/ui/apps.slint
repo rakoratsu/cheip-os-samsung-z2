@@ -503,137 +503,253 @@ export component NotesApp inherits Rectangle {
     }
 }
 
-// ---------- Fotocamera ----------
+// ---------- Fotocamera (Minimal iOS Camera UI) ----------
 export component CameraApp inherits Rectangle {
-    background: Theme.bg;
-    property <int> mode: 0;
-    property <bool> rec: false;
-    // landscape (a turned phone, a tablet on its side): the picture on the
-    // left, the controls in a column on the right, like a real camera
+    background: #000000;
     property <bool> land: root.width > root.height;
-    // portrait: controls under the picture, anchored to the bottom
-    property <length> ctl-h: 150px;
+    property <length> deck-h: 154px;
+    property <length> side-w: 120px;
+    // Tap-to-focus visual reticle
+    property <bool> focus-show: false;
+    property <length> focus-x: 0px;
+    property <length> focus-y: 0px;
 
-    RoundButton {
-        x: 12px; y: 30px;
-        icon: Icons.flash;
-        outlined: Cam.flash-mode == 0;
-        fill: Cam.flash-mode == 2 ? Theme.accent : (Cam.flash-mode == 1 ? Theme.primary-container : transparent);
-        tint: Cam.flash-mode == 2 ? Theme.on-primary : (Cam.flash-mode == 1 ? Theme.on-primary-container : Theme.on-surface-variant);
-        clicked => { Cam.toggle-flash(); }
-    }
-    AppGear { x: root.land ? root.width - 56px - 112px : root.width - 56px; y: 30px; app: "camera"; }
-    Text {
-        y: 30px; height: 44px; width: root.land ? parent.width - 112px : parent.width;
-        text: (root.mode == 1 ? "Video · H.264" : "5 MP · 4:3")
-            + (Cam.flash-mode == 2 ? " · Torch" : (Cam.flash-mode == 1 ? " · Flash" : ""));
-        color: Theme.muted; font-family: Theme.body; font-size: 12px;
-        horizontal-alignment: center; vertical-alignment: center;
+    focus-timer := Timer {
+        interval: 950ms;
+        running: root.focus-show;
+        triggered => { root.focus-show = false; }
     }
 
-    Rectangle {
-        x: 8px; y: root.land ? 78px : 80px;
-        width: root.land ? parent.width - 16px - 112px : parent.width - 16px;
-        height: root.land ? parent.height - 78px - 16px : parent.height - 80px - root.ctl-h - 12px;
-        border-radius: 12px; background: #161616; clip: true;
+    // ---------------- Edge-to-edge Viewfinder ----------------
+    vf := Rectangle {
+        x: 0px;
+        y: root.land ? 28px : 78px;
+        width: root.land ? parent.width - root.side-w : parent.width;
+        height: root.land ? parent.height - 28px : parent.height - 78px - root.deck-h;
+        background: #090909;
+        clip: true;
+
         if Cam.has-frame: Image {
             width: 100%; height: 100%;
             source: Cam.frame;
             image-fit: cover;
         }
-        Rectangle { x: parent.width / 3; width: 1px; background: Cam.has-frame ? #ffffff22 : #2c2c2c; }
-        Rectangle { x: parent.width * 2 / 3; width: 1px; background: Cam.has-frame ? #ffffff22 : #2c2c2c; }
-        Rectangle { y: parent.height / 3; height: 1px; background: Cam.has-frame ? #ffffff22 : #2c2c2c; }
-        Rectangle { y: parent.height * 2 / 3; height: 1px; background: Cam.has-frame ? #ffffff22 : #2c2c2c; }
-        Rectangle { width: 64px; height: 64px; border-width: 1.5px; border-color: Cam.has-frame ? #ffffff55 : Theme.accent; border-radius: 10px; }
+        if !Cam.has-frame && Cam.available: CheipLoader {
+            x: (parent.width - 36px) / 2; y: (parent.height - 36px) / 2; size: 36px;
+        }
+
+        // Optional clean 3x3 Rule-of-Thirds grid (off by default, like iOS)
+        if Cam.grid: Rectangle { x: parent.width / 3; width: 1px; height: 100%; background: #ffffff38; }
+        if Cam.grid: Rectangle { x: parent.width * 2 / 3; width: 1px; height: 100%; background: #ffffff38; }
+        if Cam.grid: Rectangle { y: parent.height / 3; height: 1px; width: 100%; background: #ffffff38; }
+        if Cam.grid: Rectangle { y: parent.height * 2 / 3; height: 1px; width: 100%; background: #ffffff38; }
+
+        // Tap anywhere on viewfinder for iOS golden focus square
+        vfta := TouchArea {
+            clicked => {
+                root.focus-x = clamp(self.mouse-x - 32px, 12px, vf.width - 76px);
+                root.focus-y = clamp(self.mouse-y - 32px, 12px, vf.height - 76px);
+                root.focus-show = true;
+                focus-timer.restart();
+                Shell.haptic();
+            }
+        }
+        if root.focus-show: Rectangle {
+            x: root.focus-x; y: root.focus-y; width: 64px; height: 64px;
+            border-width: 1.5px; border-color: #ffd60a; border-radius: 4px;
+            background: transparent;
+            Rectangle { x: 29px; y: 0px; width: 6px; height: 1.5px; background: #ffd60a; }
+            Rectangle { x: 29px; y: 62.5px; width: 6px; height: 1.5px; background: #ffd60a; }
+            Rectangle { x: 0px; y: 29px; width: 1.5px; height: 6px; background: #ffd60a; }
+            Rectangle { x: 62.5px; y: 29px; width: 1.5px; height: 6px; background: #ffd60a; }
+        }
+
+        // Subtle iOS black shutter blink when snapping photo
         if Cam.capturing: Rectangle {
             width: 100%; height: 100%;
-            background: #ffffffbb;
+            background: #000000cc;
         }
-        // Filter toggle badge (Normal / Analog / B&W)
-        Rectangle {
-            x: parent.width - self.width - 10px; y: 10px;
-            width: 78px; height: 28px; border-radius: 14px;
-            background: Cam.filter-mode == 1 ? #5a3818cc : (Cam.filter-mode == 2 ? #303030cc : #00000080);
-            border-width: 1px;
-            border-color: Cam.filter-mode == 1 ? #f6c478cc : (Cam.filter-mode == 2 ? #ffffffaa : #ffffff44);
-            Text {
-                text: Cam.filter-mode == 1 ? "Analog" : (Cam.filter-mode == 2 ? "B&W" : "Normal");
-                color: Cam.filter-mode == 1 ? #ffe2b0 : #ffffff;
-                font-family: Theme.body; font-size: 11px; font-weight: 600;
+
+        // Active filter subtle chip inside viewfinder only when non-Normal
+        if Cam.filter-mode != 0: Rectangle {
+            x: (parent.width - self.width) / 2; y: parent.height - 34px;
+            width: fchip.preferred-width + 20px; height: 24px; border-radius: 12px;
+            background: #00000088; border-width: 1px; border-color: #ffd60aaa;
+            fchip := Text {
+                text: Cam.filter-mode == 1 ? "ANALOG 35MM" : "B&W FILM";
+                color: #ffd60a; font-family: Theme.body; font-size: 10px; font-weight: 700;
                 horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+
+        if !Cam.available: Text {
+            x: 20px; y: (parent.height - 32px) / 2; width: parent.width - 40px;
+            text: Cam.message; color: #ffffffaa; font-family: Theme.body; font-size: 13px;
+            horizontal-alignment: center; wrap: word-wrap;
+        }
+    }
+
+    // ---------------- Minimal iOS Top Strip ----------------
+    Rectangle {
+        x: 0px; y: 28px;
+        width: root.land ? parent.width - root.side-w : parent.width;
+        height: 48px;
+        background: root.land ? #00000066 : #000000;
+
+        // Flash / Torch toggle (left)
+        Rectangle {
+            x: 14px; y: 6px; width: 36px; height: 36px; border-radius: 18px;
+            background: Cam.flash-mode == 0 ? #ffffff1a : #ffd60a;
+            Icon {
+                d: Cam.flash-mode == 2 ? Icons.torch-f : (Cam.flash-mode == 1 ? Icons.flash-f : Icons.flash-off);
+                size: 19px;
+                tint: Cam.flash-mode == 0 ? #ffffff : #000000;
             }
             TouchArea {
                 pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
-                clicked => { Cam.cycle-filter(); }
+                clicked => { Cam.toggle-flash(); }
             }
         }
-        if !Cam.status.is-empty && !Cam.rec: Rectangle {
-            y: 12px; width: 150px; height: 26px; border-radius: 13px; background: #00000088;
-            Text { text: Cam.status; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center; }
-        }
-        if !Cam.available: Text {
-            y: parent.height - (root.land ? 84px : 40px); width: parent.width;
-            text: Cam.message; color: Theme.muted; font-family: Theme.body; font-size: 12px;
-            horizontal-alignment: center;
-        }
+
+        // Center: Red iOS Recording Timer Pill OR subtle transient status toast
         if Cam.rec: Rectangle {
-            y: 12px; width: 88px; height: 26px; border-radius: 13px; background: #000000aa;
-            border-width: 1px; border-color: #ff3b30aa;
-            Text { text: "● " + Cam.rec-time; color: #ff453a; font-family: Theme.body; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            x: (parent.width - 84px) / 2; y: 11px; width: 84px; height: 26px; border-radius: 13px;
+            background: #ff3b30;
+            Text {
+                text: Cam.rec-time; color: #ffffff;
+                font-family: Theme.body; font-size: 13px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        if !Cam.rec && !Cam.status.is-empty: Rectangle {
+            x: (parent.width - self.width) / 2; y: 11px;
+            width: stxt.preferred-width + 22px; height: 26px; border-radius: 13px;
+            background: #1c1c1ee6;
+            stxt := Text {
+                text: Cam.status; color: #ffd60a;
+                font-family: Theme.body; font-size: 11.5px; font-weight: 600;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+
+        // Grid 3x3 toggle (right)
+        Rectangle {
+            x: parent.width - 50px; y: 6px; width: 36px; height: 36px; border-radius: 18px;
+            background: Cam.grid ? #ffd60a33 : #ffffff1a;
+            border-width: Cam.grid ? 1px : 0px; border-color: #ffd60a;
+            // Minimal crisp 3x3 grid glyph
+            Rectangle { x: 14px; y: 10px; width: 1.5px; height: 16px; background: Cam.grid ? #ffd60a : #ffffffcc; }
+            Rectangle { x: 20.5px; y: 10px; width: 1.5px; height: 16px; background: Cam.grid ? #ffd60a : #ffffffcc; }
+            Rectangle { x: 10px; y: 14px; width: 16px; height: 1.5px; background: Cam.grid ? #ffd60a : #ffffffcc; }
+            Rectangle { x: 10px; y: 20.5px; width: 16px; height: 1.5px; background: Cam.grid ? #ffd60a : #ffffffcc; }
+            TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                clicked => { Cam.grid = !Cam.grid; }
+            }
         }
     }
 
-    // the controls: a row under the picture, or a column on the right
-    property <length> cx: root.land ? root.width - 56px : root.width / 2;
-    property <length> cy: root.land ? root.height / 2 + 14px : root.height - root.ctl-h + 92px;
+    // ---------------- Iconic iOS Bottom / Side Control Deck ----------------
+    property <length> cx: root.land ? root.width - root.side-w / 2 : root.width / 2;
+    property <length> cy: root.land ? root.height / 2 + 12px : root.height - 62px;
 
+    // Portrait mode switcher: VIDEO · FOTO
     if !root.land: HorizontalLayout {
-        y: root.height - root.ctl-h + 4px; height: 32px;
-        alignment: center; spacing: 4px;
-        PillButton { label: "Photo"; solid: root.mode == 0; clicked => { if (Cam.rec) { Cam.toggle-record(); } root.mode = 0; } }
-        PillButton { label: "Video"; solid: root.mode == 1; clicked => { root.mode = 1; } }
-        PillButton { label: "Analog"; solid: Cam.filter-mode == 1; clicked => { Cam.cycle-filter(); } }
-    }
-    // landscape: the modes along the bottom of the picture, the right column
-    // keeps last photo (top), shutter (middle) and flip (bottom) apart
-    if root.land: HorizontalLayout {
-        x: 8px; width: root.width - 16px - 112px; y: root.height - 16px - 48px; height: 36px;
-        alignment: center; spacing: 6px;
-        PillButton { label: "Photo"; solid: root.mode == 0; clicked => { if (Cam.rec) { Cam.toggle-record(); } root.mode = 0; } }
-        PillButton { label: "Video"; solid: root.mode == 1; clicked => { root.mode = 1; } }
-        PillButton { label: "Analog"; solid: Cam.filter-mode == 1; clicked => { Cam.cycle-filter(); } }
+        x: 0px; y: root.height - root.deck-h + 10px; width: root.width; height: 32px;
+        alignment: center; spacing: 30px;
+
+        Rectangle {
+            width: 58px; height: 32px;
+            Text {
+                y: 2px; width: parent.width; horizontal-alignment: center;
+                text: "VIDEO";
+                color: Cam.mode == 1 ? #ffd60a : #ffffff80;
+                font-family: Theme.body; font-size: 12.5px; font-weight: Cam.mode == 1 ? 700 : 600;
+            }
+            if Cam.mode == 1: Rectangle {
+                x: (parent.width - 4px) / 2; y: 23px; width: 4px; height: 4px; border-radius: 2px; background: #ffd60a;
+            }
+            TouchArea {
+                clicked => {
+                    if (Cam.mode != 1) { Shell.haptic(); Cam.mode = 1; }
+                }
+            }
+        }
+        Rectangle {
+            width: 58px; height: 32px;
+            Text {
+                y: 2px; width: parent.width; horizontal-alignment: center;
+                text: "FOTO";
+                color: Cam.mode == 0 ? #ffd60a : #ffffff80;
+                font-family: Theme.body; font-size: 12.5px; font-weight: Cam.mode == 0 ? 700 : 600;
+            }
+            if Cam.mode == 0: Rectangle {
+                x: (parent.width - 4px) / 2; y: 23px; width: 4px; height: 4px; border-radius: 2px; background: #ffd60a;
+            }
+            TouchArea {
+                clicked => {
+                    if (Cam.mode != 0) {
+                        if (Cam.rec) { Cam.toggle-record(); }
+                        Shell.haptic();
+                        Cam.mode = 0;
+                    }
+                }
+            }
+        }
     }
 
-    // last photo
+    // Landscape compact mode switcher
+    if root.land: HorizontalLayout {
+        x: root.width - root.side-w; y: 34px; width: root.side-w; height: 28px;
+        alignment: center; spacing: 12px;
+        Text {
+            text: "VIDEO"; vertical-alignment: center;
+            color: Cam.mode == 1 ? #ffd60a : #ffffff77;
+            font-family: Theme.body; font-size: 11px; font-weight: 700;
+            TouchArea { clicked => { Shell.haptic(); Cam.mode = 1; } }
+        }
+        Text {
+            text: "FOTO"; vertical-alignment: center;
+            color: Cam.mode == 0 ? #ffd60a : #ffffff77;
+            font-family: Theme.body; font-size: 11px; font-weight: 700;
+            TouchArea { clicked => { if (Cam.rec) { Cam.toggle-record(); } Shell.haptic(); Cam.mode = 0; } }
+        }
+    }
+
+    // Gallery thumbnail (bottom-left in portrait, top of right deck in landscape)
     Rectangle {
-        x: root.land ? root.cx - 22px : 32px;
-        y: root.land ? 86px : root.cy - 22px;
-        width: 44px; height: 44px; border-radius: 10px;
-        background: #262626; border-width: 1px; border-color: #3a3a3a;
+        x: root.land ? root.cx - 23px : 28px;
+        y: root.land ? 72px : root.cy - 24px;
+        width: 48px; height: 48px; border-radius: 10px;
+        background: #1c1c1e; border-width: 1px; border-color: #ffffff33;
         clip: true;
         if Cam.has-last-photo: Image {
             width: 100%; height: 100%;
             source: Cam.last-photo;
             image-fit: cover;
         }
-        TouchArea {
-            clicked => { Cam.open-last(); }
-        }
+        if !Cam.has-last-photo: Icon { d: Icons.picture; size: 22px; tint: #ffffff66; }
+        TouchArea { clicked => { Cam.open-last(); } }
     }
+
+    // Iconic iOS Double-Ring Shutter Button
     shutter := Rectangle {
-        x: root.cx - 36px; y: root.land ? max(140px, (root.height - 72px) / 2 + 20px) : root.cy - 36px; width: 72px; height: 72px;
-        border-radius: 36px; border-width: 3px; border-color: Theme.text;
+        x: root.cx - 37px; y: root.cy - 37px;
+        width: 74px; height: 74px;
+        border-radius: 37px; border-width: 3.5px; border-color: #ffffff;
+        background: transparent;
+
         core := Rectangle {
-            width: Cam.rec ? 26px : (sh.pressed ? 50px : 58px);
+            width: Cam.rec ? 28px : (sh.pressed ? 52px : 60px);
             height: self.width;
-            border-radius: Cam.rec ? 6px : self.width / 2;
-            background: root.mode == 1 ? #ff3b30 : Theme.text;
-            animate width, border-radius { duration: 220ms; easing: Theme.ease; }
+            border-radius: Cam.rec ? 7px : self.width / 2;
+            background: Cam.mode == 1 ? #ff3b30 : #ffffff;
+            animate width, border-radius { duration: 180ms; easing: Theme.ease; }
         }
         sh := TouchArea {
+            pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
             clicked => {
-                if (root.mode == 1) {
+                if (Cam.mode == 1) {
                     Cam.toggle-record();
                 } else {
                     Cam.capture();
@@ -641,10 +757,34 @@ export component CameraApp inherits Rectangle {
             }
         }
     }
-    RoundButton {
-        x: root.land ? root.cx - 22px : root.width - 76px;
-        y: root.land ? root.height - 16px - 44px : root.cy - 22px;
-        icon: Icons.flip;
+
+    // Quick Filter Toggle (bottom-right in portrait, bottom of right deck in landscape)
+    Rectangle {
+        x: root.land ? root.cx - 24px : root.width - 76px;
+        y: root.land ? root.height - 64px : root.cy - 24px;
+        width: 48px; height: 48px; border-radius: 24px;
+        background: fta.pressed ? #3a3a3c : #1c1c1e;
+        border-width: Cam.filter-mode != 0 ? 1.5px : 1px;
+        border-color: Cam.filter-mode != 0 ? #ffd60a : #ffffff2a;
+        VerticalLayout {
+            alignment: center; spacing: 1px;
+            Text {
+                text: Cam.filter-mode == 1 ? "35mm" : (Cam.filter-mode == 2 ? "B&W" : "Std");
+                color: Cam.filter-mode != 0 ? #ffd60a : #ffffff;
+                font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: "Filter";
+                color: #ffffff88;
+                font-family: Theme.body; font-size: 9px;
+                horizontal-alignment: center;
+            }
+        }
+        fta := TouchArea {
+            pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+            clicked => { Cam.cycle-filter(); }
+        }
     }
 }
 

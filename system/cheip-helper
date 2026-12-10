@@ -586,14 +586,71 @@ case "${1:-}" in
 		esac
 		;;
 	deepsleep)
-		# CPU deep sleep (device tree, from the next start), armed for a test
-		# run like the overclock: a crash before "deepsleep ok" turns it off
+		# CPU deep sleep: on Lumia (DTB patch), armed for a test run;
+		# on mainline devices with /sys/power/state (e.g. Samsung Z2), enables
+		# automatic suspend-to-RAM + 1-core low-power standby when screen is off
 		mkdir -p /var/lib/cheip
-		case "${2:-}" in
-			on) touch /var/lib/cheip/deepsleep /var/lib/cheip/ds-testing; rm -f /var/lib/cheip/ds-booted /var/lib/cheip/ds-crashed; oc_dtb ;;
-			off) rm -f /var/lib/cheip/deepsleep /var/lib/cheip/ds-testing /var/lib/cheip/ds-booted; oc_dtb ;;
-			*) echo "uso: deepsleep on|off" >&2; exit 2 ;;
-		esac
+		if [ -s /boot/qcom-msm8926-microsoft-superman-lte.dtb ]; then
+			case "${2:-}" in
+				on) touch /var/lib/cheip/deepsleep /var/lib/cheip/ds-testing; rm -f /var/lib/cheip/ds-booted /var/lib/cheip/ds-crashed; oc_dtb ;;
+				off) rm -f /var/lib/cheip/deepsleep /var/lib/cheip/ds-testing /var/lib/cheip/ds-booted; oc_dtb ;;
+				*) echo "uso: deepsleep on|off" >&2; exit 2 ;;
+			esac
+		else
+			case "${2:-}" in
+				on) touch /var/lib/cheip/deepsleep; rm -f /var/lib/cheip/ds-testing /var/lib/cheip/ds-booted /var/lib/cheip/ds-crashed ;;
+				off) rm -f /var/lib/cheip/deepsleep /var/lib/cheip/ds-testing /var/lib/cheip/ds-booted /var/lib/cheip/ds-crashed
+				     [ -r /run/cheip-sleep.pid ] && kill "$(cat /run/cheip-sleep.pid)" 2>/dev/null || true
+				     rm -f /run/cheip-sleep.pid ;;
+				*) echo "uso: deepsleep on|off" >&2; exit 2 ;;
+			esac
+		fi
+		;;
+	sleep)
+		# Automatic Deep Sleep (suspend-to-RAM) loop while screen is off.
+		# Never suspends while USB/charger is plugged in, SSH is active, audio
+		# is playing, Wi-Fi File Drop is open, or SDIO Wi-Fi lacks PM wakeup.
+		[ -e /var/lib/cheip/deepsleep ] && [ -e /run/cheip-screen-off ] || exit 0
+		[ -w /sys/power/state ] || exit 0
+		if [ -r /run/cheip-sleep.pid ]; then
+			old=$(cat /run/cheip-sleep.pid 2>/dev/null || true)
+			[ -n "$old" ] && kill -0 "$old" 2>/dev/null && exit 0
+		fi
+		setsid sh -c '
+			echo $$ > /run/cheip-sleep.pid
+			trap "rm -f /run/cheip-sleep.pid" EXIT
+			L=/var/log/cheip-sleep.txt
+			while [ -e /run/cheip-screen-off ] && [ -e /var/lib/cheip/deepsleep ]; do
+				# Never suspend while plugged into USB/charger
+				chg=$(cat /sys/class/power_supply/sm5701-charger/online 2>/dev/null || echo 0)
+				if [ "$chg" = "1" ]; then
+					sleep 30
+					continue
+				fi
+				# Never suspend if SC2331 SDIO lacks PM wakeup support (prevents Wi-Fi loss)
+				if [ -d /sys/bus/sdio/devices/mmc2:8800:1 ] && [ ! -e /sys/bus/sdio/devices/mmc2:8800:1/power/wakeup ]; then
+					exit 0
+				fi
+				# Never suspend while audio playback, SSH, or Wi-Fi File Drop is active
+				if grep -q RUNNING /proc/asound/card*/pcm*/sub*/status 2>/dev/null \
+				   || netstat -ltn 2>/dev/null | grep -qE ":(8080|8088) " \
+				   || netstat -tn 2>/dev/null | grep -qE ":22 .*ESTABLISHED"; then
+					sleep 30
+					continue
+				fi
+				# Guard: only enter kernel mem suspend when explicitly verified safe
+				if [ ! -e /var/lib/cheip/mem-suspend-verified ]; then
+					exit 0
+				fi
+				echo "$(date "+%F %T") enter mem" >> "$L"
+				sync
+				echo mem > /sys/power/state 2>>"$L" || true
+				echo "$(date "+%F %T") wake from mem" >> "$L"
+				[ "$(wc -l < "$L" 2>/dev/null || echo 0)" -gt 120 ] && { tail -n 60 "$L" > "$L.tmp" && mv "$L.tmp" "$L"; }
+				# Stay awake briefly so WA/TG notifications, alarms, or user unlock finish
+				sleep 25
+			done
+		' >/dev/null 2>&1 &
 		;;
 	stable)
 		# ten minutes up with the device tree settings on: they are kept
@@ -660,7 +717,7 @@ PY
 		;;
 	cpu-apply)
 		# The clocks the system should have now (boot, saver, performance)
-		p=$(cat /var/lib/cheip/perf 2>/dev/null)
+		p=$(cat /var/lib/cheip/perf 2>/dev/null || true)
 		# Overclock (Settings > System): the turbo steps of the device tree
 		# (cpufreq boost). Switched on and then a crash before it was
 		# confirmed stable: it stays off and Settings says why
@@ -685,44 +742,71 @@ PY
 				fi
 			done
 		fi
-		# boost first: with cpufreq-dt the turbo steps (and cpuinfo_max_freq)
-		# only exist for the policy once boost is 1. Global switch and the
-		# per policy one of newer kernels
+		# boost first: only touch cpufreq boost when hardware actually exposes turbo steps
 		bv=0; [ -e /var/lib/cheip/oc ] && bv=1
-		[ -w $B ] && echo $bv > $B 2>/dev/null
-		for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
-			[ -w "$f" ] && echo $bv > "$f" 2>/dev/null
-		done
-		case "$p" in
-			low) max=787200 ;;
-			medium) max=1094400 ;;
-			''|*[!0-9]*) max=1190400 ;;
-			*) max=$p ;;
-		esac
-		# never above what the hardware lists right now (read after boost)
-		top=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null)
-		case "$top" in ''|*[!0-9]*) top=0 ;; esac
+		if [ -n "$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_boost_frequencies 2>/dev/null || true)" ]; then
+			[ -w $B ] && { echo $bv > $B 2>/dev/null || true; }
+			for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
+				[ -w "$f" ] && { echo $bv > "$f" 2>/dev/null || true; }
+			done
+		fi
+		# never above/below what the hardware lists right now (read after boost)
+		hw_min=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq 2>/dev/null || true)
+		case "$hw_min" in ''|*[!0-9]*) hw_min=300000 ;; esac
+		top=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null || true)
+		case "$top" in ''|*[!0-9]*) top=1500000 ;; esac
 		if [ $bv = 1 ]; then
-			# some kernels keep the old cpuinfo_max_freq (1190400): the top
-			# turbo step counts then
+			# some kernels keep the old cpuinfo_max_freq: the top turbo step counts then
 			bt=$(tr ' ' '\n' < /sys/devices/system/cpu/cpu0/cpufreq/scaling_boost_frequencies 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -n 1)
 			[ -n "$bt" ] && [ "$bt" -gt "$top" ] && top=$bt
 		fi
+		case "$p" in
+			low) max=$hw_min; [ "$max" -lt 768000 ] && max=787200 ;;
+			medium) max=1100000; [ "$max" -gt "$top" ] && max=$top ;;
+			''|*[!0-9]*) max=$top ;;
+			*) max=$p ;;
+		esac
 		[ "$top" -gt 0 ] && [ "$max" -gt "$top" ] && max=$top
-		cores=on
-		if [ -e /var/lib/cheip/saver ]; then max=787200; cores=off; fi
-		# screen off: two cores are enough for calls, messages and alarms.
-		# And a low clock: with no deep idle the cores sit in WFI at the
-		# speed they last had, and measured on the 735 (05/12) they spent
-		# half of the screen-off time between 1.0 and 1.4 GHz, idle
-		[ -e /run/cheip-screen-off ] && { cores=off; max=600000; }
-		for n in 2 3; do
+		[ "$max" -lt "$hw_min" ] && max=$hw_min
+		cores=all
+		gov_want=schedutil
+		if [ -e /var/lib/cheip/saver ]; then
+			max=$hw_min
+			[ "$max" -lt 768000 ] && max=787200
+			cores=dual
+		fi
+		# screen off: power down idle secondary cores and lock to lowest OPP.
+		# Keep 2 cores if audio is actively playing, else 1 core @ lowest freq.
+		if [ -e /run/cheip-screen-off ]; then
+			max=$hw_min
+			gov_want=powersave
+			if grep -q RUNNING /proc/asound/card*/pcm*/sub*/status 2>/dev/null \
+			   || pgrep -f "gst-launch|ffmpeg" >/dev/null 2>&1; then
+				cores=dual
+			else
+				cores=single
+			fi
+		fi
+		# Bring online first when restoring, offline after when entering standby
+		for n in 1 2 3; do
 			f=/sys/devices/system/cpu/cpu$n/online
 			[ -w "$f" ] || continue
-			if [ $cores = off ]; then echo 0 > "$f" 2>/dev/null; else echo 1 > "$f" 2>/dev/null; fi
+			case "$cores:$n" in
+				single:*) want=0 ;;
+				dual:1)   want=1 ;;
+				dual:*)   want=0 ;;
+				*)        want=1 ;;
+			esac
+			echo "$want" > "$f" 2>/dev/null || true
+		done
+		for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+			[ -w "$f" ] && echo "$gov_want" > "$f" 2>/dev/null || true
+		done
+		for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_min_freq; do
+			[ -w "$f" ] && echo "$hw_min" > "$f" 2>/dev/null || true
 		done
 		for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_max_freq; do
-			[ -w "$f" ] && echo "$max" > "$f" 2>/dev/null
+			[ -w "$f" ] && echo "$max" > "$f" 2>/dev/null || true
 		done
 		for d in /sys/class/devfreq/*; do
 			[ -d "$d" ] || continue
@@ -730,67 +814,69 @@ PY
 			fr=$(tr ' ' '\n' < "$d/available_frequencies" 2>/dev/null | grep -E '^[0-9]+$' | sort -n)
 			[ -n "$fr" ] || continue
 			if [ -e /run/cheip-screen-off ]; then
-				# screen off: nothing to draw, the lowest step (it was the top)
 				g=$(echo "$fr" | head -n 1)
-			elif [ $cores = off ]; then
-				# second step from the bottom (the lowest one stutters scrolling)
+			elif [ "$cores" != all ]; then
 				g=$(echo "$fr" | sed -n 2p); [ -n "$g" ] || g=$(echo "$fr" | head -n 1)
 			else
 				g=$(echo "$fr" | tail -n 1)
 			fi
-			echo "$g" > "$d/max_freq" 2>/dev/null
+			echo "$g" > "$d/max_freq" 2>/dev/null || true
 		done
 		K=/sys/class/kgsl/kgsl-3d0
 		if [ -w $K/max_pwrlevel ] && [ -r $K/num_pwrlevels ]; then
 			n=$(cat $K/num_pwrlevels)
-			if [ $cores = off ]; then echo $((n - 2)) > $K/max_pwrlevel 2>/dev/null; else echo 0 > $K/max_pwrlevel 2>/dev/null; fi
+			if [ "$cores" != all ]; then echo $((n - 2)) > $K/max_pwrlevel 2>/dev/null || true; else echo 0 > $K/max_pwrlevel 2>/dev/null || true; fi
 		fi
 		# one line for debugging, only when something changed
-		gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null)
-		got=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null)
-		bnow=$(cat $B 2>/dev/null)
+		gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || true)
+		got=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null || true)
+		bnow=$(cat $B 2>/dev/null || true)
 		line="boost=${bnow:-none}($bv) max=$max(set $got, top $top, perf ${p:-none}) governor=${gov:-none} cores=$cores"
-		if [ "$line" != "$(cat /run/cheip-cpu-last 2>/dev/null)" ]; then
+		if [ "$line" != "$(cat /run/cheip-cpu-last 2>/dev/null || true)" ]; then
 			echo "$line" > /run/cheip-cpu-last
 			L=/var/log/cheip-cpu.txt
 			echo "$(date '+%F %T') $line" >> $L
 			[ "$(wc -l < $L)" -gt 200 ] && { tail -n 100 $L > $L.tmp && mv $L.tmp $L; }
 		fi
-		# the CPU floor for the screen as it is now (this runs every 10 s:
-		# up to 0.5.9 it put the 787 MHz floor back with the screen off,
-		# the main battery drain)
 		if [ -e /run/cheip-screen-off ]; then "$0" ui off; else "$0" ui on; fi
 		;;
 	ui)
-		# Screen on: CPU never below 787 MHz, so a touch never waits for the
-		# clock to ramp up from 300 MHz (lag on 0.4.90). Screen off: 300 MHz
+		hw_min=$(cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq 2>/dev/null || true)
+		case "$hw_min" in ''|*[!0-9]*) hw_min=300000 ;; esac
+		on_min=$hw_min
+		[ "$on_min" -lt 700000 ] && on_min=787200
 		case "${2:-}" in
-			on) min=787200; was_off=0; [ -e /run/cheip-screen-off ] && was_off=1; rm -f /run/cheip-screen-off ;;
-			off) min=300000; was_off=1; [ -e /run/cheip-screen-off ] || was_off=0; touch /run/cheip-screen-off ;;
+			on)
+				min=$on_min; was_off=0; [ -e /run/cheip-screen-off ] && was_off=1
+				rm -f /run/cheip-screen-off
+				if [ -r /run/cheip-sleep.pid ]; then
+					kill "$(cat /run/cheip-sleep.pid)" 2>/dev/null || true
+					rm -f /run/cheip-sleep.pid
+				fi
+				;;
+			off)
+				min=$hw_min; was_off=1; [ -e /run/cheip-screen-off ] || was_off=0
+				touch /run/cheip-screen-off
+				;;
 			*) echo "uso: ui on|off" >&2; exit 2 ;;
 		esac
-		# screen state changed: cores and graphics follow (cpu-apply calls
-		# back here once the flag is right)
 		if [ "${2}" = on ] && [ "$was_off" = 1 ]; then exec "$0" cpu-apply; fi
 		if [ "${2}" = off ] && [ "$was_off" = 0 ]; then exec "$0" cpu-apply; fi
-		# Wi-Fi power save only with the screen off: the wcn36xx firmware
-		# stalls under load with it (why NetworkManager keeps it off), and
-		# with the screen off there is no load. Off it costs a lot all night
+		# Wi-Fi power save when driver supports it (SC2331 handles SDIO sleep internally)
 		if command -v iw >/dev/null 2>&1; then
 			for w in /sys/class/net/*/wireless; do
 				[ -d "$w" ] || continue
 				dev=$(basename "$(dirname "$w")")
 				if [ "${2}" = off ]; then ps=on; else ps=off; fi
-				[ "$(iw dev "$dev" get power_save 2>/dev/null | awk '{print $3}')" = "$ps" ] || iw dev "$dev" set power_save "$ps" 2>/dev/null
+				[ "$(iw dev "$dev" get power_save 2>/dev/null | awk '{print $3}')" = "$ps" ] || iw dev "$dev" set power_save "$ps" 2>/dev/null || true
 			done
 		fi
-		# Battery Saver: the clock may rest low with the screen on too
-		[ -e /var/lib/cheip/saver ] && min=300000
+		[ -e /var/lib/cheip/saver ] && min=$hw_min
 		for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_min_freq; do
-			[ -w "$f" ] && echo "$min" > "$f" 2>/dev/null
+			[ -w "$f" ] && echo "$min" > "$f" 2>/dev/null || true
 		done
 		for f in /sys/devices/system/cpu/cpufreq/policy*/schedutil/rate_limit_us; do
-			[ -w "$f" ] && echo 1000 > "$f" 2>/dev/null
+			[ -w "$f" ] && echo 1000 > "$f" 2>/dev/null || true
 		done
 		;;
 	boost)

@@ -874,6 +874,15 @@ export component TelegramApp inherits Rectangle {
     property <bool> searching: false;
     property <bool> adding: false;
     property <bool> confirm-out: false;
+    property <bool> chat-menu-open: false;
+
+    // Selected message for action sheet (Reply / Download / Delete)
+    property <bool> msg-menu-open: false;
+    property <string> sel-msg-id: "";
+    property <string> sel-msg-sender: "";
+    property <string> sel-msg-text: "";
+    property <bool> sel-msg-out: false;
+    property <bool> sel-msg-can-dl: false;
 
     StatusBar { y: 0; width: parent.width; }
 
@@ -1064,19 +1073,53 @@ export component TelegramApp inherits Rectangle {
             }
         }
 
+        // Telegram filter chips: Semua · Belum Dibaca · Grup · Arsip
+        Flickable {
+            x: 12px; y: 52px; width: parent.width - 24px; height: 36px;
+            content-width: tchips.preferred-width + 8px;
+            tchips := HorizontalLayout {
+                spacing: 8px; alignment: start;
+                FilterChip {
+                    label: "Semua"; active: TgG.tab == "all"; accent: root.tg-blue;
+                    clicked => { TgG.set-tab("all"); }
+                }
+                FilterChip {
+                    label: TgG.unread-total > 0 ? "Belum Dibaca (" + TgG.unread-total + ")" : "Belum Dibaca";
+                    active: TgG.tab == "unread"; accent: root.tg-blue;
+                    clicked => { TgG.set-tab("unread"); }
+                }
+                FilterChip {
+                    label: "Grup"; active: TgG.tab == "groups"; accent: root.tg-blue;
+                    clicked => { TgG.set-tab("groups"); }
+                }
+                FilterChip {
+                    label: TgG.archived-count > 0 ? "Arsip (" + TgG.archived-count + ")" : "Arsip";
+                    active: TgG.tab == "archived"; accent: root.tg-blue;
+                    clicked => { TgG.set-tab("archived"); }
+                }
+            }
+        }
+
         if TgG.chats.length == 0: Text {
-            x: 24px; y: 160px; width: parent.width - 48px;
+            x: 24px; y: 165px; width: parent.width - 48px;
             horizontal-alignment: center; wrap: word-wrap;
-            text: "Memuat daftar obrolan Telegram…\nTap Refresh jika belum muncul.";
+            text: TgG.tab == "archived" ? "Tidak ada chat diarsipkan."
+                : (TgG.tab == "unread" ? "Semua chat sudah terbaca!"
+                : "Memuat daftar obrolan Telegram…\nTap Refresh jika belum muncul.");
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
         }
 
         Flickable {
-            x: 12px; y: 56px; width: parent.width - 24px; height: parent.height - 60px;
+            x: 12px; y: 92px; width: parent.width - 24px; height: parent.height - 96px;
             content-height: TgG.chats.length * 80px + 16px;
             for c[i] in TgG.chats: ChatListItem {
                 y: i * 80px; width: parent.width; c: c; hue: i + 3; accent: root.tg-blue;
-                open => { root.searching = false; TgG.open-chat(c.id, c.name, c.is-group); }
+                open => {
+                    root.searching = false;
+                    root.chat-menu-open = false;
+                    root.msg-menu-open = false;
+                    TgG.open-chat(c.id, c.name, c.is-group);
+                }
             }
         }
 
@@ -1103,38 +1146,103 @@ export component TelegramApp inherits Rectangle {
         x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
         background: Theme.surface;
 
+        property <length> reply-h: TgG.reply-id != "" ? 50px : 0px;
+        property <int> scroll-trigger: TgG.scroll-seq;
+        changed scroll-trigger => {
+            tg-flick.content-y = min(0px, tg-flick.height - (tmcol.preferred-height + 24px));
+        }
+
+        // Top bar
         Rectangle {
             x: 0; y: 0; width: parent.width; height: 54px; background: Theme.container;
             RoundButton { x: 4px; y: 7px; icon: Icons.back; clicked => { TgG.close-chat(); } }
-            Avatar { x: 48px; y: 9px; initial: TgG.open-chat-initial; size: 36px; hue: 5; }
-            VerticalLayout {
-                x: 92px; y: 6px; width: parent.width - 142px; height: 42px; alignment: center;
-                Text { text: TgG.open-chat-name; color: Theme.on-surface; font-family: Theme.body; font-size: 15.5px; font-weight: 600; overflow: elide; }
-                if TgG.open-chat-group: Text { text: "Grup / Channel"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; }
+            ChatAvatar {
+                x: 46px; y: 9px; size: 36px; hue: 5;
+                initial: TgG.open-chat-initial;
+                photo: TgG.open-chat-avatar;
+                has-photo: TgG.open-chat-has-avatar;
             }
-            RoundButton { x: parent.width - 42px; y: 8px; size: 38px; icon-size: 20px; icon: Icons.refresh; clicked => { TgG.refresh(); } }
+            VerticalLayout {
+                x: 90px; y: 6px; width: parent.width - 178px; height: 42px; alignment: center;
+                Text {
+                    text: TgG.open-chat-name;
+                    color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
+                    overflow: elide;
+                }
+                if TgG.open-chat-group || TgG.open-chat-muted || TgG.open-chat-pinned: Text {
+                    text: (TgG.open-chat-group ? "Grup / Channel" : "Chat")
+                        + (TgG.open-chat-muted ? " · Dibisukan" : "")
+                        + (TgG.open-chat-pinned ? " · Disematkan" : "");
+                    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; overflow: elide;
+                }
+            }
+            // Quick 1-tap Mute/Unmute button
+            RoundButton {
+                x: parent.width - 82px; y: 8px; size: 38px; icon-size: 20px;
+                icon: TgG.open-chat-muted ? Icons.bell-off-f : Icons.bell;
+                tint: TgG.open-chat-muted ? Theme.error : Theme.on-surface;
+                clicked => { TgG.toggle-mute(TgG.open-chat-id, !TgG.open-chat-muted); }
+            }
+            // More menu (Pin, Archive, Mute, Refresh)
+            RoundButton {
+                x: parent.width - 42px; y: 8px; size: 38px; icon-size: 20px; icon: Icons.more;
+                clicked => { root.chat-menu-open = !root.chat-menu-open; }
+            }
         }
 
-        Flickable {
-            x: 0; y: 54px; width: parent.width; height: parent.height - 114px;
-            content-height: tmcol.preferred-height + 20px;
-            content-y: min(0px, self.height - (tmcol.preferred-height + 20px));
+        // Messages list with auto-scroll to bottom
+        tg-flick := Flickable {
+            x: 0; y: 54px; width: parent.width;
+            height: parent.height - 114px - parent.reply-h;
+            content-height: tmcol.preferred-height + 24px;
+            content-y: min(0px, self.height - (tmcol.preferred-height + 24px));
+
             tmcol := VerticalLayout {
                 width: parent.width;
-                padding-top: 8px; padding-bottom: 8px;
-                spacing: 2px;
+                padding-top: 8px; padding-bottom: 12px;
+                spacing: 3px;
                 for m in TgG.messages: ChatBubbleRow {
                     width: parent.width; m: m; show-sender: TgG.open-chat-group; out-bg: root.tg-bubble;
-                    interactive: false;
-                    play-voice(_) => { }
+                    play-voice(p) => { TgG.play-voice(p); }
+                    tap-photo => { TgG.open-photo(m.id, m.media-path, m.text, m.can-download); }
+                    tap-download => { TgG.download-media(m.id); }
+                    tap-menu => {
+                        root.sel-msg-id = m.id;
+                        root.sel-msg-sender = m.out ? "Anda" : m.sender;
+                        root.sel-msg-text = m.text;
+                        root.sel-msg-out = m.out;
+                        root.sel-msg-can-dl = m.can-download && m.media-path == "";
+                        root.msg-menu-open = true;
+                    }
                 }
             }
         }
 
+        // Reply preview strip above composer
+        if TgG.reply-id != "": Rectangle {
+            x: 0; y: parent.height - 60px - 50px; width: parent.width; height: 50px;
+            background: Theme.container-high;
+            Rectangle { x: 10px; y: 7px; width: 3.5px; height: 36px; border-radius: 2px; background: root.tg-blue; }
+            VerticalLayout {
+                x: 20px; y: 7px; width: parent.width - 66px; height: 36px; alignment: center; spacing: 1px;
+                Text { text: "Balas " + TgG.reply-sender; color: root.tg-blue; font-family: Theme.body; font-size: 11.5px; font-weight: 700; overflow: elide; }
+                Text { text: TgG.reply-text; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
+            }
+            RoundButton { x: parent.width - 42px; y: 5px; icon: Icons.close; clicked => { TgG.clear-reply(); } }
+        }
+
+        // Composer bar: Attach Photo/File + Text Field + Send
         Rectangle {
             x: 0; y: parent.height - 60px; width: parent.width; height: 60px; background: Theme.container;
+            RoundButton {
+                x: 4px; y: 10px; icon: Icons.picture; tint: Theme.on-surface;
+                clicked => {
+                    TgG.pick-media(root.draft);
+                    root.draft = "";
+                }
+            }
             Field {
-                x: 10px; y: 8px; width: parent.width - 68px; height: 44px;
+                x: 48px; y: 8px; width: parent.width - 106px; height: 44px;
                 text <=> root.draft;
                 placeholder: "Tulis pesan Telegram…";
                 accepted(t) => {
@@ -1149,6 +1257,146 @@ export component TelegramApp inherits Rectangle {
                     clicked => {
                         if (root.draft != "") { TgG.send(root.draft); root.draft = ""; }
                     }
+                }
+            }
+        }
+
+        // Chat Options Popup Menu (Mute / Pin / Archive / Refresh)
+        if root.chat-menu-open: Rectangle {
+            width: parent.width; height: parent.height; background: #00000055;
+            TouchArea { clicked => { root.chat-menu-open = false; } }
+            Rectangle {
+                x: parent.width - 234px; y: 58px; width: 222px; height: tcmcol.preferred-height + 16px;
+                border-radius: 18px; background: Theme.surface;
+                border-width: 1px; border-color: Theme.outline-variant;
+                TouchArea { }
+                tcmcol := VerticalLayout {
+                    x: 6px; y: 8px; width: parent.width - 12px; spacing: 2px;
+                    MenuRow {
+                        icon: TgG.open-chat-muted ? Icons.bell : Icons.bell-off;
+                        label: TgG.open-chat-muted ? "Bunyikan Notifikasi" : "Bisukan Chat (Mute)";
+                        clicked => {
+                            root.chat-menu-open = false;
+                            TgG.toggle-mute(TgG.open-chat-id, !TgG.open-chat-muted);
+                        }
+                    }
+                    MenuRow {
+                        icon: Icons.pin;
+                        label: TgG.open-chat-pinned ? "Lepas Sematan (Unpin)" : "Sematkan di Atas (Pin)";
+                        clicked => {
+                            root.chat-menu-open = false;
+                            TgG.toggle-pin(TgG.open-chat-id, !TgG.open-chat-pinned);
+                        }
+                    }
+                    MenuRow {
+                        icon: Icons.inbox;
+                        label: TgG.open-chat-archived ? "Keluarkan dari Arsip" : "Arsipkan Chat";
+                        clicked => {
+                            root.chat-menu-open = false;
+                            if (!TgG.open-chat-archived) {
+                                TgG.toggle-archive(TgG.open-chat-id, true);
+                                TgG.close-chat();
+                            } else {
+                                TgG.toggle-archive(TgG.open-chat-id, false);
+                            }
+                        }
+                    }
+                    MenuRow {
+                        icon: Icons.refresh;
+                        label: "Muat Ulang Chat";
+                        clicked => { root.chat-menu-open = false; TgG.refresh(); }
+                    }
+                }
+            }
+        }
+
+        // Message Action Sheet (Reply / Download / Delete)
+        if root.msg-menu-open: Rectangle {
+            width: parent.width; height: parent.height; background: #00000066;
+            TouchArea { clicked => { root.msg-menu-open = false; } }
+            Rectangle {
+                x: 20px; y: parent.height - tmmcol.preferred-height - 34px;
+                width: parent.width - 40px; height: tmmcol.preferred-height + 20px;
+                border-radius: 22px; background: Theme.surface;
+                TouchArea { }
+                tmmcol := VerticalLayout {
+                    x: 8px; y: 10px; width: parent.width - 16px; spacing: 2px;
+                    Text {
+                        text: root.sel-msg-sender + ": " + root.sel-msg-text;
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+                        overflow: elide; height: 24px; vertical-alignment: center;
+                    }
+                    MenuRow {
+                        icon: Icons.reply; label: "Balas Pesan (Reply)"; tint: root.tg-blue;
+                        clicked => {
+                            root.msg-menu-open = false;
+                            TgG.set-reply(root.sel-msg-id, root.sel-msg-sender, root.sel-msg-text);
+                        }
+                    }
+                    if root.sel-msg-can-dl: MenuRow {
+                        icon: Icons.download; label: "Unduh Media";
+                        clicked => { root.msg-menu-open = false; TgG.download-media(root.sel-msg-id); }
+                    }
+                    if root.sel-msg-out: MenuRow {
+                        icon: Icons.trash; label: "Hapus untuk Semua"; tint: Theme.error;
+                        clicked => { root.msg-menu-open = false; TgG.delete-msg(root.sel-msg-id, true); }
+                    }
+                    MenuRow {
+                        icon: Icons.trash; label: "Hapus untuk Saya"; tint: Theme.error;
+                        clicked => { root.msg-menu-open = false; TgG.delete-msg(root.sel-msg-id, false); }
+                    }
+                }
+            }
+        }
+
+        // Full-Screen Photo Viewer Overlay
+        if TgG.viewer-open: Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: #000000f0;
+            TouchArea { }
+
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 52px; background: #00000088;
+                RoundButton { x: 6px; y: 6px; icon: Icons.close; tint: #ffffff; clicked => { TgG.viewer-open = false; } }
+                Text {
+                    x: 52px; y: 0; height: 52px; vertical-alignment: center;
+                    text: TgG.viewer-loading ? "Memuat HD…" : "Foto Telegram";
+                    color: #ffffff; font-family: Theme.body; font-size: 15px; font-weight: 600;
+                }
+                Rectangle {
+                    x: parent.width - 102px; y: 9px; width: 92px; height: 34px; border-radius: 17px;
+                    background: tsvta.pressed ? root.tg-blue.darker(0.15) : root.tg-blue;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 4px; alignment: center;
+                        Icon { d: Icons.download; size: 15px; y: 9px; tint: #ffffff; }
+                        Text { text: "Simpan"; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    }
+                    tsvta := TouchArea { clicked => { TgG.save-viewer-photo(); } }
+                }
+            }
+
+            if TgG.viewer-has-img: Image {
+                x: 6px; y: 56px; width: parent.width - 12px; height: parent.height - 124px;
+                source: TgG.viewer-img; image-fit: contain;
+            }
+            if TgG.viewer-loading: Rectangle {
+                x: (parent.width - 52px) / 2; y: (parent.height - 52px) / 2;
+                width: 52px; height: 52px; border-radius: 26px; background: #000000aa;
+                CheipLoader { x: 10px; y: 10px; size: 32px; }
+            }
+            if !TgG.viewer-has-img && !TgG.viewer-loading: Text {
+                x: 24px; y: (parent.height - 40px) / 2; width: parent.width - 48px;
+                horizontal-alignment: center; wrap: word-wrap;
+                text: "Foto belum tersedia di perangkat ini.";
+                color: #ffffffbb; font-family: Theme.body; font-size: 14px;
+            }
+
+            if TgG.viewer-caption != "" && TgG.viewer-caption != "[Foto]" && TgG.viewer-caption != "[Stiker]": Rectangle {
+                x: 0; y: parent.height - 64px; width: parent.width; height: 64px; background: #00000099;
+                Text {
+                    x: 16px; y: 8px; width: parent.width - 32px; height: 48px;
+                    text: TgG.viewer-caption; color: #ffffff;
+                    font-family: Theme.body; font-size: 13.5px; wrap: word-wrap; overflow: elide;
                 }
             }
         }

@@ -688,7 +688,16 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
                 // starting before any guard ran (03/12): off until they are
                 // made safe, with the reason
                 off("Graphics overclock", "Not safe on this phone yet: it could stop it from starting"),
-                off("Deep sleep", "Not safe on this phone yet: it could stop it from starting"),
+                if !st.live || std::fs::read_to_string("/sys/power/state").map(|x| x.contains("mem")).unwrap_or(false) {
+                    let ds_on = if st.live {
+                        std::path::Path::new("/var/lib/cheip/deepsleep").exists()
+                    } else {
+                        pb(st, "deepsleep", true)
+                    };
+                    sw("x:deepsleep", "Deep sleep", "Tidur hemat baterai saat layar mati (1 core CPU + suspend otomatis)", ds_on)
+                } else {
+                    off("Deep sleep", "Not supported on this kernel")
+                },
                 val("", "Processor", &sysg.get_cpu_clock()),
                 val("", "Cores", &sysg.get_cores()),
                 val("", "Graphics", &sysg.get_gpu_clock()),
@@ -1312,7 +1321,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 if live {
                     busy_while("x:deepsleep", move || { crate::system::helper(&["deepsleep", if on { "on" } else { "off" }]); });
                 }
-                toast(&ui, if on { "Deep sleep on from the next restart" } else { "Deep sleep off from the next restart" });
+                toast(&ui, if on { "Deep sleep aktif saat layar mati" } else { "Deep sleep dimatikan" });
             }
         } else if key == "x:gpuoc" {
             // Graphics overclock: in the device tree, used from the next
