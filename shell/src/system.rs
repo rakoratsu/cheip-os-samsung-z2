@@ -1181,11 +1181,20 @@ pub fn wifi_autoconnect() {
     }
 }
 
-/// A fresh scan only while not connected: the Lumia firmware cannot scan
-/// off channel while associated (that hung the whole phone), so when
-/// connected the list is NetworkManager's last one
+fn wifi_is_wcn36xx() -> bool {
+    class_dirs("net").iter().any(|d| {
+        (d.join("wireless").exists() || d.join("phy80211").exists())
+            && std::fs::read_link(d.join("device/driver"))
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().contains("wcn36xx")))
+                .unwrap_or(false)
+    })
+}
+
+/// A fresh scan while disconnected, and also while connected except on Lumia
+/// wcn36xx firmware (which hung when scanning off-channel while associated)
 pub fn wifi_scan() -> Vec<WifiNet> {
-    let rescan = if wifi_connected() { "no" } else { "yes" };
+    let rescan = if wifi_connected() && wifi_is_wcn36xx() { "no" } else { "yes" };
     Command::new("nmcli")
         .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list", "--rescan", rescan])
         .output()
@@ -1195,8 +1204,20 @@ pub fn wifi_scan() -> Vec<WifiNet> {
 
 pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     if password.is_empty() {
-        let out = Command::new("nmcli").args(["dev", "wifi", "connect", ssid]).output().map_err(|_| "NetworkManager not available".to_string())?;
-        return if out.status.success() { Ok(()) } else { Err("Connection failed".into()) };
+        let up = Command::new("nmcli").args(["--wait", "25", "connection", "up", "id", ssid]).output();
+        if let Ok(o) = up {
+            if o.status.success() {
+                return Ok(());
+            }
+        }
+        let out = Command::new("nmcli").args(["--wait", "30", "dev", "wifi", "connect", ssid]).output().map_err(|_| "NetworkManager not available".to_string())?;
+        if out.status.success() {
+            let _ = Command::new("nmcli")
+                .args(["connection", "modify", "id", ssid, "ipv6.method", "disabled", "ipv4.dns", "1.1.1.1 8.8.8.8", "ipv4.ignore-auto-dns", "no", "connection.autoconnect-retries", "0"])
+                .output();
+            return Ok(());
+        }
+        return Err("Connection failed".into());
     }
     // The password never goes on a command line (every process can read
     // those in /proc): a keyfile only root can read, loaded by NetworkManager
@@ -1209,7 +1230,7 @@ pub fn wifi_connect(ssid: &str, password: &str) -> Result<(), String> {
     let psk: String = password.chars().filter(|c| *c != '\n' && *c != '\r').collect();
     let file = format!("/etc/NetworkManager/system-connections/cheip-{uuid}.nmconnection");
     let body = format!(
-        "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n",
+        "[connection]\nid={}\nuuid={uuid}\ntype=wifi\nautoconnect=true\nautoconnect-retries=0\n\n[wifi]\nmode=infrastructure\nssid={bytes}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\ndns=1.1.1.1;8.8.8.8;\nignore-auto-dns=false\nmethod=auto\n\n[ipv6]\nmethod=disabled\n",
         ssid.replace(['\n', '\r'], " ")
     );
     {

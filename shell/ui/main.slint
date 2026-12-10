@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG } from "data.slint";
+import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG, TubeG, TubeRow, TubeColRow, ChatListRow, ChatMsgRow, WaG, TgG } from "data.slint";
 import { LockScreen, HomeScreen, ControlsPanel, SwitcherScreen } from "screens.slint";
 import { CalendarApp, NotesApp, CameraApp, WlView } from "apps.slint";
 import { PhoneApp, CallOverlay } from "phone.slint";
@@ -14,6 +14,8 @@ import { TwentyApp, TowerApp } from "games.slint";
 import { WeatherApp } from "weather.slint";
 import { MailApp } from "mail.slint";
 import { MusicApp, RadioApp } from "audio.slint";
+import { TubeApp } from "tube.slint";
+import { WhatsAppApp, TelegramApp } from "chatapps.slint";
 import { SettingsApp } from "settings.slint";
 import { ClockApp, AlarmOverlay, CityPicker } from "clock.slint";
 import { CalculatorApp } from "calculator.slint";
@@ -24,7 +26,7 @@ import { Keyboard, Kbd } from "keyboard.slint";
 import { PickSheet } from "picker.slint";
 import { SimPinScreen } from "sim.slint";
 
-export { SimG, Pick, PickEntry, StoreG, StoreItem, WlLayer, DetoxG, DetoxItem, WebG, WebTab, Games, TileCell, TowerBlock, Weather, WxHour, WxDay, WxPlace, Audio, Music, Radio, MediaRow, AppOpts, OptRow, MailG, MailRow, MailBox, MailAtt } from "data.slint";
+export { SimG, Pick, PickEntry, StoreG, StoreItem, WlLayer, DetoxG, DetoxItem, WebG, WebTab, Games, TileCell, TowerBlock, Weather, WxHour, WxDay, WxPlace, Audio, Music, Radio, MediaRow, AppOpts, OptRow, MailG, MailRow, MailBox, MailAtt, TubeG, TubeRow, TubeColRow, ChatListRow, ChatMsgRow, WaG, TgG } from "data.slint";
 export { Setup, Calc, Kbd, Theme, Icons, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch }
 
 // System log: what the phone is doing (cores, clock, charger, USB, network, input)
@@ -124,7 +126,7 @@ export component AppWindow inherits Window {
     // clock and battery updates cost almost nothing (0.6.0 kept redrawing
     // the whole interface behind it: battery drain while locked)
     property <bool> awake: !Shell.screen-off;
-    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail";
+    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail" || Shell.app-id == "tube" || Shell.app-id == "wa" || Shell.app-id == "tg";
 
     // Avanzamento del gesto di chiusura (0 = app intera, 1 = scheda piccola)
     property <float> drag-p: min(1, max(0, Shell.close-drag / 420px));
@@ -337,6 +339,9 @@ export component AppWindow inherits Window {
             if Shell.app-id == "mail": MailApp { }
             if Shell.app-id == "music": MusicApp { }
             if Shell.app-id == "radio": RadioApp { }
+            if Shell.app-id == "tube": TubeApp { }
+            if Shell.app-id == "wa": WhatsAppApp { }
+            if Shell.app-id == "tg": TelegramApp { }
             if Shell.app-id == "calendar": CalendarApp { }
             if Shell.app-id == "notes": NotesApp { }
             if Shell.app-id == "camera": CameraApp { }
@@ -419,7 +424,12 @@ export component AppWindow inherits Window {
             if (Shell.app-id == "messages" && Msg.open-number != "") { Msg.close-thread(); return; }
             if (Shell.app-id == "store" && StoreG.detail-open) { StoreG.detail-open = false; return; }
             if (Shell.app-id == "browser" && (WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.editing = false; WebG.tabs-open = false; WebG.menu-open = false; return; }
-            if ((Shell.app-id == "music" || Shell.app-id == "radio") && Audio.full) { Audio.full = false; return; }
+            if ((Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "tube") && Audio.full) { Audio.full = false; return; }
+            if (Shell.app-id == "tube" && TubeG.pick-open) { TubeG.pick-open = false; return; }
+            if (Shell.app-id == "tube" && TubeG.open-col-id != "") { TubeG.close-col(); return; }
+            if (Shell.app-id == "wa" && WaG.viewer-open) { WaG.viewer-open = false; return; }
+            if (Shell.app-id == "wa" && WaG.open-chat-id != "") { WaG.close-chat(); return; }
+            if (Shell.app-id == "tg" && TgG.open-chat-id != "") { TgG.close-chat(); return; }
             if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
             if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
             if (Shell.app-id == "mail" && MailG.composing) { MailG.composing = false; return; }

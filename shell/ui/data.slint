@@ -1127,3 +1127,218 @@ export global SimG {
     callback submit-puk(string, string);
     callback skip();
 }
+
+// CheipTube: native Audio-First YouTube player + Offline downloads + Collections (Koleksi)
+export struct TubeRow {
+    vid: string,
+    title: string,
+    channel: string,
+    dur: string,
+    thumb: image,
+    has-thumb: bool,
+    offline: bool,
+    downloading: bool,
+    playing: bool,
+}
+
+export struct TubeColRow {
+    id: string,
+    name: string,
+    count: int,
+    offline-count: int,
+    has-item: bool, // used inside the "Tambah ke Koleksi" picker sheet
+}
+
+export global TubeG {
+    // 0 = Cari, 1 = Offline, 2 = Koleksi, 3 = Riwayat
+    in-out property <int> tab: 0;
+    in-out property <int> cat: 0;
+    in-out property <string> query: "";
+    in property <bool> loading: false;
+    in property <string> error: "";
+    in property <string> offline-summary: "";
+    in property <[TubeRow]> feed;
+    in property <[TubeRow]> offline-list;
+    in property <[TubeRow]> history;
+
+    // Collections (Koleksi)
+    in property <[TubeColRow]> collections;
+    in-out property <string> open-col-id: "";
+    in property <string> open-col-name: "";
+    in property <[TubeRow]> col-items;
+
+    // Add-to-Koleksi picker sheet
+    in-out property <bool> pick-open: false;
+    in property <string> pick-vid: "";
+    in property <string> pick-title: "";
+
+    // Current audio playback state (synced with Audio global)
+    in property <string> cur-vid: "";
+    in property <string> cur-title: "";
+    in property <string> cur-channel: "";
+    in property <bool> cur-offline: false;
+    in property <bool> cur-resolving: false;
+    in property <string> speed: "1x";
+    in-out property <bool> loop-on: false;
+    in-out property <bool> auto-next: true;
+
+    callback init-tab();
+    callback load-cat(int);
+    callback search(string);
+    // Play audio immediately (source: "feed" | "offline" | "col" | "history")
+    callback play-item(string, int);
+    callback play-all-offline(bool); // shuffle
+    callback play-collection(string, bool); // col_id, shuffle
+    callback download-item(string, string, string, string); // vid, title, channel, dur
+    callback delete-offline(string);
+    callback download-collection(string);
+    callback open-col(string);
+    callback close-col();
+    callback create-col(string);
+    callback delete-col(string);
+    callback open-picker(string, string, string, string); // vid, title, channel, dur
+    callback toggle-in-col(string); // col_id
+    callback remove-from-col(string, string); // col_id, vid
+    callback cycle-speed();
+    callback skip(int);
+    callback clear-history();
+}
+
+// Native Chat apps: WhatsApp (whatsmeow) & Telegram (gotd/td)
+export struct ChatListRow {
+    id: string,
+    name: string,
+    initial: string,
+    last: string,
+    when: string,
+    unread: int,
+    is-group: bool,
+    muted: bool,
+    pinned: bool,
+    archived: bool,
+    typing: string,
+    avatar: image,
+    has-avatar: bool,
+}
+
+export struct ChatMsgRow {
+    id: string,
+    sender: string,
+    sender-jid: string,
+    text: string,
+    when: string,
+    out: bool,
+    media-type: string,
+    media-path: string,
+    thumb-path: string,
+    can-download: bool,
+    img: image,
+    has-img: bool,
+    quote-sender: string,
+    quote-text: string,
+    status: int,
+    reactions: string,
+    deleted: bool,
+}
+
+export global WaG {
+    // "offline" | "logged_out" | "qr" | "pairing" | "connecting" | "ready"
+    in property <string> state: "connecting";
+    in property <string> self-name: "";
+    in property <string> self-id: "";
+    in property <string> pair-code: "";
+    in property <image> qr-img;
+    in property <bool> has-qr: false;
+    in property <string> error: "";
+    in property <bool> busy: false;
+    in property <int> unread-total: 0;
+    in property <int> archived-count: 0;
+
+    // "all" | "unread" | "groups" | "archived"
+    in-out property <string> tab: "all";
+    in property <[ChatListRow]> chats;
+    in-out property <string> open-chat-id: "";
+    in property <string> open-chat-name: "";
+    in property <string> open-chat-initial: "";
+    in property <bool> open-chat-group: false;
+    in property <bool> open-chat-muted: false;
+    in property <bool> open-chat-pinned: false;
+    in property <bool> open-chat-archived: false;
+    in property <string> open-chat-typing: "";
+    in property <image> open-chat-avatar;
+    in property <bool> open-chat-has-avatar: false;
+    in property <[ChatMsgRow]> messages;
+    in property <int> scroll-seq: 0;
+    in-out property <string> query: "";
+
+    // Reply (quote) draft
+    in-out property <string> reply-id: "";
+    in-out property <string> reply-sender: "";
+    in-out property <string> reply-sender-jid: "";
+    in-out property <string> reply-text: "";
+
+    // Full-screen photo viewer
+    in-out property <bool> viewer-open: false;
+    in property <string> viewer-msg-id: "";
+    in property <string> viewer-path: "";
+    in property <string> viewer-caption: "";
+    in property <bool> viewer-is-thumb: false;
+    in property <bool> viewer-loading: false;
+    in property <image> viewer-img;
+    in property <bool> viewer-has-img: false;
+
+    callback refresh();
+    callback request-qr();
+    callback request-pair(string);
+    callback logout();
+    callback search(string);
+    callback set-tab(string);
+    callback open-chat(string, string, bool);
+    callback close-chat();
+    callback send(string);
+    callback pick-media(string);
+    callback new-chat(string);
+    callback play-voice(string);
+    callback toggle-mute(string, bool);
+    callback toggle-pin(string, bool);
+    callback toggle-archive(string, bool);
+    callback open-photo(string, string, string, string, bool);
+    callback download-media(string);
+    callback save-viewer-photo();
+    callback delete-msg(string, bool);
+    callback set-reply(string, string, string, string);
+    callback clear-reply();
+}
+
+export global TgG {
+    // "offline" | "need_config" | "logged_out" | "qr" | "need_code" | "need_password" | "connecting" | "ready"
+    in property <string> state: "connecting";
+    in property <string> self-name: "";
+    in property <string> self-id: "";
+    in property <image> qr-img;
+    in property <bool> has-qr: false;
+    in property <string> error: "";
+    in property <bool> busy: false;
+    in property <int> unread-total: 0;
+
+    in property <[ChatListRow]> chats;
+    in-out property <string> open-chat-id: "";
+    in property <string> open-chat-name: "";
+    in property <string> open-chat-initial: "";
+    in property <bool> open-chat-group: false;
+    in property <[ChatMsgRow]> messages;
+    in-out property <string> query: "";
+
+    callback refresh();
+    callback save-config(string, string);
+    callback request-qr();
+    callback submit-phone(string);
+    callback submit-code(string);
+    callback submit-password(string);
+    callback logout();
+    callback search(string);
+    callback open-chat(string, string, bool);
+    callback close-chat();
+    callback send(string);
+    callback new-chat(string);
+}

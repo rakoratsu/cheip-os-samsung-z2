@@ -1,0 +1,1156 @@
+// Native 60 FPS WhatsApp (whatsmeow) & Telegram (gotd/td) apps for Cheip OS.
+import { Theme } from "theme.slint";
+import { WaG, TgG, ChatListRow, ChatMsgRow } from "data.slint";
+import { Icon, Icons, StatusBar, RoundButton, Avatar, Field, CheipLoader } from "components.slint";
+
+component ChatAvatar inherits Rectangle {
+    in property <string> initial;
+    in property <int> hue: 0;
+    in property <length> size: 46px;
+    in property <image> photo;
+    in property <bool> has-photo: false;
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    clip: true;
+
+    if !root.has-photo: Avatar {
+        width: root.size; height: root.size;
+        initial: root.initial; size: root.size; hue: root.hue;
+    }
+    if root.has-photo: Image {
+        width: root.size; height: root.size;
+        source: root.photo; image-fit: cover;
+    }
+}
+
+component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> accent: #16a34a;
+    callback clicked();
+
+    height: 30px;
+    width: txt.preferred-width + 24px;
+    border-radius: 15px;
+    background: root.active ? root.accent : (ta.pressed ? Theme.container-highest : Theme.container-high);
+
+    txt := Text {
+        text: root.label;
+        color: root.active ? #ffffff : Theme.on-surface;
+        font-family: Theme.body; font-size: 12px; font-weight: root.active ? 700 : 500;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component ChatListItem inherits Rectangle {
+    in property <ChatListRow> c;
+    in property <int> hue;
+    in property <color> accent;
+    callback open();
+    property <bool> unread: root.c.unread > 0;
+
+    height: 74px;
+    border-radius: 16px;
+    background: ta.pressed ? Theme.container-highest : (root.unread && !root.c.muted ? Theme.container-high.brighter(0.08) : Theme.container-high);
+
+    ChatAvatar {
+        x: 12px; y: 14px; size: 46px; hue: root.hue;
+        initial: root.c.initial; photo: root.c.avatar; has-photo: root.c.has-avatar;
+    }
+
+    // Time + optional pin icon on top right
+    wt := Text {
+        x: root.width - self.width - 14px; y: 14px;
+        text: root.c.when;
+        color: root.unread && !root.c.muted ? root.accent : Theme.on-surface-variant;
+        font-family: Theme.body; font-size: 11px; font-weight: root.unread ? 700 : 400;
+    }
+    if root.c.pinned: Icon {
+        x: root.width - wt.width - 34px; y: 14px;
+        d: Icons.pin-f; size: 14px; tint: Theme.on-surface-variant;
+    }
+
+    // Chat name
+    Text {
+        x: 68px; y: 13px;
+        width: root.width - 68px - wt.width - (root.c.pinned ? 40px : 22px);
+        text: root.c.name; overflow: elide;
+        color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: root.unread ? 700 : 600;
+    }
+
+    // Last message or live typing indicator
+    Text {
+        x: 68px; y: 38px;
+        width: root.width - 68px - (root.unread ? 54px : 16px) - (root.c.muted ? 22px : 0px);
+        text: root.c.typing != "" ? root.c.typing : (root.c.last != "" ? root.c.last : "Mulai percakapan");
+        overflow: elide;
+        color: root.c.typing != "" ? root.accent : (root.unread && !root.c.muted ? Theme.on-surface : Theme.on-surface-variant);
+        font-family: Theme.body; font-size: 13px; font-weight: root.c.typing != "" || (root.unread && !root.c.muted) ? 600 : 400;
+    }
+
+    // Muted bell-off icon
+    if root.c.muted: Icon {
+        x: root.width - (root.unread ? 42px : 14px) - 16px; y: 40px;
+        d: Icons.bell-off; size: 15px; tint: Theme.on-surface-variant;
+    }
+
+    // Unread count pill (green normal, subtle gray when muted — just like WhatsApp)
+    if root.unread: Rectangle {
+        x: root.width - 14px - self.width; y: 38px;
+        height: 20px; width: max(20px, uc.preferred-width + 10px); border-radius: 10px;
+        background: root.c.muted ? Theme.outline : root.accent;
+        uc := Text {
+            text: root.c.unread > 99 ? "99+" : root.c.unread;
+            color: #ffffff; font-family: Theme.body; font-size: 10.5px; font-weight: 700;
+        }
+    }
+    ta := TouchArea { clicked => { root.open(); } }
+}
+
+component ChatBubbleRow inherits Rectangle {
+    in property <ChatMsgRow> m;
+    in property <bool> show-sender: false;
+    in property <color> out-bg;
+    in property <bool> interactive: true;
+    callback play-voice(string);
+    callback tap-photo();
+    callback tap-download();
+    callback tap-menu();
+
+    height: bub.height + (root.m.reactions != "" ? 24px : 8px);
+
+    bub := Rectangle {
+        property <length> max-w: root.width * 0.80;
+        width: min(self.max-w, max(108px, col.preferred-width + 22px));
+        height: col.preferred-height + 16px;
+        x: root.m.out ? root.width - self.width - 12px : 12px;
+        y: 4px;
+        border-radius: 16px;
+        background: bta.pressed
+            ? (root.m.out ? root.out-bg.brighter(0.12) : Theme.container-highest)
+            : (root.m.out ? root.out-bg : Theme.container-high);
+
+        bta := TouchArea {
+            enabled: root.interactive && !root.m.deleted;
+            clicked => { root.tap-menu(); }
+        }
+
+        col := VerticalLayout {
+            x: 11px; y: 8px;
+            width: parent.width - 22px;
+            spacing: 4px;
+
+            // Group sender name
+            if root.show-sender && !root.m.out && root.m.sender != "": Text {
+                text: root.m.sender;
+                color: Theme.primary;
+                font-family: Theme.body; font-size: 11.5px; font-weight: 700;
+                overflow: elide;
+            }
+
+            // Quoted reply preview inside bubble
+            if root.m.quote-text != "" && !root.m.deleted: Rectangle {
+                height: qcol.preferred-height + 10px;
+                border-radius: 8px;
+                background: root.m.out ? #00000038 : Theme.surface.with-alpha(0.65);
+                Rectangle {
+                    x: 0; y: 0; width: 3.5px; height: parent.height;
+                    border-radius: 2px; background: #22c55e;
+                }
+                qcol := VerticalLayout {
+                    x: 9px; y: 5px; width: parent.width - 14px; spacing: 1px;
+                    if root.m.quote-sender != "": Text {
+                        text: root.m.quote-sender;
+                        color: #4ade80; font-family: Theme.body; font-size: 11px; font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.m.quote-text;
+                        color: root.m.out ? #ffffffcc : Theme.on-surface-variant;
+                        font-family: Theme.body; font-size: 11.5px; overflow: elide;
+                    }
+                }
+            }
+
+            // Inline Image / Sticker / Video Thumbnail (tap -> Full-Screen Photo Viewer!)
+            if root.m.has-img && !root.m.deleted: Rectangle {
+                height: root.m.media-type == "sticker" ? 132px : 176px;
+                preferred-width: min(bub.max-w - 22px, root.m.media-type == "sticker" ? 132px : 230px);
+                border-radius: 11px;
+                clip: true;
+                background: root.m.media-type == "sticker" ? transparent : #00000033;
+
+                Image {
+                    width: parent.width; height: parent.height;
+                    source: root.m.img;
+                    image-fit: root.m.media-type == "sticker" ? contain : cover;
+                }
+                // Badge if full-res not yet downloaded or video
+                if root.m.media-path == "" && root.m.can-download: Rectangle {
+                    x: 8px; y: parent.height - 28px;
+                    width: 112px; height: 22px; border-radius: 11px; background: #000000aa;
+                    HorizontalLayout {
+                        padding-left: 8px; padding-right: 8px; spacing: 4px; alignment: center;
+                        Icon { d: Icons.download; size: 12px; y: 5px; tint: #ffffff; }
+                        Text { text: "Lihat HD"; color: #ffffff; font-family: Theme.body; font-size: 10.5px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+                TouchArea {
+                    clicked => {
+                        if (root.m.media-type == "video") {
+                            root.tap-download();
+                        } else {
+                            root.tap-photo();
+                        }
+                    }
+                }
+            }
+
+            // Undownloaded photo/sticker/video/file button (when no thumbnail cached)
+            if !root.m.has-img && !root.m.deleted && (root.m.media-type == "image" || root.m.media-type == "sticker" || root.m.media-type == "video" || root.m.media-type == "file"): Rectangle {
+                height: 36px; border-radius: 12px;
+                background: root.m.out ? #00000033 : Theme.surface.with-alpha(0.6);
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 8px; alignment: start;
+                    Icon {
+                        d: root.m.media-type == "image" || root.m.media-type == "sticker" ? Icons.picture
+                           : (root.m.media-type == "video" ? Icons.video : Icons.doc);
+                        size: 17px; y: 9px;
+                        tint: root.m.out ? #ffffff : Theme.primary;
+                    }
+                    Text {
+                        text: root.m.media-path != "" ? "Media tersimpan (Tap lihat)"
+                            : (root.m.can-download ? "Tap untuk unduh media" : "Media lama (hanya di HP utama)");
+                        color: root.m.out ? #ffffffdd : Theme.on-surface;
+                        font-family: Theme.body; font-size: 12px; font-weight: 600; vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                TouchArea {
+                    clicked => {
+                        if (root.m.media-type == "image" || root.m.media-type == "sticker") {
+                            if (root.m.media-path != "" || root.m.can-download) {
+                                root.tap-photo();
+                            }
+                        } else if (root.m.can-download) {
+                            root.tap-download();
+                        }
+                    }
+                }
+            }
+
+            // Voice Note pill (play or auto-download)
+            if root.m.media-type == "audio" && !root.m.deleted: Rectangle {
+                height: 36px; border-radius: 18px;
+                background: root.m.out ? #00000038 : Theme.primary-container;
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 12px; spacing: 6px; alignment: start;
+                    Icon {
+                        d: root.m.media-path != "" ? Icons.play-f : Icons.download;
+                        size: 16px; y: 10px;
+                        tint: root.m.out ? #ffffff : Theme.on-primary-container;
+                    }
+                    Text {
+                        text: root.m.media-path != "" ? "Putar Voice Note"
+                            : (root.m.can-download ? "Unduh Voice Note" : "Voice Note (di HP utama)");
+                        color: root.m.out ? #ffffff : Theme.on-primary-container;
+                        font-family: Theme.body; font-size: 12px; font-weight: 600; vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    clicked => {
+                        if (root.m.media-path != "") {
+                            root.play-voice(root.m.media-path);
+                        } else if (root.m.can-download) {
+                            root.tap-download();
+                        }
+                    }
+                }
+            }
+
+            // Message text (hide redundant "[Foto]" when photo itself is shown cleanly)
+            if !(root.m.has-img && (root.m.text == "[Foto]" || root.m.text == "[Stiker]")): Text {
+                text: root.m.text;
+                color: root.m.deleted
+                    ? (root.m.out ? #ffffff88 : Theme.on-surface-variant)
+                    : (root.m.out ? #ffffff : Theme.on-surface);
+                font-family: Theme.body; font-size: 14px;
+                font-italic: root.m.deleted;
+                wrap: word-wrap;
+            }
+
+            // Footer: timestamp + WhatsApp checkmarks (✓ / ✓✓ / ✓✓ biru)
+            HorizontalLayout {
+                alignment: end; spacing: 4px;
+                Text {
+                    text: root.m.when;
+                    color: root.m.out ? #ffffffaa : Theme.on-surface-variant;
+                    font-family: Theme.body; font-size: 10px;
+                }
+                if root.m.out && !root.m.deleted && root.m.status > 0: Text {
+                    text: root.m.status >= 2 ? "✓✓" : "✓";
+                    color: root.m.status >= 3 ? #38bdf8 : #ffffffbb;
+                    font-family: Theme.body; font-size: 10.5px; font-weight: 700;
+                }
+            }
+        }
+    }
+
+    // Emoji reactions pill under bubble
+    if root.m.reactions != "" && !root.m.deleted: Rectangle {
+        x: root.m.out ? root.width - self.width - 18px : 18px;
+        y: bub.y + bub.height - 6px;
+        height: 20px; width: rx.preferred-width + 12px; border-radius: 10px;
+        background: Theme.container-highest;
+        border-width: 1px; border-color: Theme.outline-variant;
+        rx := Text {
+            text: root.m.reactions;
+            color: Theme.on-surface; font-family: Theme.body; font-size: 11px;
+        }
+    }
+}
+
+component BigBtn inherits Rectangle {
+    in property <string> label;
+    in property <color> bg: Theme.primary;
+    in property <color> fg: #ffffff;
+    callback clicked();
+    height: 44px;
+    border-radius: 22px;
+    background: ta.pressed ? root.bg.darker(0.15) : root.bg;
+    Text {
+        text: root.label; color: root.fg;
+        font-family: Theme.body; font-size: 14px; font-weight: 700;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <color> tint: Theme.on-surface;
+    callback clicked();
+    height: 46px;
+    border-radius: 12px;
+    background: ta.pressed ? Theme.container-highest : transparent;
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 14px; spacing: 12px; alignment: start;
+        Icon { d: root.icon; size: 20px; y: 13px; tint: root.tint; }
+        Text {
+            text: root.label; color: root.tint;
+            font-family: Theme.body; font-size: 14.5px; font-weight: 500; vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// ================================================================ WhatsApp Native (whatsmeow)
+
+export component WhatsAppApp inherits Rectangle {
+    background: Theme.surface;
+    init => { WaG.refresh(); }
+
+    property <color> wa-green: #16a34a;
+    property <color> wa-bubble: #14532d;
+    property <string> phone-in: "";
+    property <string> draft: "";
+    property <string> new-target: "";
+    property <bool> searching: false;
+    property <bool> adding: false;
+    property <bool> confirm-out: false;
+    property <bool> chat-menu-open: false;
+
+    // Selected message for Reply / Delete action sheet
+    property <bool> msg-menu-open: false;
+    property <string> sel-msg-id: "";
+    property <string> sel-msg-sender: "";
+    property <string> sel-msg-sender-jid: "";
+    property <string> sel-msg-text: "";
+    property <bool> sel-msg-out: false;
+    property <bool> sel-msg-can-dl: false;
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // ---------------- Pairing / Login Screen ----------------
+    if WaG.state != "ready" && WaG.open-chat-id == "": Flickable {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
+        content-height: lcol.preferred-height + 36px;
+
+        lcol := VerticalLayout {
+            width: parent.width;
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px; alignment: start;
+                Rectangle {
+                    width: 40px; height: 40px; border-radius: 12px; background: root.wa-green;
+                    Icon { d: Icons.message-f; size: 22px; tint: #ffffff; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "WhatsApp Native"; color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 600; }
+                    Text { text: "Ringan ~18 MB RAM (whatsmeow)"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+                }
+            }
+
+            if WaG.error != "": Rectangle {
+                height: errt.preferred-height + 16px; border-radius: 14px; background: Theme.error-container;
+                errt := Text {
+                    x: 12px; y: 8px; width: parent.width - 24px;
+                    text: WaG.error; color: Theme.on-error-container;
+                    font-family: Theme.body; font-size: 12.5px; wrap: word-wrap;
+                }
+            }
+
+            if WaG.busy || WaG.state == "connecting": HorizontalLayout {
+                alignment: center; spacing: 10px;
+                CheipLoader { size: 32px; }
+                Text { text: "Menghubungkan WhatsApp…"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px; vertical-alignment: center; }
+            }
+
+            Rectangle {
+                height: pcard.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                pcard := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Cara 1: Tautkan dengan Nomor HP"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Text {
+                        text: "Masukkan nomor WhatsApp Anda (contoh: 0812xxxx), lalu masukkan kode 8 digit di WhatsApp HP utama → Perangkat Tertaut → Tautkan dengan nomor telepon.";
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; wrap: word-wrap;
+                    }
+                    Field {
+                        height: 44px; text <=> root.phone-in;
+                        placeholder: "Nomor HP (contoh: 08123456789)";
+                        accepted(t) => { WaG.request-pair(t); }
+                    }
+                    BigBtn {
+                        label: "Minta Kode 8 Digit"; bg: root.wa-green;
+                        clicked => { WaG.request-pair(root.phone-in); }
+                    }
+                    if WaG.pair-code != "": Rectangle {
+                        height: 62px; border-radius: 14px; background: Theme.surface;
+                        VerticalLayout {
+                            alignment: center; spacing: 2px;
+                            Text { text: "KODE TAUTAN WHATSAPP"; horizontal-alignment: center; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 10.5px; font-weight: 700; }
+                            Text { text: WaG.pair-code; horizontal-alignment: center; color: root.wa-green; font-family: Theme.display; font-size: 26px; font-weight: 700; }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: qcard.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                qcard := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Cara 2: Scan QR Code"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    BigBtn {
+                        label: WaG.has-qr ? "Muat Ulang QR Code" : "Tampilkan QR Code";
+                        bg: Theme.secondary-container; fg: Theme.on-secondary-container;
+                        clicked => { WaG.request-qr(); }
+                    }
+                    if WaG.has-qr: HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 224px; height: 224px; border-radius: 14px; background: #ffffff;
+                            Image { x: 10px; y: 10px; width: 204px; height: 204px; source: WaG.qr-img; image-fit: contain; }
+                        }
+                    }
+                }
+            }
+
+            BigBtn {
+                label: "Cek Status / Refresh";
+                bg: Theme.container-high; fg: Theme.on-surface;
+                clicked => { WaG.refresh(); }
+            }
+        }
+    }
+
+    // ---------------- Chat List Screen ----------------
+    if WaG.state == "ready" && WaG.open-chat-id == "": Rectangle {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
+
+        if !root.searching && !root.adding: Rectangle {
+            x: 14px; y: 10px; width: 30px; height: 30px; border-radius: 9px; background: root.wa-green;
+            Icon { d: Icons.message-f; size: 17px; tint: #ffffff; }
+        }
+        if !root.searching && !root.adding: Text {
+            x: 50px; y: 10px; width: parent.width - 214px; height: 30px; vertical-alignment: center;
+            text: "WhatsApp"; overflow: elide;
+            color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 600;
+        }
+        if !root.searching && !root.adding: HorizontalLayout {
+            x: parent.width - 160px; y: 6px; width: 152px; spacing: 0px;
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.search; clicked => { root.searching = true; } }
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.plus; clicked => { root.adding = true; root.new-target = ""; } }
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.refresh; clicked => { WaG.refresh(); } }
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.power; tint: Theme.error; clicked => { root.confirm-out = true; } }
+        }
+
+        // Search bar
+        if root.searching: Rectangle {
+            x: 12px; y: 6px; width: parent.width - 24px; height: 42px;
+            RoundButton { x: 0; y: 2px; icon: Icons.back; clicked => { root.searching = false; WaG.search(""); } }
+            Field {
+                x: 42px; y: 0; width: parent.width - 42px; height: 42px;
+                placeholder: "Cari chat WhatsApp…";
+                accepted(t) => { WaG.search(t); }
+            }
+        }
+
+        // New chat by phone number
+        if root.adding: Rectangle {
+            x: 12px; y: 6px; width: parent.width - 24px; height: 42px;
+            RoundButton { x: 0; y: 2px; icon: Icons.back; clicked => { root.adding = false; } }
+            Field {
+                x: 42px; y: 0; width: parent.width - 116px; height: 42px;
+                text <=> root.new-target;
+                placeholder: "Nomor WA (0812…)";
+                accepted(t) => { root.adding = false; WaG.new-chat(t); }
+            }
+            Rectangle {
+                x: parent.width - 68px; y: 3px; width: 68px; height: 36px; border-radius: 18px; background: root.wa-green;
+                Text { text: "Chat"; color: #ffffff; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
+                TouchArea { clicked => { root.adding = false; WaG.new-chat(root.new-target); } }
+            }
+        }
+
+        // WhatsApp filter chips: Semua · Belum Dibaca · Grup · Arsip
+        Flickable {
+            x: 12px; y: 52px; width: parent.width - 24px; height: 36px;
+            content-width: chips.preferred-width + 8px;
+            chips := HorizontalLayout {
+                spacing: 8px; alignment: start;
+                FilterChip {
+                    label: "Semua"; active: WaG.tab == "all"; accent: root.wa-green;
+                    clicked => { WaG.set-tab("all"); }
+                }
+                FilterChip {
+                    label: WaG.unread-total > 0 ? "Belum Dibaca (" + WaG.unread-total + ")" : "Belum Dibaca";
+                    active: WaG.tab == "unread"; accent: root.wa-green;
+                    clicked => { WaG.set-tab("unread"); }
+                }
+                FilterChip {
+                    label: "Grup"; active: WaG.tab == "groups"; accent: root.wa-green;
+                    clicked => { WaG.set-tab("groups"); }
+                }
+                FilterChip {
+                    label: WaG.archived-count > 0 ? "Arsip (" + WaG.archived-count + ")" : "Arsip";
+                    active: WaG.tab == "archived"; accent: root.wa-green;
+                    clicked => { WaG.set-tab("archived"); }
+                }
+            }
+        }
+
+        if WaG.chats.length == 0: Text {
+            x: 24px; y: 165px; width: parent.width - 48px;
+            horizontal-alignment: center; wrap: word-wrap;
+            text: WaG.tab == "archived" ? "Tidak ada chat diarsipkan."
+                : (WaG.tab == "unread" ? "Semua chat sudah terbaca!"
+                : "Tersambung! Chat terbaru muncul otomatis di sini.\nTap (+) untuk mulai chat baru.");
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
+        }
+
+        Flickable {
+            x: 12px; y: 92px; width: parent.width - 24px; height: parent.height - 96px;
+            content-height: WaG.chats.length * 80px + 16px;
+            for c[i] in WaG.chats: ChatListItem {
+                y: i * 80px; width: parent.width; c: c; hue: i; accent: root.wa-green;
+                open => {
+                    root.searching = false;
+                    root.chat-menu-open = false;
+                    root.msg-menu-open = false;
+                    WaG.open-chat(c.id, c.name, c.is-group);
+                }
+            }
+        }
+
+        // Logout confirm dialog
+        if root.confirm-out: Rectangle {
+            width: parent.width; height: parent.height; background: #00000077;
+            TouchArea { clicked => { root.confirm-out = false; } }
+            Rectangle {
+                x: 28px; y: (parent.height - 156px) / 2; width: parent.width - 56px; height: 156px;
+                border-radius: 22px; background: Theme.surface;
+                TouchArea { }
+                Text { x: 18px; y: 18px; text: "Keluar dari WhatsApp?"; color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 600; }
+                Text { x: 18px; y: 48px; width: parent.width - 36px; text: "Sesi perangkat tertaut di Z2 ini akan diputus."; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout {
+                    x: 18px; y: 98px; width: parent.width - 36px; spacing: 10px;
+                    BigBtn { horizontal-stretch: 1; label: "Batal"; bg: Theme.container-high; fg: Theme.on-surface; clicked => { root.confirm-out = false; } }
+                    BigBtn { horizontal-stretch: 1; label: "Keluar"; bg: Theme.error; fg: Theme.on-error; clicked => { root.confirm-out = false; WaG.logout(); } }
+                }
+            }
+        }
+    }
+
+    // ---------------- Chat Thread Screen ----------------
+    if WaG.open-chat-id != "": Rectangle {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
+        background: Theme.surface;
+
+        property <length> reply-h: WaG.reply-id != "" ? 50px : 0px;
+        property <int> scroll-trigger: WaG.scroll-seq;
+        changed scroll-trigger => {
+            wa-flick.content-y = min(0px, wa-flick.height - (mcol.preferred-height + 24px));
+        }
+
+        // Top bar
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 54px; background: Theme.container;
+            RoundButton { x: 4px; y: 7px; icon: Icons.back; clicked => { WaG.close-chat(); } }
+            ChatAvatar {
+                x: 46px; y: 9px; size: 36px; hue: 2;
+                initial: WaG.open-chat-initial;
+                photo: WaG.open-chat-avatar;
+                has-photo: WaG.open-chat-has-avatar;
+            }
+            VerticalLayout {
+                x: 90px; y: 6px; width: parent.width - 178px; height: 42px; alignment: center;
+                Text {
+                    text: WaG.open-chat-name;
+                    color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
+                    overflow: elide;
+                }
+                if WaG.open-chat-typing != "": Text {
+                    text: WaG.open-chat-typing;
+                    color: root.wa-green; font-family: Theme.body; font-size: 11px; font-weight: 600; overflow: elide;
+                }
+                if WaG.open-chat-typing == "" && (WaG.open-chat-group || WaG.open-chat-muted || WaG.open-chat-pinned): Text {
+                    text: (WaG.open-chat-group ? "Grup" : "Chat")
+                        + (WaG.open-chat-muted ? " · Dibisukan" : "")
+                        + (WaG.open-chat-pinned ? " · Disematkan" : "");
+                    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; overflow: elide;
+                }
+            }
+            // Quick 1-tap Mute/Unmute button right in chat header
+            RoundButton {
+                x: parent.width - 82px; y: 8px; size: 38px; icon-size: 20px;
+                icon: WaG.open-chat-muted ? Icons.bell-off-f : Icons.bell;
+                tint: WaG.open-chat-muted ? Theme.error : Theme.on-surface;
+                clicked => { WaG.toggle-mute(WaG.open-chat-id, !WaG.open-chat-muted); }
+            }
+            // More menu (Pin, Archive, Mute, Refresh)
+            RoundButton {
+                x: parent.width - 42px; y: 8px; size: 38px; icon-size: 20px; icon: Icons.more;
+                clicked => { root.chat-menu-open = !root.chat-menu-open; }
+            }
+        }
+
+        // Messages list with auto-scroll to bottom
+        wa-flick := Flickable {
+            x: 0; y: 54px; width: parent.width;
+            height: parent.height - 114px - parent.reply-h;
+            content-height: mcol.preferred-height + 24px;
+            content-y: min(0px, self.height - (mcol.preferred-height + 24px));
+
+            mcol := VerticalLayout {
+                width: parent.width;
+                padding-top: 8px; padding-bottom: 12px;
+                spacing: 3px;
+                for m in WaG.messages: ChatBubbleRow {
+                    width: parent.width; m: m; show-sender: WaG.open-chat-group; out-bg: root.wa-bubble;
+                    play-voice(p) => { WaG.play-voice(p); }
+                    tap-photo => { WaG.open-photo(m.id, m.media-path, m.thumb-path, m.text, m.can-download); }
+                    tap-download => { WaG.download-media(m.id); }
+                    tap-menu => {
+                        root.sel-msg-id = m.id;
+                        root.sel-msg-sender = m.out ? "Anda" : m.sender;
+                        root.sel-msg-sender-jid = m.sender-jid;
+                        root.sel-msg-text = m.text;
+                        root.sel-msg-out = m.out;
+                        root.sel-msg-can-dl = m.can-download && m.media-path == "";
+                        root.msg-menu-open = true;
+                    }
+                }
+            }
+        }
+
+        // Reply preview strip above composer
+        if WaG.reply-id != "": Rectangle {
+            x: 0; y: parent.height - 60px - 50px; width: parent.width; height: 50px;
+            background: Theme.container-high;
+            Rectangle { x: 10px; y: 7px; width: 3.5px; height: 36px; border-radius: 2px; background: root.wa-green; }
+            VerticalLayout {
+                x: 20px; y: 7px; width: parent.width - 66px; height: 36px; alignment: center; spacing: 1px;
+                Text { text: "Balas " + WaG.reply-sender; color: root.wa-green; font-family: Theme.body; font-size: 11.5px; font-weight: 700; overflow: elide; }
+                Text { text: WaG.reply-text; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
+            }
+            RoundButton { x: parent.width - 42px; y: 5px; icon: Icons.close; clicked => { WaG.clear-reply(); } }
+        }
+
+        // Composer bar: Attach Photo + Text Field + Send
+        Rectangle {
+            x: 0; y: parent.height - 60px; width: parent.width; height: 60px; background: Theme.container;
+            RoundButton {
+                x: 4px; y: 10px; icon: Icons.picture; tint: Theme.on-surface;
+                clicked => {
+                    WaG.pick-media(root.draft);
+                    root.draft = "";
+                }
+            }
+            Field {
+                x: 48px; y: 8px; width: parent.width - 106px; height: 44px;
+                text <=> root.draft;
+                placeholder: "Tulis pesan WhatsApp…";
+                accepted(t) => {
+                    if (t != "") { WaG.send(t); root.draft = ""; }
+                }
+            }
+            Rectangle {
+                x: parent.width - 52px; y: 8px; width: 44px; height: 44px; border-radius: 22px;
+                background: sta.pressed ? root.wa-green.darker(0.15) : root.wa-green;
+                Icon { d: Icons.send-f; size: 20px; tint: #ffffff; }
+                sta := TouchArea {
+                    clicked => {
+                        if (root.draft != "") { WaG.send(root.draft); root.draft = ""; }
+                    }
+                }
+            }
+        }
+
+        // Chat Options Popup Menu (Mute / Pin / Archive / Refresh)
+        if root.chat-menu-open: Rectangle {
+            width: parent.width; height: parent.height; background: #00000055;
+            TouchArea { clicked => { root.chat-menu-open = false; } }
+            Rectangle {
+                x: parent.width - 234px; y: 58px; width: 222px; height: cmcol.preferred-height + 16px;
+                border-radius: 18px; background: Theme.surface;
+                border-width: 1px; border-color: Theme.outline-variant;
+                TouchArea { }
+                cmcol := VerticalLayout {
+                    x: 6px; y: 8px; width: parent.width - 12px; spacing: 2px;
+                    MenuRow {
+                        icon: WaG.open-chat-muted ? Icons.bell : Icons.bell-off;
+                        label: WaG.open-chat-muted ? "Bunyikan Notifikasi" : "Bisukan Chat (Mute)";
+                        clicked => {
+                            root.chat-menu-open = false;
+                            WaG.toggle-mute(WaG.open-chat-id, !WaG.open-chat-muted);
+                        }
+                    }
+                    MenuRow {
+                        icon: Icons.pin;
+                        label: WaG.open-chat-pinned ? "Lepas Sematan (Unpin)" : "Sematkan di Atas (Pin)";
+                        clicked => {
+                            root.chat-menu-open = false;
+                            WaG.toggle-pin(WaG.open-chat-id, !WaG.open-chat-pinned);
+                        }
+                    }
+                    MenuRow {
+                        icon: Icons.inbox;
+                        label: WaG.open-chat-archived ? "Keluarkan dari Arsip" : "Arsipkan Chat";
+                        clicked => {
+                            root.chat-menu-open = false;
+                            if (!WaG.open-chat-archived) {
+                                WaG.toggle-archive(WaG.open-chat-id, true);
+                                WaG.close-chat();
+                            } else {
+                                WaG.toggle-archive(WaG.open-chat-id, false);
+                            }
+                        }
+                    }
+                    MenuRow {
+                        icon: Icons.refresh;
+                        label: "Muat Ulang Chat";
+                        clicked => { root.chat-menu-open = false; WaG.refresh(); }
+                    }
+                }
+            }
+        }
+
+        // Message Action Sheet (Reply / Download / Delete)
+        if root.msg-menu-open: Rectangle {
+            width: parent.width; height: parent.height; background: #00000066;
+            TouchArea { clicked => { root.msg-menu-open = false; } }
+            Rectangle {
+                x: 20px; y: parent.height - mmcol.preferred-height - 34px;
+                width: parent.width - 40px; height: mmcol.preferred-height + 20px;
+                border-radius: 22px; background: Theme.surface;
+                TouchArea { }
+                mmcol := VerticalLayout {
+                    x: 8px; y: 10px; width: parent.width - 16px; spacing: 2px;
+                    Text {
+                        text: root.sel-msg-sender + ": " + root.sel-msg-text;
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+                        overflow: elide; height: 24px; vertical-alignment: center;
+                    }
+                    MenuRow {
+                        icon: Icons.reply; label: "Balas Pesan (Reply)"; tint: root.wa-green;
+                        clicked => {
+                            root.msg-menu-open = false;
+                            WaG.set-reply(root.sel-msg-id, root.sel-msg-sender, root.sel-msg-sender-jid, root.sel-msg-text);
+                        }
+                    }
+                    if root.sel-msg-can-dl: MenuRow {
+                        icon: Icons.download; label: "Unduh Media";
+                        clicked => { root.msg-menu-open = false; WaG.download-media(root.sel-msg-id); }
+                    }
+                    if root.sel-msg-out: MenuRow {
+                        icon: Icons.trash; label: "Hapus untuk Semua (Tarik)"; tint: Theme.error;
+                        clicked => { root.msg-menu-open = false; WaG.delete-msg(root.sel-msg-id, true); }
+                    }
+                    MenuRow {
+                        icon: Icons.trash; label: "Hapus untuk Saya"; tint: Theme.error;
+                        clicked => { root.msg-menu-open = false; WaG.delete-msg(root.sel-msg-id, false); }
+                    }
+                }
+            }
+        }
+
+        // Full-Screen Photo Viewer Overlay
+        if WaG.viewer-open: Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: #000000f0;
+            TouchArea { }
+
+            // Viewer top bar
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 52px; background: #00000088;
+                RoundButton { x: 6px; y: 6px; icon: Icons.close; tint: #ffffff; clicked => { WaG.viewer-open = false; } }
+                Text {
+                    x: 52px; y: 0; height: 52px; vertical-alignment: center;
+                    text: WaG.viewer-is-thumb ? "Memuat HD…" : "Foto WhatsApp";
+                    color: #ffffff; font-family: Theme.body; font-size: 15px; font-weight: 600;
+                }
+                Rectangle {
+                    x: parent.width - 102px; y: 9px; width: 92px; height: 34px; border-radius: 17px;
+                    background: svta.pressed ? root.wa-green.darker(0.15) : root.wa-green;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 4px; alignment: center;
+                        Icon { d: Icons.download; size: 15px; y: 9px; tint: #ffffff; }
+                        Text { text: "Simpan"; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                    }
+                    svta := TouchArea { clicked => { WaG.save-viewer-photo(); } }
+                }
+            }
+
+            // Full-screen photo
+            if WaG.viewer-has-img: Image {
+                x: 6px; y: 56px; width: parent.width - 12px; height: parent.height - 124px;
+                source: WaG.viewer-img; image-fit: contain;
+            }
+            if WaG.viewer-loading: Rectangle {
+                x: (parent.width - 52px) / 2; y: (parent.height - 52px) / 2;
+                width: 52px; height: 52px; border-radius: 26px; background: #000000aa;
+                CheipLoader { x: 10px; y: 10px; size: 32px; }
+            }
+            if !WaG.viewer-has-img && !WaG.viewer-loading: Text {
+                x: 24px; y: (parent.height - 40px) / 2; width: parent.width - 48px;
+                horizontal-alignment: center; wrap: word-wrap;
+                text: "Foto belum tersedia di perangkat ini.";
+                color: #ffffffbb; font-family: Theme.body; font-size: 14px;
+            }
+
+            // Caption bar at bottom
+            if WaG.viewer-caption != "" && WaG.viewer-caption != "[Foto]" && WaG.viewer-caption != "[Stiker]": Rectangle {
+                x: 0; y: parent.height - 64px; width: parent.width; height: 64px; background: #00000099;
+                Text {
+                    x: 16px; y: 8px; width: parent.width - 32px; height: 48px;
+                    text: WaG.viewer-caption; color: #ffffff;
+                    font-family: Theme.body; font-size: 13.5px; wrap: word-wrap; overflow: elide;
+                }
+            }
+        }
+    }
+}
+
+// ================================================================ Telegram Native (gotd/td)
+
+export component TelegramApp inherits Rectangle {
+    background: Theme.surface;
+    init => { TgG.refresh(); }
+
+    property <color> tg-blue: #229ed9;
+    property <color> tg-bubble: #1d4e89;
+    property <string> api-id-in: "";
+    property <string> api-hash-in: "";
+    property <string> phone-in: "";
+    property <string> code-in: "";
+    property <string> pass-in: "";
+    property <string> draft: "";
+    property <string> new-target: "";
+    property <bool> searching: false;
+    property <bool> adding: false;
+    property <bool> confirm-out: false;
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // ---------------- Setup / Login Screen ----------------
+    if TgG.state != "ready" && TgG.open-chat-id == "": Flickable {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
+        content-height: tcol.preferred-height + 36px;
+
+        tcol := VerticalLayout {
+            width: parent.width;
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 10px; alignment: start;
+                Rectangle {
+                    width: 40px; height: 40px; border-radius: 12px; background: root.tg-blue;
+                    Icon { d: Icons.send-f; size: 22px; tint: #ffffff; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: "Telegram Native"; color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 600; }
+                    Text { text: "MTProto resmi · Ringan ~10 MB RAM"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+                }
+            }
+
+            if TgG.error != "": Rectangle {
+                height: terr.preferred-height + 16px; border-radius: 14px; background: Theme.error-container;
+                terr := Text {
+                    x: 12px; y: 8px; width: parent.width - 24px;
+                    text: TgG.error; color: Theme.on-error-container;
+                    font-family: Theme.body; font-size: 12.5px; wrap: word-wrap;
+                }
+            }
+
+            if TgG.busy || TgG.state == "connecting": HorizontalLayout {
+                alignment: center; spacing: 10px;
+                CheipLoader { size: 32px; }
+                Text { text: "Menghubungkan Telegram…"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px; vertical-alignment: center; }
+            }
+
+            if TgG.state == "need_config": Rectangle {
+                height: ccard.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                ccard := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Setup API Telegram (Sekali Saja)"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Text {
+                        text: "Buka my.telegram.org di browser PC/HP → API development tools → salin App api_id & api_hash ke bawah ini.";
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; wrap: word-wrap;
+                    }
+                    Field { height: 44px; text <=> root.api-id-in; placeholder: "API ID (angka)"; }
+                    Field { height: 44px; text <=> root.api-hash-in; placeholder: "API Hash (32 huruf/angka)"; }
+                    BigBtn {
+                        label: "Simpan & Sambungkan"; bg: root.tg-blue;
+                        clicked => { TgG.save-config(root.api-id-in, root.api-hash-in); }
+                    }
+                }
+            }
+
+            if TgG.state == "logged_out" || TgG.state == "qr": Rectangle {
+                height: tgqr.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                tgqr := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Cara 1: Scan QR Code (Tercepat)"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Text {
+                        text: "Buka Telegram di HP utama → Pengaturan → Perangkat → Tautkan Perangkat Desktop, lalu scan QR di bawah.";
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; wrap: word-wrap;
+                    }
+                    BigBtn {
+                        label: TgG.has-qr ? "Muat Ulang QR Code" : "Tampilkan QR Code";
+                        bg: root.tg-blue;
+                        clicked => { TgG.request-qr(); }
+                    }
+                    if TgG.has-qr: HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 224px; height: 224px; border-radius: 14px; background: #ffffff;
+                            Image { x: 10px; y: 10px; width: 204px; height: 204px; source: TgG.qr-img; image-fit: contain; }
+                        }
+                    }
+                }
+            }
+
+            if TgG.state == "logged_out" || TgG.state == "qr": Rectangle {
+                height: phcard.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                phcard := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Cara 2: Masuk dengan Nomor HP"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Field {
+                        height: 44px; text <=> root.phone-in;
+                        placeholder: "Nomor HP (+62812… atau 0812…)";
+                        accepted(t) => { TgG.submit-phone(t); }
+                    }
+                    BigBtn {
+                        label: "Kirim Kode OTP"; bg: Theme.secondary-container; fg: Theme.on-secondary-container;
+                        clicked => { TgG.submit-phone(root.phone-in); }
+                    }
+                }
+            }
+
+            if TgG.state == "need_code": Rectangle {
+                height: cdcard.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                cdcard := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Masukkan Kode OTP"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Text { text: "Cek pesan dari Telegram di HP/PC lain atau SMS."; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; wrap: word-wrap; }
+                    Field {
+                        height: 44px; text <=> root.code-in;
+                        placeholder: "Kode 5 digit (contoh: 12345)";
+                        accepted(t) => { TgG.submit-code(t); }
+                    }
+                    BigBtn {
+                        label: "Verifikasi Kode"; bg: root.tg-blue;
+                        clicked => { TgG.submit-code(root.code-in); }
+                    }
+                }
+            }
+
+            if TgG.state == "need_password": Rectangle {
+                height: pwcard.preferred-height + 24px; border-radius: 20px; background: Theme.container-high;
+                pwcard := VerticalLayout {
+                    x: 14px; y: 12px; width: parent.width - 28px; spacing: 10px;
+                    Text { text: "Verifikasi 2 Langkah (2FA)"; color: Theme.on-surface; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Field {
+                        height: 44px; text <=> root.pass-in;
+                        placeholder: "Password Cloud Telegram";
+                        accepted(t) => { TgG.submit-password(t); }
+                    }
+                    BigBtn {
+                        label: "Masuk"; bg: root.tg-blue;
+                        clicked => { TgG.submit-password(root.pass-in); }
+                    }
+                }
+            }
+
+            BigBtn {
+                label: "Cek Status / Refresh";
+                bg: Theme.container-high; fg: Theme.on-surface;
+                clicked => { TgG.refresh(); }
+            }
+        }
+    }
+
+    // ---------------- Chat List Screen ----------------
+    if TgG.state == "ready" && TgG.open-chat-id == "": Rectangle {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
+
+        if !root.searching && !root.adding: Rectangle {
+            x: 14px; y: 10px; width: 30px; height: 30px; border-radius: 9px; background: root.tg-blue;
+            Icon { d: Icons.send-f; size: 17px; tint: #ffffff; }
+        }
+        if !root.searching && !root.adding: Text {
+            x: 50px; y: 10px; width: parent.width - 214px; height: 30px; vertical-alignment: center;
+            text: "Telegram"; overflow: elide;
+            color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 600;
+        }
+        if !root.searching && !root.adding: HorizontalLayout {
+            x: parent.width - 160px; y: 6px; width: 152px; spacing: 0px;
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.search; clicked => { root.searching = true; } }
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.plus; clicked => { root.adding = true; root.new-target = ""; } }
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.refresh; clicked => { TgG.refresh(); } }
+            RoundButton { size: 38px; icon-size: 20px; icon: Icons.power; tint: Theme.error; clicked => { root.confirm-out = true; } }
+        }
+
+        if root.searching: Rectangle {
+            x: 12px; y: 6px; width: parent.width - 24px; height: 42px;
+            RoundButton { x: 0; y: 2px; icon: Icons.back; clicked => { root.searching = false; TgG.search(""); } }
+            Field {
+                x: 42px; y: 0; width: parent.width - 42px; height: 42px;
+                placeholder: "Cari chat Telegram…";
+                accepted(t) => { TgG.search(t); }
+            }
+        }
+
+        if root.adding: Rectangle {
+            x: 12px; y: 6px; width: parent.width - 24px; height: 42px;
+            RoundButton { x: 0; y: 2px; icon: Icons.back; clicked => { root.adding = false; } }
+            Field {
+                x: 42px; y: 0; width: parent.width - 116px; height: 42px;
+                text <=> root.new-target;
+                placeholder: "@username Telegram…";
+                accepted(t) => { root.adding = false; TgG.new-chat(t); }
+            }
+            Rectangle {
+                x: parent.width - 68px; y: 3px; width: 68px; height: 36px; border-radius: 18px; background: root.tg-blue;
+                Text { text: "Buka"; color: #ffffff; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
+                TouchArea { clicked => { root.adding = false; TgG.new-chat(root.new-target); } }
+            }
+        }
+
+        if TgG.chats.length == 0: Text {
+            x: 24px; y: 160px; width: parent.width - 48px;
+            horizontal-alignment: center; wrap: word-wrap;
+            text: "Memuat daftar obrolan Telegram…\nTap Refresh jika belum muncul.";
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
+        }
+
+        Flickable {
+            x: 12px; y: 56px; width: parent.width - 24px; height: parent.height - 60px;
+            content-height: TgG.chats.length * 80px + 16px;
+            for c[i] in TgG.chats: ChatListItem {
+                y: i * 80px; width: parent.width; c: c; hue: i + 3; accent: root.tg-blue;
+                open => { root.searching = false; TgG.open-chat(c.id, c.name, c.is-group); }
+            }
+        }
+
+        if root.confirm-out: Rectangle {
+            width: parent.width; height: parent.height; background: #00000077;
+            TouchArea { clicked => { root.confirm-out = false; } }
+            Rectangle {
+                x: 28px; y: (parent.height - 156px) / 2; width: parent.width - 56px; height: 156px;
+                border-radius: 22px; background: Theme.surface;
+                TouchArea { }
+                Text { x: 18px; y: 18px; text: "Keluar dari Telegram?"; color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 600; }
+                Text { x: 18px; y: 48px; width: parent.width - 36px; text: "Sesi login akan dihapus (API ID tetap tersimpan)."; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; wrap: word-wrap; }
+                HorizontalLayout {
+                    x: 18px; y: 98px; width: parent.width - 36px; spacing: 10px;
+                    BigBtn { horizontal-stretch: 1; label: "Batal"; bg: Theme.container-high; fg: Theme.on-surface; clicked => { root.confirm-out = false; } }
+                    BigBtn { horizontal-stretch: 1; label: "Keluar"; bg: Theme.error; fg: Theme.on-error; clicked => { root.confirm-out = false; TgG.logout(); } }
+                }
+            }
+        }
+    }
+
+    // ---------------- Chat Thread Screen ----------------
+    if TgG.open-chat-id != "": Rectangle {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px;
+        background: Theme.surface;
+
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 54px; background: Theme.container;
+            RoundButton { x: 4px; y: 7px; icon: Icons.back; clicked => { TgG.close-chat(); } }
+            Avatar { x: 48px; y: 9px; initial: TgG.open-chat-initial; size: 36px; hue: 5; }
+            VerticalLayout {
+                x: 92px; y: 6px; width: parent.width - 142px; height: 42px; alignment: center;
+                Text { text: TgG.open-chat-name; color: Theme.on-surface; font-family: Theme.body; font-size: 15.5px; font-weight: 600; overflow: elide; }
+                if TgG.open-chat-group: Text { text: "Grup / Channel"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; }
+            }
+            RoundButton { x: parent.width - 42px; y: 8px; size: 38px; icon-size: 20px; icon: Icons.refresh; clicked => { TgG.refresh(); } }
+        }
+
+        Flickable {
+            x: 0; y: 54px; width: parent.width; height: parent.height - 114px;
+            content-height: tmcol.preferred-height + 20px;
+            content-y: min(0px, self.height - (tmcol.preferred-height + 20px));
+            tmcol := VerticalLayout {
+                width: parent.width;
+                padding-top: 8px; padding-bottom: 8px;
+                spacing: 2px;
+                for m in TgG.messages: ChatBubbleRow {
+                    width: parent.width; m: m; show-sender: TgG.open-chat-group; out-bg: root.tg-bubble;
+                    interactive: false;
+                    play-voice(_) => { }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0; y: parent.height - 60px; width: parent.width; height: 60px; background: Theme.container;
+            Field {
+                x: 10px; y: 8px; width: parent.width - 68px; height: 44px;
+                text <=> root.draft;
+                placeholder: "Tulis pesan Telegram…";
+                accepted(t) => {
+                    if (t != "") { TgG.send(t); root.draft = ""; }
+                }
+            }
+            Rectangle {
+                x: parent.width - 52px; y: 8px; width: 44px; height: 44px; border-radius: 22px;
+                background: tsta.pressed ? root.tg-blue.darker(0.15) : root.tg-blue;
+                Icon { d: Icons.send-f; size: 20px; tint: #ffffff; }
+                tsta := TouchArea {
+                    clicked => {
+                        if (root.draft != "") { TgG.send(root.draft); root.draft = ""; }
+                    }
+                }
+            }
+        }
+    }
+}

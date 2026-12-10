@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+name="Cheip Telegram daemon (gotd)"
+command="/usr/bin/cheip-tg"
+supervisor="supervise-daemon"
+respawn_delay=3
+respawn_max=0
+output_log="/var/log/cheip-tg.log"
+error_log="/var/log/cheip-tg.log"
+
+start_pre() {
+    export HOME=/root
+    export GOMEMLIMIT=32MiB
+    export GOGC=50
+}
+
+depend() {
+    need localmount
+    after networkmanager
+}

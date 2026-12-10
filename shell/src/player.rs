@@ -86,6 +86,10 @@ mod stub {
         pub fn seek_fraction(&self, f: f32) {
             self.pos.set(self.dur as f64 * f.clamp(0.0, 1.0) as f64);
         }
+        pub fn seek_secs(&self, secs: u64) {
+            self.pos.set(secs.min(self.dur) as f64);
+        }
+        pub fn set_rate(&self, _rate: f64) {}
         pub fn poll(&self) -> Event {
             if self.playing {
                 self.pos.set(self.pos.get() + 0.25);
@@ -294,6 +298,23 @@ impl Player {
         let d = self.playbin.query_duration::<gst::ClockTime>().unwrap_or(gst::ClockTime::ZERO);
         let t = gst::ClockTime::from_nseconds((d.nseconds() as f64 * f.clamp(0.0, 1.0) as f64) as u64);
         let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, t);
+    }
+
+    pub fn seek_secs(&self, secs: u64) {
+        let t = gst::ClockTime::from_seconds(secs);
+        let _ = self.playbin.seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, t);
+    }
+
+    pub fn set_rate(&self, rate: f64) {
+        let cur = self.playbin.query_position::<gst::ClockTime>().unwrap_or(gst::ClockTime::ZERO);
+        let _ = self.playbin.seek(
+            rate.clamp(0.5, 2.5),
+            gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
+            gst::SeekType::Set,
+            cur,
+            gst::SeekType::None,
+            gst::ClockTime::NONE,
+        );
     }
 
     /// Da chiamare ogni tanto dal thread della UI

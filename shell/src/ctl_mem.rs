@@ -69,7 +69,7 @@ pub fn pressure(used: i32, total: i32) {
             .iter()
             .enumerate()
             .rev()
-            .filter(|(i, r)| *i > 0 && !matches!(r.id.as_str(), "music" | "radio"))
+            .filter(|(i, r)| *i > 0 && !matches!(r.id.as_str(), "music" | "radio" | "tube"))
             .find(|(_, r)| !KILLED.with(|k| k.borrow().contains(&r.id)) && (r.android || pids.iter().any(|(a, _)| a == &r.id)))
             .map(|(_, r)| (r.id.clone(), r.android));
         drop(s);

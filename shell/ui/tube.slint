@@ -1,0 +1,559 @@
+// CheipTube: Native Audio-First YouTube Player + Offline Mode + Collections (Koleksi)
+// Zero browser/video bloat: 100% pure audio, Lock Screen & TWS ready, works completely offline!
+import { Theme } from "theme.slint";
+import { Audio, TubeG, TubeRow, TubeColRow } from "data.slint";
+import { Icon, Icons, StatusBar, Field, CheipLoader } from "components.slint";
+import { NowBar, NowFull } from "audio.slint";
+
+component TubeTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 36px;
+    border-radius: 18px;
+    background: root.on ? Theme.secondary-container : transparent;
+    Text {
+        text: root.label;
+        color: root.on ? Theme.on-secondary-container : Theme.on-surface-variant;
+        font-family: Theme.body;
+        font-size: 12.5px;
+        font-weight: 600;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component CatChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    width: lb.preferred-width + 22px;
+    height: 30px;
+    border-radius: 15px;
+    background: root.on ? Theme.primary : Theme.container-high;
+    lb := Text {
+        text: root.label;
+        color: root.on ? Theme.on-primary : Theme.on-surface;
+        font-family: Theme.body;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component SmallPill inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph: "";
+    in property <bool> primary: false;
+    in property <bool> active: false;
+    callback clicked();
+    width: hl.preferred-width + 18px;
+    height: 32px;
+    border-radius: 16px;
+    background: root.primary
+        ? (ta.pressed ? Theme.primary.darker(0.15) : Theme.primary)
+        : root.active
+            ? Theme.secondary-container
+            : (ta.pressed ? Theme.container-highest : Theme.container-high);
+    hl := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        if root.glyph != "": Icon {
+            d: root.glyph;
+            size: 15px;
+            y: 8.5px;
+            tint: root.primary ? Theme.on-primary : (root.active ? Theme.on-secondary-container : Theme.on-surface);
+        }
+        Text {
+            text: root.label;
+            color: root.primary ? Theme.on-primary : (root.active ? Theme.on-secondary-container : Theme.on-surface);
+            font-family: Theme.body;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component AudioTrackRow inherits Rectangle {
+    in property <TubeRow> item;
+    in property <bool> show-trash: false;
+    callback play();
+    callback add-col();
+    callback dl-or-del();
+
+    height: 76px;
+    background: ta.pressed ? Theme.on-surface.with-alpha(0.08)
+        : (root.item.playing ? Theme.primary-container.with-alpha(0.35) : transparent);
+
+    ta := TouchArea { clicked => { root.play(); } }
+
+    // Cover thumbnail
+    Rectangle {
+        x: 12px; y: 10px; width: 72px; height: 56px; border-radius: 10px;
+        clip: true;
+        background: Theme.container-highest;
+        if root.item.has-thumb: Image {
+            width: parent.width; height: parent.height;
+            source: root.item.thumb;
+            image-fit: cover;
+        }
+        if !root.item.has-thumb: Icon {
+            d: Icons.music-f; size: 24px; tint: Theme.on-surface-variant.with-alpha(0.6);
+        }
+        if root.item.dur != "": Rectangle {
+            x: parent.width - self.width - 3px;
+            y: parent.height - self.height - 3px;
+            width: dt.preferred-width + 8px;
+            height: 15px;
+            border-radius: 4px;
+            background: #000000cc;
+            dt := Text {
+                text: root.item.dur; color: #ffffff;
+                font-family: Theme.body; font-size: 9.5px; font-weight: 700;
+            }
+        }
+    }
+
+    // Title + Channel + Offline badge
+    Text {
+        x: 94px; y: 11px; width: parent.width - 178px; height: 34px;
+        text: root.item.title;
+        color: root.item.playing ? Theme.primary : Theme.on-surface;
+        font-family: Theme.body; font-size: 13.5px; font-weight: 600;
+        wrap: word-wrap; overflow: elide;
+    }
+    HorizontalLayout {
+        x: 94px; y: 49px; width: parent.width - 178px; height: 18px; spacing: 6px;
+        if root.item.offline: Rectangle {
+            width: 52px; height: 16px; border-radius: 5px;
+            background: #16a34a;
+            Text { text: "OFFLINE"; color: #ffffff; font-family: Theme.body; font-size: 9px; font-weight: 700; }
+        }
+        if root.item.downloading: Rectangle {
+            width: 60px; height: 16px; border-radius: 5px;
+            background: Theme.primary;
+            Text { text: "UNDUH…"; color: Theme.on-primary; font-family: Theme.body; font-size: 9px; font-weight: 700; }
+        }
+        Text {
+            text: root.item.channel;
+            color: Theme.on-surface-variant;
+            font-family: Theme.body; font-size: 11.5px;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+
+    // Inline "+ Koleksi" button
+    Rectangle {
+        x: parent.width - 80px; y: 20px; width: 34px; height: 34px; border-radius: 17px;
+        background: cta.pressed ? Theme.container-highest : Theme.container-high;
+        Icon { d: Icons.plus; size: 18px; tint: Theme.on-surface; }
+        cta := TouchArea { clicked => { root.add-col(); } }
+    }
+
+    // Inline Download / Offline Check / Trash button
+    Rectangle {
+        x: parent.width - 42px; y: 20px; width: 34px; height: 34px; border-radius: 17px;
+        background: dta.pressed ? Theme.container-highest
+            : (!root.show-trash && root.item.offline ? #16a34a28 : Theme.container-high);
+        Icon {
+            d: root.show-trash ? Icons.trash : (root.item.offline ? Icons.check : Icons.download);
+            size: 17px;
+            tint: root.show-trash ? Theme.error : (root.item.offline ? #16a34a : Theme.on-surface);
+        }
+        dta := TouchArea { clicked => { root.dl-or-del(); } }
+    }
+
+    Rectangle {
+        x: 94px; y: parent.height - 1px; width: parent.width - 106px; height: 1px;
+        background: Theme.outline-variant.with-alpha(0.3);
+    }
+}
+
+component ColCard inherits Rectangle {
+    in property <TubeColRow> entry;
+    callback open();
+    callback play();
+    callback del();
+
+    height: 70px;
+    border-radius: 18px;
+    background: ta.pressed ? Theme.container-highest : Theme.container-high;
+
+    ta := TouchArea { clicked => { root.open(); } }
+
+    Rectangle {
+        x: 12px; y: 13px; width: 44px; height: 44px; border-radius: 12px;
+        background: root.entry.id == "fav" ? #e11d48 : Theme.primary-container;
+        Icon {
+            d: root.entry.id == "fav" ? Icons.star-f : Icons.music-f;
+            size: 22px;
+            tint: root.entry.id == "fav" ? #ffffff : Theme.on-primary-container;
+        }
+    }
+    Text {
+        x: 68px; y: 14px; width: parent.width - 160px;
+        text: root.entry.name;
+        color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
+        overflow: elide;
+    }
+    Text {
+        x: 68px; y: 38px; width: parent.width - 160px;
+        text: root.entry.count + " audio" + (root.entry.offline-count > 0 ? "  ·  " + root.entry.offline-count + " offline" : "");
+        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+        overflow: elide;
+    }
+    // Quick Play collection button
+    Rectangle {
+        x: parent.width - (root.entry.id == "fav" ? 48px : 88px);
+        y: 17px; width: 36px; height: 36px; border-radius: 18px;
+        background: pta.pressed ? Theme.primary.darker(0.15) : Theme.primary;
+        Icon { d: Icons.play-f; size: 18px; tint: Theme.on-primary; }
+        pta := TouchArea { clicked => { root.play(); } }
+    }
+    // Delete custom collection button
+    if root.entry.id != "fav": Rectangle {
+        x: parent.width - 46px; y: 17px; width: 36px; height: 36px; border-radius: 18px;
+        background: dta.pressed ? Theme.error.with-alpha(0.25) : transparent;
+        Icon { d: Icons.trash; size: 18px; tint: Theme.error; }
+        dta := TouchArea { clicked => { root.del(); } }
+    }
+}
+
+export component TubeApp inherits Rectangle {
+    background: Theme.surface;
+    init => { TubeG.init-tab(); }
+
+    property <[string]> cats: ["Trending", "Musik", "Lofi", "Podcast", "Berita", "Kajian", "Santai"];
+    property <string> new-col-name: "";
+    property <string> pick-new-col: "";
+    property <bool> show-tube-bar: Audio.active && Audio.source == "CheipTube";
+    property <length> bottom-space: (Audio.active ? 76px : 0px) + (root.show-tube-bar ? 42px : 0px);
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // ---------------- Header ----------------
+    if TubeG.open-col-id == "": Rectangle {
+        x: 14px; y: 36px; width: 30px; height: 30px; border-radius: 9px;
+        background: #e11d48;
+        Icon { d: Icons.music-f; size: 18px; tint: #ffffff; }
+    }
+    if TubeG.open-col-id == "": Text {
+        x: 52px; y: 36px; height: 30px; vertical-alignment: center;
+        text: "CheipTube";
+        color: Theme.on-surface; font-family: Theme.display; font-size: 21px; font-weight: 600;
+    }
+    if TubeG.open-col-id == "": Rectangle {
+        x: 162px; y: 40px; width: 62px; height: 22px; border-radius: 11px;
+        background: Theme.secondary-container;
+        Text { text: "AUDIO"; color: Theme.on-secondary-container; font-family: Theme.body; font-size: 10px; font-weight: 700; }
+    }
+    if TubeG.open-col-id == "": Rectangle {
+        x: parent.width - 46px; y: 33px; width: 36px; height: 36px; border-radius: 18px;
+        background: rta.pressed ? Theme.on-surface.with-alpha(0.1) : transparent;
+        Icon { d: TubeG.tab == 3 ? Icons.trash : Icons.refresh; size: 20px; tint: Theme.on-surface; }
+        rta := TouchArea {
+            clicked => {
+                if (TubeG.tab == 3) { TubeG.clear-history(); }
+                else { TubeG.load-cat(TubeG.cat); }
+            }
+        }
+    }
+
+    // ---------------- 4-Tab Bar (Cari | Offline | Koleksi | Riwayat) ----------------
+    if TubeG.open-col-id == "": Rectangle {
+        x: 10px; y: 74px; width: parent.width - 20px; height: 40px; border-radius: 20px;
+        background: Theme.container-high;
+        HorizontalLayout {
+            padding: 2px; spacing: 2px;
+            TubeTab { label: "Cari"; on: TubeG.tab == 0; clicked => { TubeG.tab = 0; } }
+            TubeTab { label: "Offline (" + TubeG.offline-list.length + ")"; on: TubeG.tab == 1; clicked => { TubeG.tab = 1; } }
+            TubeTab { label: "Koleksi"; on: TubeG.tab == 2; clicked => { TubeG.tab = 2; } }
+            TubeTab { label: "Riwayat"; on: TubeG.tab == 3; clicked => { TubeG.tab = 3; } }
+        }
+    }
+
+    // ================ TAB 0: CARI (Search + Quick Categories) ================
+    if TubeG.open-col-id == "" && TubeG.tab == 0: Rectangle {
+        x: 0; y: 120px; width: parent.width; height: parent.height - 120px - root.bottom-space;
+
+        Field {
+            x: 12px; y: 2px; width: parent.width - 24px; height: 42px;
+            placeholder: "Cari lagu, podcast, ceramah di YouTube…";
+            accepted(t) => { TubeG.search(t); }
+        }
+        Flickable {
+            x: 12px; y: 50px; width: parent.width - 24px; height: 34px;
+            content-width: catrow.preferred-width + 8px;
+            content-height: 34px;
+            catrow := HorizontalLayout {
+                spacing: 6px;
+                for c[i] in root.cats: CatChip {
+                    label: c;
+                    on: TubeG.cat == i && TubeG.query == "";
+                    clicked => { TubeG.load-cat(i); }
+                }
+            }
+        }
+        if TubeG.error != "": Text {
+            x: 14px; y: 88px; width: parent.width - 28px;
+            text: TubeG.error; color: Theme.error; font-family: Theme.body; font-size: 12.5px; wrap: word-wrap;
+        }
+        if TubeG.loading: CheipLoader { x: (parent.width - 44px) / 2; y: 140px; size: 44px; }
+        Flickable {
+            x: 0; y: TubeG.error != "" ? 122px : 90px;
+            width: parent.width; height: parent.height - self.y;
+            content-height: TubeG.feed.length * 76px + 12px;
+            for item[i] in TubeG.feed: AudioTrackRow {
+                y: i * 76px; width: parent.width; item: item;
+                play => { TubeG.play-item("feed", i); }
+                add-col => { TubeG.open-picker(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.download-item(item.vid, item.title, item.channel, item.dur); }
+            }
+        }
+    }
+
+    // ================ TAB 1: OFFLINE (100% Tanpa Internet) ================
+    if TubeG.open-col-id == "" && TubeG.tab == 1: Rectangle {
+        x: 0; y: 122px; width: parent.width; height: parent.height - 122px - root.bottom-space;
+
+        Text {
+            x: 14px; y: 4px; width: parent.width - 28px;
+            text: TubeG.offline-summary;
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12.5px; font-weight: 600;
+        }
+        HorizontalLayout {
+            x: 12px; y: 28px; height: 34px; spacing: 8px;
+            SmallPill { label: "Putar Semua"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-all-offline(false); } }
+            SmallPill { label: "Acak"; glyph: Icons.shuffle; clicked => { TubeG.play-all-offline(true); } }
+        }
+        if TubeG.offline-list.length == 0: Text {
+            x: 24px; y: 120px; width: parent.width - 48px;
+            horizontal-alignment: center; wrap: word-wrap;
+            text: "Belum ada audio offline.\nTap ikon Unduh (⬇) di tab Cari atau Koleksi untuk simpan audio & putar tanpa Wi-Fi.";
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
+        }
+        Flickable {
+            x: 0; y: 70px; width: parent.width; height: parent.height - 70px;
+            content-height: TubeG.offline-list.length * 76px + 12px;
+            for item[i] in TubeG.offline-list: AudioTrackRow {
+                y: i * 76px; width: parent.width; item: item; show-trash: true;
+                play => { TubeG.play-item("offline", i); }
+                add-col => { TubeG.open-picker(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.delete-offline(item.vid); }
+            }
+        }
+    }
+
+    // ================ TAB 2: KOLEKSI (Playlists / Collections) ================
+    if TubeG.open-col-id == "" && TubeG.tab == 2: Rectangle {
+        x: 0; y: 122px; width: parent.width; height: parent.height - 122px - root.bottom-space;
+
+        Field {
+            x: 12px; y: 2px; width: parent.width - 102px; height: 42px;
+            text <=> root.new-col-name;
+            placeholder: "Nama koleksi baru (mis. Santai)…";
+            accepted(t) => { TubeG.create-col(t); root.new-col-name = ""; }
+        }
+        Rectangle {
+            x: parent.width - 84px; y: 4px; width: 72px; height: 38px; border-radius: 19px;
+            background: bct.pressed ? Theme.primary.darker(0.15) : Theme.primary;
+            Text { text: "+ Buat"; color: Theme.on-primary; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
+            bct := TouchArea {
+                clicked => {
+                    if (root.new-col-name != "") {
+                        TubeG.create-col(root.new-col-name);
+                        root.new-col-name = "";
+                    }
+                }
+            }
+        }
+        Flickable {
+            x: 12px; y: 54px; width: parent.width - 24px; height: parent.height - 54px;
+            content-height: TubeG.collections.length * 78px + 16px;
+            for c[i] in TubeG.collections: ColCard {
+                y: i * 78px; width: parent.width; entry: c;
+                open => { TubeG.open-col(c.id); }
+                play => { TubeG.play-collection(c.id, false); }
+                del => { TubeG.delete-col(c.id); }
+            }
+        }
+    }
+
+    // ================ TAB 3: RIWAYAT (History) ================
+    if TubeG.open-col-id == "" && TubeG.tab == 3: Rectangle {
+        x: 0; y: 122px; width: parent.width; height: parent.height - 122px - root.bottom-space;
+
+        if TubeG.history.length == 0: Text {
+            x: 24px; y: 120px; width: parent.width - 48px;
+            horizontal-alignment: center;
+            text: "Riwayat pemutaran masih kosong.";
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
+        }
+        Flickable {
+            x: 0; y: 4px; width: parent.width; height: parent.height - 4px;
+            content-height: TubeG.history.length * 76px + 12px;
+            for item[i] in TubeG.history: AudioTrackRow {
+                y: i * 76px; width: parent.width; item: item;
+                play => { TubeG.play-item("history", i); }
+                add-col => { TubeG.open-picker(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.download-item(item.vid, item.title, item.channel, item.dur); }
+            }
+        }
+    }
+
+    // ================ INSIDE OPEN KOLEKSI ================
+    if TubeG.open-col-id != "": Rectangle {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px - root.bottom-space;
+        background: Theme.surface;
+
+        Rectangle {
+            x: 8px; y: 6px; width: 38px; height: 38px; border-radius: 19px;
+            background: bcol.pressed ? Theme.container-high : transparent;
+            Icon { d: Icons.back; size: 22px; tint: Theme.on-surface; }
+            bcol := TouchArea { clicked => { TubeG.close-col(); } }
+        }
+        Text {
+            x: 52px; y: 10px; width: parent.width - 66px;
+            text: TubeG.open-col-name;
+            color: Theme.on-surface; font-family: Theme.display; font-size: 20px; font-weight: 600;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            x: 12px; y: 52px; height: 34px; spacing: 7px;
+            SmallPill { label: "Putar"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-collection(TubeG.open-col-id, false); } }
+            SmallPill { label: "Acak"; glyph: Icons.shuffle; clicked => { TubeG.play-collection(TubeG.open-col-id, true); } }
+            SmallPill { label: "Unduh Semua"; glyph: Icons.download; clicked => { TubeG.download-collection(TubeG.open-col-id); } }
+        }
+        if TubeG.col-items.length == 0: Text {
+            x: 24px; y: 140px; width: parent.width - 48px;
+            horizontal-alignment: center; wrap: word-wrap;
+            text: "Koleksi ini belum ada audio.\nTap tombol (+) di lagu mana saja untuk memasukkannya ke sini.";
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
+        }
+        Flickable {
+            x: 0; y: 94px; width: parent.width; height: parent.height - 94px;
+            content-height: TubeG.col-items.length * 76px + 12px;
+            for item[i] in TubeG.col-items: AudioTrackRow {
+                y: i * 76px; width: parent.width; item: item; show-trash: true;
+                play => { TubeG.play-item("col", i); }
+                add-col => { TubeG.download-item(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.remove-from-col(TubeG.open-col-id, item.vid); }
+            }
+        }
+    }
+
+    // ---------------- Resolving toast pill ----------------
+    if TubeG.cur-resolving: Rectangle {
+        x: (parent.width - 190px) / 2;
+        y: parent.height - root.bottom-space - 44px;
+        width: 190px; height: 34px; border-radius: 17px;
+        background: Theme.inverse-surface;
+        Text { text: "Menyiapkan audio…"; color: Theme.inverse-on-surface; font-family: Theme.body; font-size: 12.5px; font-weight: 600; }
+    }
+
+    // ---------------- Quick Audio Controls Strip (above NowBar when CheipTube is active) ----------------
+    if root.show-tube-bar: Rectangle {
+        x: 0; y: parent.height - 118px; width: parent.width; height: 42px;
+        background: Theme.container;
+        HorizontalLayout {
+            padding-left: 10px; padding-right: 10px; padding-top: 5px; spacing: 6px; alignment: space-between;
+            SmallPill { label: "-15s"; clicked => { TubeG.skip(-15); } }
+            SmallPill { label: "+15s"; clicked => { TubeG.skip(15); } }
+            SmallPill { label: TubeG.speed; clicked => { TubeG.cycle-speed(); } }
+            SmallPill { label: "Ulang"; active: TubeG.loop-on; clicked => { TubeG.loop-on = !TubeG.loop-on; } }
+            SmallPill {
+                label: TubeG.cur-offline ? "Offline" : "Unduh";
+                active: TubeG.cur-offline;
+                clicked => {
+                    if (!TubeG.cur-offline && TubeG.cur-vid != "") {
+                        TubeG.download-item(TubeG.cur-vid, TubeG.cur-title, TubeG.cur-channel, "");
+                    }
+                }
+            }
+        }
+    }
+
+    NowBar { x: 0; y: parent.height - 76px; width: parent.width; }
+
+    // ---------------- "Tambah ke Koleksi" Bottom Sheet ----------------
+    if TubeG.pick-open: Rectangle {
+        width: parent.width; height: parent.height;
+        background: #00000077;
+        TouchArea { clicked => { TubeG.pick-open = false; } }
+
+        Rectangle {
+            x: 12px;
+            y: parent.height - self.height - 14px;
+            width: parent.width - 24px;
+            height: min(parent.height - 90px, 370px);
+            border-radius: 24px;
+            background: Theme.surface;
+            TouchArea { } // eat taps inside sheet
+
+            Text {
+                x: 18px; y: 14px; width: parent.width - 62px;
+                text: "Simpan ke Koleksi";
+                color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 600;
+            }
+            Rectangle {
+                x: parent.width - 44px; y: 10px; width: 32px; height: 32px; border-radius: 16px;
+                Icon { d: Icons.close; size: 20px; tint: Theme.on-surface-variant; }
+                TouchArea { clicked => { TubeG.pick-open = false; } }
+            }
+            Text {
+                x: 18px; y: 40px; width: parent.width - 36px;
+                text: TubeG.pick-title;
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12.5px; overflow: elide;
+            }
+            Field {
+                x: 14px; y: 66px; width: parent.width - 96px; height: 40px;
+                text <=> root.pick-new-col;
+                placeholder: "Buat koleksi baru…";
+                accepted(t) => { TubeG.create-col(t); root.pick-new-col = ""; }
+            }
+            Rectangle {
+                x: parent.width - 76px; y: 68px; width: 62px; height: 36px; border-radius: 18px;
+                background: Theme.primary;
+                Text { text: "+ Buat"; color: Theme.on-primary; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+                TouchArea {
+                    clicked => {
+                        if (root.pick-new-col != "") {
+                            TubeG.create-col(root.pick-new-col);
+                            root.pick-new-col = "";
+                        }
+                    }
+                }
+            }
+            Flickable {
+                x: 14px; y: 116px; width: parent.width - 28px; height: parent.height - 128px;
+                content-height: TubeG.collections.length * 52px + 8px;
+                for c[i] in TubeG.collections: Rectangle {
+                    y: i * 52px; width: parent.width; height: 46px; border-radius: 14px;
+                    background: c.has-item ? Theme.secondary-container : Theme.container-high;
+                    Icon {
+                        x: 14px; y: 13px;
+                        d: c.has-item ? Icons.check : Icons.plus;
+                        size: 20px;
+                        tint: c.has-item ? Theme.on-secondary-container : Theme.on-surface-variant;
+                    }
+                    Text {
+                        x: 44px; y: 13px; width: parent.width - 104px;
+                        text: c.name;
+                        color: c.has-item ? Theme.on-secondary-container : Theme.on-surface;
+                        font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide;
+                    }
+                    Text {
+                        x: parent.width - 52px; y: 15px; width: 40px; horizontal-alignment: right;
+                        text: c.count + "";
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
+                    }
+                    TouchArea { clicked => { TubeG.toggle-in-col(c.id); } }
+                }
+            }
+        }
+    }
+
+    if Audio.full: NowFull { width: parent.width; height: parent.height; }
+}

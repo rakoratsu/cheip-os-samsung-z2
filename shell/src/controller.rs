@@ -4,7 +4,6 @@
 use crate::calendar as cal;
 use crate::store::Store;
 use crate::system as sys;
-use crate::update;
 use crate::*;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -130,7 +129,7 @@ pub fn when(ts: i64, now: NaiveDateTime) -> String {
 }
 
 /// App di sistema: (id, nome, nel dock)
-pub const SYSTEM_APPS: [(&str, &str, bool); 18] = [
+pub const SYSTEM_APPS: [(&str, &str, bool); 21] = [
     ("phone", "Phone", true),
     ("messages", "Messages", true),
     ("browser", "Browser", true),
@@ -149,6 +148,9 @@ pub const SYSTEM_APPS: [(&str, &str, bool); 18] = [
     ("music", "Music", false),
     ("radio", "Radio & Podcasts", false),
     ("mail", "Mail", false),
+    ("tube", "CheipTube", false),
+    ("wa", "WhatsApp", false),
+    ("tg", "Telegram", false),
 ];
 
 /// Cheip apps that start out of the home: installed from the Store
@@ -226,6 +228,9 @@ pub fn glyph(ui: &AppWindow, id: &str) -> SharedString {
         "music" => i.get_app_music(),
         "radio" => i.get_app_radio(),
         "mail" => i.get_app_mail(),
+        "tube" => i.get_app_tube(),
+        "wa" => i.get_app_wa(),
+        "tg" => i.get_app_tg(),
         "linux.amberol" => i.get_music_f(),
         "linux.foliate" => i.get_doc_f(),
         "linux.tuba" => i.get_message_f(),
@@ -878,6 +883,9 @@ fn apply_screen_off(ui: &AppWindow, s: &mut State, off: bool) {
     // outside apps stop drawing while the screen is off
     #[cfg(feature = "native")]
     crate::ctl_wl::screen(ui, !s.screen_off);
+    if s.screen_off {
+        crate::ctl_tube::on_leave(ui);
+    }
     #[cfg(feature = "native")]
     if s.screen_off && s.live {
         let keep = standby_keep(s);
@@ -961,7 +969,7 @@ fn standby_clean() {
         }
     }
     let audio_active = ui.global::<crate::Audio>().get_active();
-    s.recents.retain(|r| keep.contains(&r.id) || (audio_active && matches!(r.id.as_str(), "music" | "radio")));
+    s.recents.retain(|r| keep.contains(&r.id) || (audio_active && matches!(r.id.as_str(), "music" | "radio" | "tube")));
     push_recents(&ui, &s);
 }
 
@@ -2061,7 +2069,7 @@ fn live_folders(st: &State, cat: &[(String, String, bool, Option<PathBuf>)]) -> 
 /// A name for a new folder from what is in it
 fn folder_name(a: &str, b: &str) -> String {
     let game = |x: &str| matches!(x, "2048" | "tower") || x.starts_with("linux.gnome-chess") || x.starts_with("linux.gnome-mines") || x.starts_with("linux.gnome-sudoku");
-    let media = |x: &str| matches!(x, "music" | "radio" | "camera" | "files");
+    let media = |x: &str| matches!(x, "music" | "radio" | "tube" | "camera" | "files");
     let tools = |x: &str| matches!(x, "calculator" | "clock" | "calendar" | "notes" | "weather" | "settings" | "store");
     let android = |x: &str| x.contains('.') && !x.starts_with("linux.") && !x.starts_with("folder.");
     if game(a) && game(b) {
@@ -2474,46 +2482,14 @@ pub fn check_os_update(ui: &AppWindow) {
     check_update(ui, live);
 }
 
-fn check_update(ui: &AppWindow, live: bool) {
+fn check_update(ui: &AppWindow, _live: bool) {
+    // Samsung Z2 custom build: never fetch upstream Lumia OTA updates that would
+    // overwrite the custom Z2 shell (WhatsApp/Telegram/CheipTube/audio/camera/Wi-Fi).
     let s = ui.global::<Sys>();
-    if !live {
-        s.set_update_available(false);
-        s.set_update_state("You're up to date".into());
-        return;
-    }
-    s.set_update_state("Checking…".into());
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        let res = update::fetch(&update::manifest_url());
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let s = ui.global::<Sys>();
-            match res {
-                Ok(m) if update::is_newer(&m.version, VERSION) && update::supports_device(&m) => {
-                    crate::appinfo::set_remote(&m.apps);
-                    #[cfg(feature = "native")]
-                    crate::ctl_store::push(&ui);
-                    if !s.get_update_available() {
-                        if let Some(st) = shared() {
-                            let mut st = st.borrow_mut();
-                            st.notify("settings", "System update", &format!("Cheip OS {} is ready to install", m.version));
-                            push_notifs(&ui, &st);
-                        }
-                    }
-                    s.set_update_available(true);
-                    s.set_update_version(m.version.clone().into());
-                    let note = if m.notes.is_empty() { "Ready to install".to_string() } else { m.notes.clone() };
-                    s.set_update_state(note.into());
-                }
-                Ok(_) => {
-                    crate::appinfo::clear_remote();
-                    s.set_update_available(false);
-                    s.set_update_state("You're up to date".into());
-                }
-                Err(_) => s.set_update_state("Server unreachable".into()),
-            }
-        });
-    });
+    crate::appinfo::clear_remote();
+    s.set_update_available(false);
+    s.set_update_ready(false);
+    s.set_update_state("Cheip OS Z2 Custom · Versi terbaru".into());
 }
 
 /// Install the waiting Cheip OS update (the Store's Update on a Cheip app)
@@ -2522,70 +2498,13 @@ pub fn start_os_update(ui: &AppWindow) {
     install_update(ui, live);
 }
 
-fn install_update(ui: &AppWindow, live: bool) {
+fn install_update(ui: &AppWindow, _live: bool) {
     let s = ui.global::<Sys>();
-    if !live {
-        s.set_update_available(false);
-        s.set_update_ready(true);
-        s.set_update_state("Installed, restart to finish".into());
-        return;
-    }
-    s.set_update_state("Downloading…".into());
-    s.set_update_progress(0.0);
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        let _ = std::fs::remove_file("/run/cheip-update-progress");
-        let child = std::process::Command::new("doas").args(["/usr/libexec/cheip/cheip-helper", "update"]).spawn();
-        let ok = match child {
-            Ok(mut c) => loop {
-                // apk progress: the last "done/total" line
-                let p = std::fs::read_to_string("/run/cheip-update-progress").ok().and_then(|t| {
-                    let l = t.lines().last()?.to_string();
-                    let (a, b) = l.split_once('/')?;
-                    // apk 3 writes "done/total download": the total is the first word
-                    let b = b.split_whitespace().next()?;
-                    let (a, b) = (a.trim().parse::<f64>().ok()?, b.parse::<f64>().ok()?);
-                    (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
-                });
-                if let Some(p) = p {
-                    let w = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() {
-                            let s = ui.global::<Sys>();
-                            s.set_update_progress(p);
-                            s.set_update_state(format!("Installing… {}%", (p * 100.0).round() as i32).into());
-                            #[cfg(feature = "native")]
-                            crate::ctl_store::push(&ui);
-                        }
-                    });
-                }
-                match c.try_wait() {
-                    Ok(Some(st)) => break st.success(),
-                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(300)),
-                    Err(_) => break false,
-                }
-            },
-            Err(_) => false,
-        };
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let s = ui.global::<Sys>();
-            s.set_update_progress(-1.0);
-            if ok {
-                crate::appinfo::clear_remote();
-            }
-            #[cfg(feature = "native")]
-            crate::ctl_store::push(&ui);
-            if ok {
-                s.set_update_available(false);
-                s.set_update_ready(true);
-                s.set_update_dialog(true);
-                s.set_update_state("Installed, restart to finish".into());
-            } else {
-                s.set_update_state("Install failed, try again".into());
-            }
-        });
-    });
+    s.set_update_available(false);
+    s.set_update_ready(false);
+    s.set_update_progress(-1.0);
+    s.set_update_state("Update OTA upstream dinonaktifkan (build khusus Z2)".into());
+    toast(ui, "Update OTA upstream dinonaktifkan untuk Samsung Z2");
 }
 
 // ---------- collegamento ----------
@@ -3273,6 +3192,9 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         if ui.global::<Shell>().get_close_drag() <= 0.0 {
             capture_app(&ui);
         }
+        if ui.global::<Shell>().get_app_id() == "tube" {
+            crate::ctl_tube::on_leave(&ui);
+        }
         ui.global::<Shell>().set_app_open(false);
         #[cfg(feature = "native")]
         crate::ctl_wl::hide(&ui);
@@ -3676,7 +3598,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
             crate::ctl_mem::closed(&[(r.id.clone(), r.android)], s.live);
         }
         // closing the player app stops the sound and takes it out of the shade
-        if matches!(id.as_str(), "music" | "radio") && !s.recents.iter().any(|r| r.id != id.as_str() && matches!(r.id.as_str(), "music" | "radio")) {
+        if matches!(id.as_str(), "music" | "radio" | "tube") && !s.recents.iter().any(|r| r.id != id.as_str() && matches!(r.id.as_str(), "music" | "radio" | "tube")) {
             let w = ui.as_weak();
             slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
                 if let Some(ui) = w.upgrade() {
@@ -3702,7 +3624,7 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     shell.on_close_all(with!(ui, st, |ui, s| {
         let gone: Vec<(String, bool)> = s.recents.iter().map(|r| (r.id.clone(), r.android)).collect();
         crate::ctl_mem::closed(&gone, s.live);
-        if s.recents.iter().any(|r| matches!(r.id.as_str(), "music" | "radio")) {
+        if s.recents.iter().any(|r| matches!(r.id.as_str(), "music" | "radio" | "tube")) {
             let w = ui.as_weak();
             slint::Timer::single_shot(std::time::Duration::from_millis(0), move || {
                 if let Some(ui) = w.upgrade() {
@@ -3903,6 +3825,8 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
     #[cfg(feature = "native")]
     crate::ctl_mail::wire(ui, &st);
     crate::ctl_audio::wire(ui, &st);
+    crate::ctl_tube::wire(ui, &st);
+    crate::ctl_chat::wire(ui, &st);
     #[cfg(feature = "native")]
     crate::ctl_browser::wire(ui);
     #[cfg(feature = "native")]
@@ -4178,6 +4102,8 @@ pub fn start_timers(ui: &AppWindow, st: &Shared) -> Vec<slint::Timer> {
     v.extend(crate::ctl_comm::timers(ui, st));
     v.push(crate::ctl_files::timer(ui, st));
     v.push(crate::ctl_camera::timer(ui, st));
+    v.push(crate::ctl_tube::timer(ui, st));
+    v.push(crate::ctl_chat::timer(ui, st));
     v
 }
 

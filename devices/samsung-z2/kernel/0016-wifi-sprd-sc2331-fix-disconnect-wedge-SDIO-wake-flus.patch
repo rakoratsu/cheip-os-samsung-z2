@@ -1,0 +1,580 @@
+From 2a7a064ab046b815620b327d3a1ad2b5b6f13147 Mon Sep 17 00:00:00 2001
+From: rakoratsu <rakoratsu@gmail.com>
+Date: Thu, 10 Dec 2026 13:53:51 +0700
+Subject: [PATCH] wifi: sprd: sc2331: fix disconnect wedge, SDIO wake/flush,
+ and beacon-loss recovery
+
+---
+ drivers/net/wireless/sprd/sc2331.h      |   3 +
+ drivers/net/wireless/sprd/sc2331_sdio.c | 208 +++++++++++++++++-------
+ drivers/net/wireless/sprd/sc2331_wlan.c | 126 +++++++++++++-
+ 3 files changed, 269 insertions(+), 68 deletions(-)
+
+diff --git a/drivers/net/wireless/sprd/sc2331.h b/drivers/net/wireless/sprd/sc2331.h
+index 200a74746..0b1a5cb9f 100644
+--- a/drivers/net/wireless/sprd/sc2331.h
++++ b/drivers/net/wireless/sprd/sc2331.h
+@@ -85,6 +85,8 @@ enum sc2331_cmd_id {
+ 	WIFI_CMD_SET_DEV_CLOSE		= 23,
+ 	WIFI_CMD_SET_PSK		= 24,
+ 	WIFI_CMD_SET_WPS_IE		= 26,
++	WIFI_CMD_NPI_MSG		= 33,
++	WIFI_CMD_SLEEP			= 38,
+ 	WIFI_CMD_SCAN_NOR_CHANNELS	= 41,
+ 	WIFI_CMD_GET_IP			= 42,
+ 	WIFI_CMD_SDIO_CHN_FLUSH		= 47,
+@@ -95,6 +97,7 @@ enum sc2331_cmd_id {
+ 	WIFI_EVENT_SDIO_SEQ_NUM		= 137,
+ 	WIFI_EVENT_REPORT_SCAN_FRAME	= 138,
+ 	WIFI_EVENT_REPORT_MIC_FAIL	= 139,
++	WIFI_EVENT_REPORT_CQM_RSSI_LOSS_BEACON = 142,
+ 	WIFI_EVENT_WMM_REPORT		= 146,
+ };
+ 
+diff --git a/drivers/net/wireless/sprd/sc2331_sdio.c b/drivers/net/wireless/sprd/sc2331_sdio.c
+index a4d482ea7..fe1d885ac 100644
+--- a/drivers/net/wireless/sprd/sc2331_sdio.c
++++ b/drivers/net/wireless/sprd/sc2331_sdio.c
+@@ -39,9 +39,14 @@
+ #define DL_TYPE_END		3
+ #define DL_TYPE_EXEC		4
+ 
+-#define MARLIN_WAKE_MS		1200
+-#define MARLIN_ACK_HIGH_MS	300
+-#define MARLIN_BT_PULLDOWN_MS	100
++/*
++ * Match Samsung Z2 stock CONFIG_WCN_EXTENSION=y timing (350 ms / 200 ms / 100 ms)
++ * with a small safety margin so the host never issues CMD53 after Marlin enters
++ * deep sleep (~400 ms idle).
++ */
++#define MARLIN_WAKE_MS		300
++#define MARLIN_ACK_HIGH_MS	180
++#define MARLIN_BT_PULLDOWN_MS	80
+ 
+ struct sc2331_sdio {
+ 	struct sdio_func *func;
+@@ -571,6 +576,56 @@ static int sc2331_upload_fw_and_cali(struct sc2331_sdio *sdio)
+ 	return ret;
+ }
+ 
++static void sc2331_tx_chn_flush_locked(struct sc2331_sdio *sdio)
++{
++	struct sc2331_tx_big_hdr *big_hdr;
++	struct sc2331_msg_hdr *mhdr;
++	unsigned long deadline;
++	u8 busy = 0xff;
++	int ret;
++
++	if (sc2331_wakeup_locked(sdio))
++		return;
++	ret = sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy);
++	if (ret || busy == 0xff || (busy & BIT(3)))
++		return;
++
++	memset(sdio->tx_buf, 0, sizeof(*big_hdr) + sizeof(*mhdr));
++	big_hdr = (struct sc2331_tx_big_hdr *)sdio->tx_buf;
++	mhdr = (struct sc2331_msg_hdr *)(sdio->tx_buf + sizeof(*big_hdr));
++	mhdr->type = SC2331_MSG_CMD;
++	mhdr->mode = 0;
++	mhdr->subtype = WIFI_CMD_SDIO_CHN_FLUSH;
++	mhdr->len = 0;
++
++	big_hdr->mode = 0;
++	big_hdr->msg_num = 1;
++	big_hdr->len = cpu_to_le16(sizeof(*big_hdr) + sizeof(*mhdr));
++	big_hdr->msg[0] = *mhdr;
++	big_hdr->tx_cnt = 0;
++
++	sdio_claim_host(sdio->func);
++	ret = sdio_writesb(sdio->func, 3, sdio->tx_buf,
++			   sizeof(*big_hdr) + sizeof(*mhdr));
++	if (ret)
++		sc2331_sdio_abort_locked(sdio);
++	sdio_release_host(sdio->func);
++	if (ret) {
++		sc2331_invalidate_awake(sdio);
++		return;
++	}
++
++	deadline = jiffies + msecs_to_jiffies(250);
++	while (time_before(jiffies, deadline)) {
++		if (!sc2331_f0_readb_locked(sdio, SC2331_F0_TX_BUSY, &busy) &&
++		    busy != 0xff && !(busy & BIT(3)))
++			break;
++		usleep_range(1000, 2000);
++	}
++	dev_warn_ratelimited(&sdio->func->dev,
++			     "SDIO TX channel flush sent (busy=0x%02x)\n", busy);
++}
++
+ static void sc2331_sdio_rx_work(struct work_struct *work)
+ {
+ 	static const unsigned int err_backoff_ms[] = { 20, 50, 100, 250, 500 };
+@@ -582,75 +637,91 @@ static void sc2331_sdio_rx_work(struct work_struct *work)
+ 
+ 	while (budget-- > 0 && gpiod_get_value_cansleep(sdio->pdata->data_irq)) {
+ 		u8 rx_mask = 0;
+-		int chn = -1, dlen = 0, ret;
++		int chn = -1, dlen = 0, ret = 0, rx_try;
++		bool empty = false;
+ 
+-		mutex_lock(&sdio->bus_lock);
+-		ret = sc2331_wakeup_locked(sdio);
+-		if (ret) {
+-			had_err = true;
+-			mutex_unlock(&sdio->bus_lock);
+-			break;
+-		}
++		for (rx_try = 0; rx_try < 2; rx_try++) {
++			mutex_lock(&sdio->bus_lock);
++			ret = sc2331_wakeup_locked(sdio);
++			if (ret) {
++				mutex_unlock(&sdio->bus_lock);
++				break;
++			}
+ 
+-		ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY, &rx_mask);
+-		if (ret || rx_mask == 0xff) {
+-			had_err = true;
+-			sc2331_invalidate_awake(sdio);
++			ret = sc2331_f0_readb_locked(sdio, SC2331_F0_RX_READY,
++						     &rx_mask);
++			if (ret || rx_mask == 0xff) {
++				sc2331_invalidate_awake(sdio);
++				mutex_unlock(&sdio->bus_lock);
++				ret = ret ? ret : -EIO;
++				continue;
++			}
++			if (rx_mask == 0) {
++				mutex_unlock(&sdio->bus_lock);
++				empty = true;
++				ret = 0;
++				break;
++			}
++
++			if ((rx_mask & (BIT(SC2331_CHN_WIFI_RX0 - 8) |
++					BIT(SC2331_CHN_WIFI_RX1 - 8))) ==
++			    (BIT(SC2331_CHN_WIFI_RX0 - 8) |
++			     BIT(SC2331_CHN_WIFI_RX1 - 8)))
++				chn = (sdio->last_rx_chn == SC2331_CHN_WIFI_RX0) ?
++					SC2331_CHN_WIFI_RX1 : SC2331_CHN_WIFI_RX0;
++			else if (rx_mask & BIT(SC2331_CHN_WIFI_RX0 - 8))
++				chn = SC2331_CHN_WIFI_RX0;
++			else if (rx_mask & BIT(SC2331_CHN_WIFI_RX1 - 8))
++				chn = SC2331_CHN_WIFI_RX1;
++			else
++				chn = 8 + __ffs(rx_mask);
++
++			dlen = sc2331_get_chn_datalen_locked(sdio, chn);
++			if (dlen <= 0 || dlen > SC2331_RX_BUF_SIZE) {
++				if (dlen < 0)
++					sc2331_invalidate_awake(sdio);
++				mutex_unlock(&sdio->bus_lock);
++				ret = -EIO;
++				if (rx_try == 1)
++					dev_warn_ratelimited(&sdio->func->dev,
++							     "SDIO RX chn %d invalid len %d\n",
++							     chn, dlen);
++				continue;
++			}
++
++			sdio_claim_host(sdio->func);
++			ret = sdio_readsb(sdio->func, sdio->rx_buf, chn, dlen);
++			sdio_release_host(sdio->func);
++			if (ret) {
++				sc2331_invalidate_awake(sdio);
++				if (!sc2331_wakeup_locked(sdio)) {
++					sdio_claim_host(sdio->func);
++					sc2331_sdio_abort_locked(sdio);
++					sdio_release_host(sdio->func);
++				}
++				mutex_unlock(&sdio->bus_lock);
++				if (rx_try == 1)
++					dev_warn_ratelimited(&sdio->func->dev,
++							     "SDIO RX chn %d read err %d\n",
++							     chn, ret);
++				usleep_range(1000, 2000);
++				continue;
++			}
+ 			mutex_unlock(&sdio->bus_lock);
+ 			break;
+ 		}
+-		if (rx_mask == 0) {
+-			mutex_unlock(&sdio->bus_lock);
++
++		if (empty) {
+ 			if (++empty_retries >= 5)
+ 				break;
+ 			usleep_range(1000, 2000);
+ 			continue;
+ 		}
+-		empty_retries = 0;
+-
+-		if ((rx_mask & (BIT(SC2331_CHN_WIFI_RX0 - 8) |
+-				BIT(SC2331_CHN_WIFI_RX1 - 8))) ==
+-		    (BIT(SC2331_CHN_WIFI_RX0 - 8) |
+-		     BIT(SC2331_CHN_WIFI_RX1 - 8)))
+-			chn = (sdio->last_rx_chn == SC2331_CHN_WIFI_RX0) ?
+-				SC2331_CHN_WIFI_RX1 : SC2331_CHN_WIFI_RX0;
+-		else if (rx_mask & BIT(SC2331_CHN_WIFI_RX0 - 8))
+-			chn = SC2331_CHN_WIFI_RX0;
+-		else if (rx_mask & BIT(SC2331_CHN_WIFI_RX1 - 8))
+-			chn = SC2331_CHN_WIFI_RX1;
+-		else
+-			chn = 8 + __ffs(rx_mask);
+-
+-		dlen = sc2331_get_chn_datalen_locked(sdio, chn);
+-		if (dlen <= 0 || dlen > SC2331_RX_BUF_SIZE) {
+-			had_err = true;
+-			if (dlen < 0)
+-				sc2331_invalidate_awake(sdio);
+-			dev_warn_ratelimited(&sdio->func->dev,
+-					     "SDIO RX chn %d invalid len %d\n",
+-					     chn, dlen);
+-			mutex_unlock(&sdio->bus_lock);
+-			break;
+-		}
+-
+-		sdio_claim_host(sdio->func);
+-		ret = sdio_readsb(sdio->func, sdio->rx_buf, chn, dlen);
+-		if (ret)
+-			sc2331_sdio_abort_locked(sdio);
+-		sdio_release_host(sdio->func);
+ 		if (ret) {
+ 			had_err = true;
+-			sc2331_invalidate_awake(sdio);
+-		}
+-		mutex_unlock(&sdio->bus_lock);
+-
+-		if (ret) {
+-			dev_warn_ratelimited(&sdio->func->dev,
+-					     "SDIO RX chn %d read err %d\n",
+-					     chn, ret);
+ 			break;
+ 		}
+-
++		empty_retries = 0;
+ 		sdio->rx_err_cnt = 0;
+ 
+ 		if ((chn == SC2331_CHN_WIFI_RX0 || chn == SC2331_CHN_WIFI_RX1) &&
+@@ -720,7 +791,7 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 	if (aligned_len > SC2331_TX_BUF_SIZE)
+ 		return -EMSGSIZE;
+ 
+-	for (attempt = 0; attempt < 2; attempt++) {
++	for (attempt = 0; attempt < 3; attempt++) {
+ 		chn = -1;
+ 		busy = 0xff;
+ 		deadline = jiffies + msecs_to_jiffies(1000);
+@@ -749,12 +820,20 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 
+ 			if (time_after(jiffies, deadline)) {
+ 				dev_warn_ratelimited(&sdio->func->dev,
+-						     "SDIO TX chn timeout (busy=0x%02x err=%d)\n",
+-						     busy, ret);
++						     "SDIO TX chn timeout (busy=0x%02x err=%d attempt=%d)\n",
++						     busy, ret, attempt + 1);
++				if (attempt == 0) {
++					mutex_lock(&sdio->bus_lock);
++					sc2331_tx_chn_flush_locked(sdio);
++					mutex_unlock(&sdio->bus_lock);
++					break;
++				}
+ 				return -ETIMEDOUT;
+ 			}
+ 			usleep_range(500, 1500);
+ 		}
++		if (chn < 0)
++			continue;
+ 
+ 		memset(sdio->tx_buf, 0, aligned_len);
+ 		big_hdr = (struct sc2331_tx_big_hdr *)sdio->tx_buf;
+@@ -778,8 +857,6 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 
+ 		sdio_claim_host(sdio->func);
+ 		ret = sdio_writesb(sdio->func, chn, sdio->tx_buf, aligned_len);
+-		if (ret)
+-			sc2331_sdio_abort_locked(sdio);
+ 		sdio_release_host(sdio->func);
+ 		if (!ret) {
+ 			sdio->tx_cnt++;
+@@ -790,6 +867,11 @@ int sc2331_sdio_send_msg(struct sc2331_sdio *sdio, u8 mode, u8 type,
+ 		}
+ 
+ 		sc2331_invalidate_awake(sdio);
++		if (!sc2331_wakeup_locked(sdio)) {
++			sdio_claim_host(sdio->func);
++			sc2331_sdio_abort_locked(sdio);
++			sdio_release_host(sdio->func);
++		}
+ 		mutex_unlock(&sdio->bus_lock);
+ 
+ 		dev_warn_ratelimited(&sdio->func->dev,
+diff --git a/drivers/net/wireless/sprd/sc2331_wlan.c b/drivers/net/wireless/sprd/sc2331_wlan.c
+index e4178fe56..e472b782f 100644
+--- a/drivers/net/wireless/sprd/sc2331_wlan.c
++++ b/drivers/net/wireless/sprd/sc2331_wlan.c
+@@ -100,6 +100,7 @@ struct sc2331_wlan {
+ 
+ 	struct cfg80211_scan_request *scan_req;
+ 	struct delayed_work scan_timeout_work;
++	struct delayed_work conn_timeout_work;
+ 
+ 	/* Synchronous command/response tracking */
+ 	struct mutex cmd_lock;
+@@ -157,6 +158,13 @@ struct sc2331_cmd_wps_ie {
+ 	u8 value[];
+ } __packed;
+ 
++struct sc2331_cmd_npi_cap {
++	u8 type;	/* 1 = HOST_TO_MARLIN_CMD */
++	u8 subtype;	/* 40 = WLNPI_CMD_SET_WLAN_CAP */
++	__le16 len;	/* 4 */
++	__le32 cap;	/* 0 = STA_GC_NO_SLEEP, 3 = STA_GC_EN_SLEEP */
++} __packed;
++
+ static int sc2331_cmd_send_recv(struct sc2331_wlan *wlan, u8 subtype,
+ 				const void *data, size_t len,
+ 				void *rsp_out, size_t *rsp_len_io,
+@@ -266,6 +274,30 @@ static void sc2331_scan_timeout_work(struct work_struct *work)
+ 	sc2331_finish_scan(wlan, true);
+ }
+ 
++static void sc2331_conn_timeout_work(struct work_struct *work)
++{
++	struct sc2331_wlan *wlan = container_of(to_delayed_work(work),
++						struct sc2331_wlan,
++						conn_timeout_work);
++	enum sc2331_conn_state prev;
++
++	mutex_lock(&wlan->state_lock);
++	prev = wlan->conn_state;
++	if (prev == SC2331_CONNECTING)
++		wlan->conn_state = SC2331_DISCONNECTED;
++	mutex_unlock(&wlan->state_lock);
++
++	if (prev == SC2331_CONNECTING) {
++		dev_warn(sc2331_sdio_dev(wlan->sdio),
++			 "connect timed out waiting for firmware event\n");
++		cfg80211_connect_result(wlan->ndev, wlan->bssid,
++					NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE,
++					GFP_KERNEL);
++		netif_carrier_off(wlan->ndev);
++	}
++}
++
+ static void sc2331_handle_scan_frame(struct sc2331_wlan *wlan,
+ 				     const u8 *data, size_t len)
+ {
+@@ -359,6 +391,8 @@ static void sc2331_handle_connect_event(struct sc2331_wlan *wlan,
+ 		resp_ie = p;
+ 	}
+ 
++	cancel_delayed_work(&wlan->conn_timeout_work);
++
+ 	mutex_lock(&wlan->state_lock);
+ 	prev = wlan->conn_state;
+ 	memcpy(wlan->bssid, bssid_ptr, ETH_ALEN);
+@@ -378,6 +412,8 @@ static void sc2331_handle_connect_event(struct sc2331_wlan *wlan,
+ 	return;
+ 
+ fail:
++	cancel_delayed_work(&wlan->conn_timeout_work);
++
+ 	mutex_lock(&wlan->state_lock);
+ 	prev = wlan->conn_state;
+ 	wlan->conn_state = SC2331_DISCONNECTED;
+@@ -402,6 +438,8 @@ static void sc2331_handle_disconnect_event(struct sc2331_wlan *wlan,
+ 	enum sc2331_conn_state prev;
+ 	bool local;
+ 
++	cancel_delayed_work(&wlan->conn_timeout_work);
++
+ 	mutex_lock(&wlan->state_lock);
+ 	prev = wlan->conn_state;
+ 	local = wlan->local_disconn;
+@@ -510,6 +548,11 @@ void sc2331_wlan_rx_frame(struct sc2331_wlan *wlan, const u8 *buf, size_t len)
+ 							     NL80211_KEYTYPE_PAIRWISE,
+ 						payload[0], NULL, GFP_KERNEL);
+ 				break;
++			case WIFI_EVENT_REPORT_CQM_RSSI_LOSS_BEACON:
++				if (wlan->conn_state == SC2331_CONNECTED)
++					cfg80211_cqm_beacon_loss_notify(
++						wlan->ndev, GFP_KERNEL);
++				break;
+ 			default:
+ 				break;
+ 			}
+@@ -545,6 +588,27 @@ static void sc2331_tx_work(struct work_struct *work)
+ 	}
+ }
+ 
++static void sc2331_disable_fw_powersave(struct sc2331_wlan *wlan)
++{
++	struct sc2331_cmd_npi_cap cap_cmd = {
++		.type = 1,
++		.subtype = 40,
++		.len = cpu_to_le16(4),
++		.cap = cpu_to_le32(0), /* STA_GC_NO_SLEEP */
++	};
++	__le32 awake = cpu_to_le32(2); /* stock wlan_cmd_sleep(2): resume/awake */
++	int ret;
++
++	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_NPI_MSG, &cap_cmd,
++				   sizeof(cap_cmd), NULL, NULL, 1500);
++	if (ret)
++		dev_dbg(sc2331_sdio_dev(wlan->sdio),
++			"STA_GC_NO_SLEEP NPI cmd returned %d\n", ret);
++
++	sc2331_sdio_send_msg(wlan->sdio, 0, SC2331_MSG_CMD, WIFI_CMD_SLEEP,
++			     &awake, sizeof(awake));
++}
++
+ static int sc2331_ensure_mac_open(struct sc2331_wlan *wlan)
+ {
+ 	struct sc2331_cmd_mac_open cmd;
+@@ -568,6 +632,7 @@ static int sc2331_ensure_mac_open(struct sc2331_wlan *wlan)
+ 		mutex_lock(&wlan->state_lock);
+ 		wlan->mac_open = true;
+ 		mutex_unlock(&wlan->state_lock);
++		sc2331_disable_fw_powersave(wlan);
+ 	}
+ 	return ret;
+ }
+@@ -592,19 +657,31 @@ static int sc2331_ndo_stop(struct net_device *ndev)
+ {
+ 	struct sc2331_wlan *wlan = *(struct sc2331_wlan **)netdev_priv(ndev);
+ 	struct sc2331_cmd_mac_close cmd = { .mode = SC2331_MODE_STA };
++	enum sc2331_conn_state prev;
+ 	bool was_open;
+ 
+ 	netif_stop_queue(ndev);
+ 	netif_carrier_off(ndev);
+ 	sc2331_finish_scan(wlan, true);
++	cancel_delayed_work_sync(&wlan->conn_timeout_work);
+ 	skb_queue_purge(&wlan->tx_q);
+ 
+ 	mutex_lock(&wlan->state_lock);
+ 	was_open = wlan->mac_open;
++	prev = wlan->conn_state;
+ 	wlan->mac_open = false;
+ 	wlan->conn_state = SC2331_DISCONNECTED;
++	wlan->local_disconn = false;
+ 	mutex_unlock(&wlan->state_lock);
+ 
++	if (prev == SC2331_CONNECTING)
++		cfg80211_connect_result(ndev, wlan->bssid, NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE,
++					GFP_KERNEL);
++	else if (prev == SC2331_CONNECTED)
++		cfg80211_disconnected(ndev, WLAN_REASON_DEAUTH_LEAVING,
++				      NULL, 0, true, GFP_KERNEL);
++
+ 	if (was_open)
+ 		sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_DEV_CLOSE, &cmd,
+ 				     sizeof(cmd), NULL, NULL,
+@@ -762,6 +839,9 @@ static int sc2331_cfg_connect(struct wiphy *wiphy, struct net_device *ndev,
+ 	if (ret)
+ 		return ret;
+ 
++	/* Cancel any lingering scan before starting association */
++	sc2331_finish_scan(wlan, true);
++
+ 	/* 1. WPA version */
+ 	ret = sc2331_cmd_u32(wlan, WIFI_CMD_SET_WPA_VERSION,
+ 			     sme->crypto.wpa_versions);
+@@ -874,10 +954,12 @@ static int sc2331_cfg_connect(struct wiphy *wiphy, struct net_device *ndev,
+ 
+ 	put_unaligned_le16((u16)sme->ssid_len, essid_buf);
+ 	memcpy(&essid_buf[2], sme->ssid, sme->ssid_len);
++	schedule_delayed_work(&wlan->conn_timeout_work, msecs_to_jiffies(12000));
+ 	ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_ESSID, essid_buf,
+ 				   2 + sme->ssid_len, NULL, NULL,
+ 				   SC2331_CMD_TIMEOUT_MS);
+ 	if (ret) {
++		cancel_delayed_work_sync(&wlan->conn_timeout_work);
+ 		mutex_lock(&wlan->state_lock);
+ 		wlan->conn_state = SC2331_DISCONNECTED;
+ 		mutex_unlock(&wlan->state_lock);
+@@ -890,14 +972,41 @@ static int sc2331_cfg_disconnect(struct wiphy *wiphy, struct net_device *ndev,
+ {
+ 	struct sc2331_wlan *wlan = wiphy_priv(wiphy);
+ 	__le16 reason = cpu_to_le16(reason_code);
++	enum sc2331_conn_state prev;
++	int ret = 0;
++
++	cancel_delayed_work_sync(&wlan->conn_timeout_work);
+ 
+ 	mutex_lock(&wlan->state_lock);
+-	wlan->local_disconn = true;
++	prev = wlan->conn_state;
++	wlan->conn_state = SC2331_DISCONNECTED;
++	wlan->local_disconn = false;
+ 	mutex_unlock(&wlan->state_lock);
+ 
+-	return sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_DISCONNECT, &reason,
+-				    sizeof(reason), NULL, NULL,
+-				    SC2331_CMD_TIMEOUT_MS);
++	if (wlan->mac_open)
++		ret = sc2331_cmd_send_recv(wlan, WIFI_CMD_SET_DISCONNECT,
++					   &reason, sizeof(reason), NULL, NULL,
++					   SC2331_CMD_TIMEOUT_MS);
++
++	/*
++	 * Always notify cfg80211 immediately (like brcmfmac): Marlin firmware
++	 * frequently omits WIFI_EVENT_DISCONNECT on locally initiated
++	 * disconnects, which otherwise leaves wdev->connected stuck true and
++	 * rejects all future reconnect attempts with -EALREADY.
++	 */
++	if (prev == SC2331_CONNECTING)
++		cfg80211_connect_result(ndev, wlan->bssid, NULL, 0, NULL, 0,
++					WLAN_STATUS_UNSPECIFIED_FAILURE,
++					GFP_KERNEL);
++	else if (prev == SC2331_CONNECTED)
++		cfg80211_disconnected(ndev, reason_code, NULL, 0, true,
++				      GFP_KERNEL);
++	netif_carrier_off(ndev);
++
++	if (ret)
++		dev_dbg(sc2331_sdio_dev(wlan->sdio),
++			"WIFI_CMD_SET_DISCONNECT returned %d\n", ret);
++	return 0;
+ }
+ 
+ static int sc2331_cfg_add_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+@@ -1049,9 +1158,14 @@ static void sc2331_ip_work(struct work_struct *work)
+ {
+ 	struct sc2331_wlan *wlan = container_of(work, struct sc2331_wlan, ip_work);
+ 
+-	if (wlan->mac_open)
++	if (wlan->mac_open) {
++		__le32 awake = cpu_to_le32(2);
++
+ 		sc2331_cmd_send_recv(wlan, WIFI_CMD_GET_IP, wlan->ipv4_addr, 4,
+ 				     NULL, NULL, SC2331_CMD_TIMEOUT_MS);
++		sc2331_sdio_send_msg(wlan->sdio, 0, SC2331_MSG_CMD,
++				     WIFI_CMD_SLEEP, &awake, sizeof(awake));
++	}
+ }
+ 
+ static int sc2331_inetaddr_event(struct notifier_block *nb,
+@@ -1091,6 +1205,7 @@ struct sc2331_wlan *sc2331_wlan_create(struct sc2331_sdio *sdio)
+ 	spin_lock_init(&wlan->rsp_lock);
+ 	init_completion(&wlan->cmd_comp);
+ 	INIT_DELAYED_WORK(&wlan->scan_timeout_work, sc2331_scan_timeout_work);
++	INIT_DELAYED_WORK(&wlan->conn_timeout_work, sc2331_conn_timeout_work);
+ 	INIT_WORK(&wlan->tx_work, sc2331_tx_work);
+ 	INIT_WORK(&wlan->ip_work, sc2331_ip_work);
+ 	skb_queue_head_init(&wlan->tx_q);
+@@ -1171,6 +1286,7 @@ void sc2331_wlan_destroy(struct sc2331_wlan *wlan)
+ 	unregister_inetaddr_notifier(&wlan->inetaddr_nb);
+ 	cancel_work_sync(&wlan->ip_work);
+ 	cancel_delayed_work_sync(&wlan->scan_timeout_work);
++	cancel_delayed_work_sync(&wlan->conn_timeout_work);
+ 
+ 	unregister_netdev(wlan->ndev);
+ 	skb_queue_purge(&wlan->tx_q);
+-- 
+2.56.0
+

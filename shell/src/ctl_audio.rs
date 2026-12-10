@@ -41,7 +41,7 @@ enum Now {
     Track(usize),
     Station(usize),
     Episode(usize),
-    Web { title: String, sub: String, art: Option<PathBuf> },
+    Web { title: String, sub: String, source: String, art: Option<PathBuf> },
 }
 
 thread_local! {
@@ -52,6 +52,7 @@ thread_local! {
     static EPISODES: RefCell<Vec<Episode>> = const { RefCell::new(Vec::new()) };
     static NOW: RefCell<Option<Now>> = const { RefCell::new(None) };
     static ORDER: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    static PENDING_SEEK: RefCell<Option<u64>> = const { RefCell::new(None) };
 }
 
 fn cache() -> PathBuf {
@@ -144,36 +145,102 @@ fn play_uri(ui: &AppWindow, what: Now, uri: &str, local: Option<&Path>) {
     push_lists(ui);
 }
 
-/// Web audio stream handed off from Browser (e.g. YouTube background play):
+/// Web audio stream handed off from Browser or CheipTube (background play):
 /// plays via Cheip OS's native GStreamer audio player so it survives screen-off,
 /// shows on the Lock Screen & Quick Settings shade, and switches to Bluetooth TWS.
 pub fn play_web(ui: &AppWindow, url: &str, title: &str, sub: &str, thumb: Option<&str>) {
+    play_stream(ui, url, title, sub, "Browser", thumb, None, 0);
+}
+
+pub fn play_tube(ui: &AppWindow, url: &str, title: &str, sub: &str, thumb_url: Option<&str>, art_local: Option<PathBuf>, start_secs: u64) {
+    play_stream(ui, url, title, sub, "CheipTube", thumb_url, art_local, start_secs);
+}
+
+pub fn play_tube_local(ui: &AppWindow, path: &Path, title: &str, sub: &str, art_local: Option<PathBuf>) {
+    let t = if title.trim().is_empty() { "CheipTube Offline".to_string() } else { title.trim().to_string() };
+    let s = if sub.trim().is_empty() { "Offline".to_string() } else { sub.trim().to_string() };
+    PENDING_SEEK.with(|p| *p.borrow_mut() = None);
+    play_uri(ui, Now::Web { title: t, sub: s, source: "CheipTube".into(), art: art_local }, "", Some(path));
+}
+
+pub fn set_rate(rate: f64) {
+    PLAYER.with(|p| {
+        if let Some(pl) = p.borrow().as_ref() {
+            pl.set_rate(rate);
+        }
+    });
+}
+
+pub fn skip_secs(delta: i64) {
+    PLAYER.with(|p| {
+        if let Some(pl) = p.borrow().as_ref() {
+            let pos = pl.position() as i64;
+            let dur = pl.duration() as i64;
+            let target = (pos + delta).clamp(0, dur.max(0)) as u64;
+            pl.seek_secs(target);
+        }
+    });
+}
+
+pub fn replay_current() {
+    PLAYER.with(|p| {
+        if let Some(pl) = p.borrow_mut().as_mut() {
+            pl.seek_secs(0);
+            pl.set_playing(true);
+        }
+    });
+}
+
+pub fn is_tube_active() -> bool {
+    NOW.with(|n| matches!(n.borrow().as_ref(), Some(Now::Web { source, .. }) if source == "CheipTube"))
+}
+
+pub fn stop_bg(ui: &AppWindow) {
+    PENDING_SEEK.with(|p| *p.borrow_mut() = None);
+    PLAYER.with(|p| {
+        if let Some(pl) = p.borrow_mut().as_mut() {
+            pl.stop();
+        }
+    });
+    NOW.with(|n| *n.borrow_mut() = None);
+    let a = ui.global::<Audio>();
+    a.set_active(false);
+    a.set_playing(false);
+    a.set_buffering(false);
+    a.set_full(false);
+}
+
+fn play_stream(ui: &AppWindow, url: &str, title: &str, sub: &str, source: &str, thumb: Option<&str>, art_local: Option<PathBuf>, start_secs: u64) {
     if !url.starts_with("http") {
         return;
     }
     let t = if title.trim().is_empty() { "YouTube Audio".to_string() } else { title.trim().to_string() };
-    let s = if sub.trim().is_empty() { "Browser".to_string() } else { sub.trim().to_string() };
-    play_uri(ui, Now::Web { title: t.clone(), sub: s.clone(), art: None }, url, None);
-    if let Some(th) = thumb.filter(|u| u.starts_with("http")) {
-        let th = th.to_string();
-        let w = ui.as_weak();
-        crate::bg(move || {
-            let art = fetch_image(&th);
-            if let Some(art) = art {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = w.upgrade() {
-                        NOW.with(|n| {
-                            if let Some(Now::Web { title: cur_t, art: cur_a, .. }) = n.borrow_mut().as_mut() {
-                                if *cur_t == t {
-                                    *cur_a = Some(art);
+    let s = if sub.trim().is_empty() { source.to_string() } else { sub.trim().to_string() };
+    PENDING_SEEK.with(|p| *p.borrow_mut() = (start_secs > 1).then_some(start_secs));
+    let has_local = art_local.as_ref().is_some_and(|p| p.exists());
+    play_uri(ui, Now::Web { title: t.clone(), sub: s.clone(), source: source.to_string(), art: if has_local { art_local } else { None } }, url, None);
+    if !has_local {
+        if let Some(th) = thumb.filter(|u| u.starts_with("http")) {
+            let th = th.to_string();
+            let w = ui.as_weak();
+            crate::bg(move || {
+                let art = fetch_image(&th);
+                if let Some(art) = art {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            NOW.with(|n| {
+                                if let Some(Now::Web { title: cur_t, art: cur_a, .. }) = n.borrow_mut().as_mut() {
+                                    if *cur_t == t {
+                                        *cur_a = Some(art);
+                                    }
                                 }
-                            }
-                        });
-                        push_now(&ui);
-                    }
-                });
-            }
-        });
+                            });
+                            push_now(&ui);
+                        }
+                    });
+                }
+            });
+        }
     }
 }
 
@@ -223,7 +290,7 @@ fn push_now(ui: &AppWindow) {
             let x = e.get(i).cloned().unwrap_or(Episode { title: String::new(), sub: String::new(), url: String::new() });
             (x.title, x.sub, None, false, "Podcast".to_string())
         }),
-        Now::Web { title, sub, art } => (title, sub, art, false, "Browser".to_string()),
+        Now::Web { title, sub, source, art } => (title, sub, art, false, source),
     };
     a.set_title(title.into());
     a.set_sub(sub.into());
@@ -243,14 +310,30 @@ fn tick(ui: &AppWindow) {
         let p = p.borrow();
         p.as_ref().map(|p| (p.position(), p.duration(), p.poll())).unwrap_or((0, 0, Event::None))
     });
-    if pos > 0 {
+    if dur > 0 {
+        let seek_to = PENDING_SEEK.with(|s| s.borrow_mut().take());
+        if let Some(secs) = seek_to {
+            PLAYER.with(|p| {
+                if let Some(pl) = p.borrow().as_ref() {
+                    pl.seek_secs(secs.min(dur.saturating_sub(2)));
+                }
+            });
+        }
+    }
+    if pos > 0 || dur > 0 {
         a.set_buffering(false);
     }
     a.set_progress(if dur > 0 { pos as f32 / dur as f32 } else { 0.0 });
     a.set_pos(mmss(pos).into());
     a.set_dur(if dur > 0 { mmss(dur).into() } else { "".into() });
     match ev {
-        Event::Eos => next(ui, 1),
+        Event::Eos => {
+            if is_tube_active() {
+                crate::ctl_tube::on_audio_eos(ui);
+            } else {
+                next(ui, 1);
+            }
+        }
         Event::Error(e) => {
             a.set_playing(false);
             a.set_buffering(false);
@@ -282,6 +365,9 @@ fn next(ui: &AppWindow, step: i32) {
                 let url = EPISODES.with(|e| e.borrow()[k].url.clone());
                 play_uri(ui, Now::Episode(k), &url, None);
             }
+        }
+        Now::Web { source, .. } if source == "CheipTube" => {
+            crate::ctl_tube::on_audio_step(ui, step);
         }
         Now::Station(_) | Now::Web { .. } => {}
     }

@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+name="Cheip WhatsApp daemon (whatsmeow)"
+command="/usr/bin/cheip-wa"
+supervisor="supervise-daemon"
+respawn_delay=3
+respawn_max=0
+output_log="/var/log/cheip-wa.log"
+error_log="/var/log/cheip-wa.log"
+
+start_pre() {
+    export HOME=/root
+    export GOMEMLIMIT=32MiB
+    export GOGC=50
+}
+
+depend() {
+    need localmount
+    after networkmanager
+}
