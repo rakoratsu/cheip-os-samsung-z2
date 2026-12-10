@@ -120,6 +120,7 @@ export component FilesApp inherits Rectangle {
     property <bool> creating: false;
     property <bool> renaming: false;
     property <bool> confirm: false;
+    property <bool> confirm-viewer-del: false;
     property <bool> selecting: Files.sel-count > 0;
     property <bool> clipping: Files.clip-mode != "";
     property <bool> chrome: true;
@@ -305,28 +306,77 @@ export component FilesApp inherits Rectangle {
                 clicked => { if (!cell.long) { if (root.selecting) { Files.select(i); } else { Files.open(i); } } }
             }
             Timer {
-                interval: 480ms; running: gta.pressed && !cell.long;
-                triggered => { cell.long = true; if (!root.clipping) { Files.select(i); } }
+                interval: 450ms; running: gta.pressed && !cell.long;
+                triggered => { cell.long = true; if (!root.clipping) { Shell.haptic(); Files.select(i); } }
             }
         }
     }
 
-    // Video: griglia 2 colonne 16:9 con durata
+    // Video: griglia 2 colonne 16:9 con durata e multi-selezione (tap tahan)
     if Files.view == "videos": Flickable {
         x: 16px; y: 92px; width: parent.width - 32px; height: parent.height - 92px - root.bottom-pad;
-        content-height: ceil(Files.entries.length / 2) * (root.cell2 * 9 / 16 + 40px);
-        for e[i] in Files.entries: Rectangle {
+        content-height: ceil(Files.entries.length / 2) * (root.cell2 * 9 / 16 + 44px);
+        for e[i] in Files.entries: vcell := Rectangle {
             x: mod(i, 2) * (root.cell2 + 10px);
-            y: floor(i / 2) * (root.cell2 * 9 / 16 + 40px);
-            width: root.cell2; height: root.cell2 * 9 / 16 + 34px;
-            Thumb { y: 0; height: root.cell2 * 9 / 16; item: e; radius: 12px; }
-            Rectangle {
-                x: (parent.width - 36px) / 2; y: (root.cell2 * 9 / 16 - 36px) / 2; width: 36px; height: 36px; border-radius: 18px; background: #000000a0;
-                Icon { d: Icons.play; size: 16px; x: 11px; }
+            y: floor(i / 2) * (root.cell2 * 9 / 16 + 44px);
+            width: root.cell2; height: root.cell2 * 9 / 16 + 38px;
+            property <bool> long: false;
+            property <length> th: root.cell2 * 9 / 16;
+
+            Thumb {
+                x: e.selected ? 6px : 0px;
+                y: e.selected ? 4px : 0px;
+                width: parent.width - (e.selected ? 12px : 0px);
+                height: vcell.th - (e.selected ? 8px : 0px);
+                item: e;
+                radius: e.selected ? 16px : 12px;
+                animate x, y, width, height, radius { duration: 180ms; easing: Theme.ease; }
             }
-            Text { x: 0; y: root.cell2 * 9 / 16 + 6px; width: parent.width; text: e.name; color: Theme.text; font-family: Theme.body; font-size: 12px; overflow: elide; }
-            Text { x: 0; y: root.cell2 * 9 / 16 + 22px; text: e.info; color: Theme.muted; font-family: Theme.body; font-size: 11px; }
-            TouchArea { clicked => { Files.open(i); } }
+            if !root.selecting: Rectangle {
+                x: (parent.width - 36px) / 2; y: (vcell.th - 36px) / 2; width: 36px; height: 36px; border-radius: 18px; background: #000000a0;
+                Icon { d: Icons.play; size: 16px; x: 11px; tint: #ffffff; }
+            }
+            // Crisp duration pill at bottom-right of video thumbnail
+            if !e.info.is-empty: Rectangle {
+                x: parent.width - self.width - (e.selected ? 10px : 6px);
+                y: vcell.th - 24px - (e.selected ? 4px : 0px);
+                width: min(parent.width - 16px, vdur.preferred-width + 12px);
+                height: 18px; border-radius: 6px;
+                background: #000000be;
+                vdur := Text {
+                    x: 6px; width: parent.width - 12px;
+                    text: e.info; color: #ffffff;
+                    font-family: Theme.body; font-size: 10px; font-weight: 600;
+                    vertical-alignment: center; horizontal-alignment: center; overflow: elide;
+                }
+            }
+            // Selection checkmark badge (matches Images grid)
+            if e.selected: Rectangle {
+                x: 6px; y: 6px; width: 26px; height: 26px; border-radius: 13px; background: Theme.primary;
+                border-width: 2px; border-color: Theme.surface;
+                Icon { d: Icons.check; size: 18px; tint: Theme.on-primary; }
+            }
+            Text {
+                x: 2px; y: vcell.th + 6px; width: parent.width - 4px;
+                text: e.name; color: e.selected ? Theme.primary : Theme.text;
+                font-family: Theme.body; font-size: 12px; font-weight: e.selected ? 600 : 500;
+                overflow: elide;
+            }
+            vta := TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { vcell.long = false; } }
+                clicked => {
+                    if (!vcell.long) {
+                        if (root.selecting) { Files.select(i); } else { Files.open(i); }
+                    }
+                }
+            }
+            Timer {
+                interval: 450ms; running: vta.pressed && !vcell.long;
+                triggered => {
+                    vcell.long = true;
+                    if (!root.clipping) { Shell.haptic(); Files.select(i); }
+                }
+            }
         }
     }
 
@@ -644,44 +694,135 @@ export component FilesApp inherits Rectangle {
 
         // Barra in alto
         Rectangle {
-            height: 84px; y: 0;
-            background: Files.viewer == "text" ? Theme.surface : #00000099;
+            height: 86px; y: 0;
+            background: Files.viewer == "text" ? Theme.surface : #000000a8;
             opacity: root.chrome || Files.viewer == "text" ? 1 : 0;
+            visible: self.opacity > 0;
             animate opacity { duration: Theme.fast; }
-            RoundButton { x: 8px; y: 30px; icon: Icons.back; outlined: false; clicked => { Files.close-viewer(); root.chrome = true; } }
-            // Turn the screen (photos, videos, pages, documents): the same as
-            // auto-rotate, for when it is off or the sensor is missing
             RoundButton {
-                x: parent.width - 52px - pos-t.width - 8px; y: 30px; icon: Icons.rotate; outlined: false;
+                x: 8px; y: 30px; icon: Icons.back; outlined: false;
+                tint: Files.viewer == "text" ? Theme.on-surface : #ffffff;
+                clicked => { root.confirm-viewer-del = false; Files.close-viewer(); root.chrome = true; }
+            }
+            VerticalLayout {
+                x: 56px; y: 30px; height: 44px;
+                width: parent.width - (Files.viewer == "image" || Files.viewer == "video" ? 160px : 116px);
+                alignment: center; spacing: 1px;
+                Text {
+                    text: Files.viewer-title;
+                    color: Files.viewer == "text" ? Theme.text : #ffffff;
+                    font-family: Theme.body; font-size: 14.5px; font-weight: 600;
+                    overflow: elide;
+                }
+                if !Files.viewer-info.is-empty: Text {
+                    text: Files.viewer-info;
+                    color: Files.viewer == "text" ? Theme.muted : #ffffffb0;
+                    font-family: Theme.body; font-size: 11px;
+                    overflow: elide;
+                }
+            }
+            // Turn the screen (photos, videos, pages, documents)
+            RoundButton {
+                x: parent.width - (Files.viewer == "image" || Files.viewer == "video" ? 98px : 52px);
+                y: 30px; icon: Icons.rotate; outlined: false;
+                tint: Files.viewer == "text" ? Theme.on-surface : #ffffff;
                 clicked => { Shell.rotate-screen(); }
             }
-            Text {
-                x: 56px; y: 30px; height: 44px; width: parent.width - 196px;
-                text: Files.viewer-title; color: Files.viewer == "text" ? Theme.text : #ffffff; font-family: Theme.body; font-size: 15px; font-weight: 600;
-                vertical-alignment: center; overflow: elide;
-            }
-            pos-t := Text {
-                x: parent.width - self.width - 16px; y: 30px; height: 44px;
-                text: Files.viewer-pos; color: Files.viewer == "text" ? Theme.muted : #ffffffb0; font-family: Theme.body; font-size: 13px;
-                vertical-alignment: center;
+            // Direct Delete button in photo & video viewer
+            if Files.viewer == "image" || Files.viewer == "video": RoundButton {
+                x: parent.width - 52px; y: 30px; icon: Icons.trash; outlined: false;
+                tint: #ff6961;
+                clicked => { Shell.haptic(); root.confirm-viewer-del = true; }
             }
         }
 
-        // Controlli video
+        // Photo viewer bottom navigation bar (Prev · pos · Next)
+        if Files.viewer == "image" && (Files.viewer-has-prev || Files.viewer-has-next || !Files.viewer-pos.is-empty): Rectangle {
+            x: (parent.width - 216px) / 2; y: parent.height - 74px;
+            width: 216px; height: 48px; border-radius: 24px;
+            background: #000000b4; border-width: 1px; border-color: #ffffff24;
+            opacity: root.chrome ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: Theme.fast; }
+            RoundButton {
+                x: 4px; y: 2px; icon: Icons.back; outlined: false; tint: #ffffff;
+                opacity: Files.viewer-has-prev ? 1 : 0.3;
+                clicked => { if (Files.viewer-has-prev) { Shell.haptic(); Files.prev(); } }
+            }
+            Text {
+                text: Files.viewer-pos; color: #ffffff;
+                font-family: Theme.body; font-size: 13px; font-weight: 600;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            RoundButton {
+                x: parent.width - 48px; y: 2px; icon: Icons.fwd; outlined: false; tint: #ffffff;
+                opacity: Files.viewer-has-next ? 1 : 0.3;
+                clicked => { if (Files.viewer-has-next) { Shell.haptic(); Files.next(); } }
+            }
+        }
+
+        // Controlli video (-5s · Play/Pause · +5s, Seek bar, Prev/Next)
         if Files.viewer == "video": Rectangle {
             opacity: root.chrome ? 1 : 0;
+            visible: self.opacity > 0;
             animate opacity { duration: Theme.fast; }
+
+            // Center transport cluster: -5s · Play/Pause · +5s
             Rectangle {
-                x: (parent.width - 72px) / 2; y: (parent.height - 72px) / 2; width: 72px; height: 72px; border-radius: 36px;
-                background: #000000a0;
-                Icon { d: Files.playing ? Icons.pause : Icons.play; size: 26px; weight: 2.4px; }
-                TouchArea { clicked => { Files.play-pause(); } }
+                x: (parent.width - 212px) / 2; y: (parent.height - 68px) / 2;
+                width: 212px; height: 68px; background: transparent;
+                Rectangle {
+                    x: 0px; y: 10px; width: 48px; height: 48px; border-radius: 24px;
+                    background: #000000aa; border-width: 1px; border-color: #ffffff2a;
+                    Text {
+                        text: "-5s"; color: #ffffff;
+                        font-family: Theme.body; font-size: 12px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Files.seek-rel(-5); } }
+                }
+                Rectangle {
+                    x: 72px; y: 0px; width: 68px; height: 68px; border-radius: 34px;
+                    background: #000000be; border-width: 1.5px; border-color: #ffffff44;
+                    Icon { d: Files.playing ? Icons.pause : Icons.play; tint: #ffffff; size: 26px; weight: 2.4px; }
+                    TouchArea { clicked => { Shell.haptic(); Files.play-pause(); } }
+                }
+                Rectangle {
+                    x: 164px; y: 10px; width: 48px; height: 48px; border-radius: 24px;
+                    background: #000000aa; border-width: 1px; border-color: #ffffff2a;
+                    Text {
+                        text: "+5s"; color: #ffffff;
+                        font-family: Theme.body; font-size: 12px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Files.seek-rel(5); } }
+                }
             }
+
             Rectangle {
-                y: parent.height - 92px; height: 92px; background: #00000099;
-                Seek { x: 20px; y: 16px; width: parent.width - 40px; value: Files.progress; seek(f) => { Files.seek(f); } }
-                Text { x: 20px; y: 44px; text: Files.pos-label; color: Theme.text; font-family: Theme.body; font-size: 12px; }
-                Text { x: parent.width - 20px - self.width; y: 44px; text: Files.dur-label; color: Theme.text; font-family: Theme.body; font-size: 12px; }
+                y: parent.height - 102px; height: 102px; background: #000000b0;
+                Seek { x: 20px; y: 12px; width: parent.width - 40px; value: Files.progress; seek(f) => { Files.seek(f); } }
+                Text { x: 20px; y: 40px; text: Files.pos-label; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 600; }
+                Text { x: parent.width - 20px - self.width; y: 40px; text: Files.dur-label; color: #ffffffcc; font-family: Theme.body; font-size: 12px; }
+                if Files.viewer-has-prev || Files.viewer-has-next: HorizontalLayout {
+                    x: (parent.width - 176px) / 2; y: 48px; width: 176px; height: 40px;
+                    alignment: center; spacing: 8px;
+                    RoundButton {
+                        size: 38px; icon-size: 18px; icon: Icons.back; outlined: false; tint: #ffffff;
+                        opacity: Files.viewer-has-prev ? 1 : 0.3;
+                        clicked => { if (Files.viewer-has-prev) { Shell.haptic(); Files.prev(); } }
+                    }
+                    Text {
+                        text: Files.viewer-pos; color: #ffffffcc;
+                        font-family: Theme.body; font-size: 12px; font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    RoundButton {
+                        size: 38px; icon-size: 18px; icon: Icons.fwd; outlined: false; tint: #ffffff;
+                        opacity: Files.viewer-has-next ? 1 : 0.3;
+                        clicked => { if (Files.viewer-has-next) { Shell.haptic(); Files.next(); } }
+                    }
+                }
             }
         }
 
@@ -689,12 +830,49 @@ export component FilesApp inherits Rectangle {
         if Files.viewer == "pdf": Rectangle {
             y: parent.height - 84px; height: 60px;
             opacity: root.chrome ? 1 : 0;
+            visible: self.opacity > 0;
             animate opacity { duration: Theme.fast; }
             Rectangle {
                 x: (parent.width - 200px) / 2; width: 200px; height: 52px; border-radius: 26px; background: Theme.raised;
                 RoundButton { x: 4px; y: 4px; icon: Icons.back; outlined: false; clicked => { Files.prev(); } }
                 Text { text: Files.viewer-pos; color: Theme.text; font-family: Theme.body; font-size: 13px; }
                 RoundButton { x: parent.width - 48px; y: 4px; icon: Icons.fwd; outlined: false; clicked => { Files.next(); } }
+            }
+        }
+
+        // In-viewer delete confirmation modal
+        if root.confirm-viewer-del: Rectangle {
+            background: #00000099;
+            TouchArea { clicked => { root.confirm-viewer-del = false; } }
+            Rectangle {
+                x: 24px; y: (parent.height - self.height) / 2; width: parent.width - 48px;
+                height: 56px + vct.preferred-height + 8px + vcs.preferred-height + 24px + 42px + 20px;
+                border-radius: 26px; background: Theme.container-high;
+                TouchArea {}
+                Icon { x: (parent.width - 24px) / 2; y: 20px; d: Icons.trash; size: 24px; tint: Theme.error; }
+                vct := Text {
+                    x: 22px; y: 56px; width: parent.width - 44px; height: self.preferred-height;
+                    text: "Hapus " + Files.viewer-title + "?";
+                    horizontal-alignment: center; wrap: word-wrap;
+                    color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 500;
+                }
+                vcs := Text {
+                    x: 22px; y: vct.y + vct.height + 8px; width: parent.width - 44px; height: self.preferred-height;
+                    text: "File akan dihapus permanen dari penyimpanan";
+                    horizontal-alignment: center; wrap: word-wrap;
+                    color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+                }
+                HorizontalLayout {
+                    x: 20px; y: parent.height - 60px; width: parent.width - 40px; height: 40px; spacing: 8px; alignment: end;
+                    PillButton { label: "Batal"; clicked => { root.confirm-viewer-del = false; } }
+                    PillButton {
+                        label: "Hapus"; danger: true;
+                        clicked => {
+                            root.confirm-viewer-del = false;
+                            Files.delete-viewer();
+                        }
+                    }
+                }
             }
         }
     }

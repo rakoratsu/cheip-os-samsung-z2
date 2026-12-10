@@ -167,6 +167,14 @@ mod native_impl {
     static REC_WANT: AtomicBool = AtomicBool::new(false);
     static FLASH_MODE: AtomicI32 = AtomicI32::new(0); // 0=Off, 1=Flash, 2=Torch
     static FILTER_MODE: AtomicI32 = AtomicI32::new(0); // 0=Normal, 1=Analog, 2=B&W
+    static EV_VAL: AtomicI32 = AtomicI32::new(0); // -2..+2
+    static ISO_IDX: AtomicI32 = AtomicI32::new(0); // 0=Auto, 1=100, 2=200, 3=400, 4=800, 5=1600
+    static SHUTTER_IDX: AtomicI32 = AtomicI32::new(0); // 0=Auto, 1=1/500 .. 6=1/15
+    static WB_IDX: AtomicI32 = AtomicI32::new(0); // 0=Auto, 1=Day, 2=Cloudy, 3=Warm, 4=Cool
+    static TIMER_SEC: AtomicI32 = AtomicI32::new(0); // 0, 3, 10
+    static VIDEO_QUAL: AtomicI32 = AtomicI32::new(1); // 0=Hemat, 1=Standar, 2=Tinggi
+    static VIDEO_MIC: AtomicBool = AtomicBool::new(true);
+    static COUNTDOWN_GEN: AtomicU32 = AtomicU32::new(0);
     static TORCH_OWNED: AtomicBool = AtomicBool::new(false);
     static ROT_DEG: AtomicU32 = AtomicU32::new(0);
     static LAST_MEDIA_PATH: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
@@ -272,7 +280,7 @@ mod native_impl {
     }
 
     /// Find most recent image/video in Pictures/Camera, Videos, or Pictures and load thumbnail.
-    fn refresh_last_media() {
+    pub fn refresh_last_media() {
         std::thread::spawn(|| {
             let mut candidates: Vec<(std::time::SystemTime, PathBuf, bool)> = Vec::new();
             for dir in [camera_dir(), video_dir(), crate::files::home().join("Pictures")] {
@@ -301,6 +309,14 @@ mod native_impl {
             }
             candidates.sort_by(|a, b| b.0.cmp(&a.0));
             let Some((_, path, is_img)) = candidates.into_iter().next() else {
+                if let Ok(mut g) = LAST_MEDIA_PATH.lock() {
+                    *g = None;
+                }
+                let _ = slint::invoke_from_event_loop(|| {
+                    if let Some(ui) = ui_handle() {
+                        ui.global::<Cam>().set_has_last_photo(false);
+                    }
+                });
                 return;
             };
             if let Ok(mut g) = LAST_MEDIA_PATH.lock() {
@@ -316,6 +332,18 @@ mod native_impl {
                             let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, tw, th);
                             let c = ui.global::<Cam>();
                             c.set_last_photo(Image::from_rgba8(buf));
+                            c.set_has_last_photo(true);
+                        }
+                    });
+                }
+            } else {
+                let dst = crate::media::thumb_path(&path);
+                let _ = crate::media::video_thumb(&path, &dst, 160);
+                if dst.exists() {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let (Some(ui), Ok(img)) = (ui_handle(), Image::load_from_path(&dst)) {
+                            let c = ui.global::<Cam>();
+                            c.set_last_photo(img);
                             c.set_has_last_photo(true);
                         }
                     });
@@ -968,8 +996,13 @@ mod native_impl {
         let path = dir.join(format!("VID_{stamp}.mp4"));
         let size_arg = format!("{out_w}x{out_h}");
         let out_str = path.to_string_lossy().to_string();
+        let crf = match VIDEO_QUAL.load(Ordering::Relaxed) {
+            0 => "28",
+            2 => "18",
+            _ => "23",
+        };
+        let want_audio = VIDEO_MIC.load(Ordering::Relaxed);
 
-        // Try H.264 + 48 kHz ALSA mic first; fall back cleanly to video-only if mic is busy
         let spawn_ffmpeg = |with_audio: bool| -> std::io::Result<Child> {
             let mut cmd = Command::new("ffmpeg");
             cmd.args([
@@ -977,8 +1010,6 @@ mod native_impl {
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                "-thread_queue_size",
-                "128",
                 "-use_wallclock_as_timestamps",
                 "1",
                 "-f",
@@ -991,18 +1022,7 @@ mod native_impl {
                 "pipe:0",
             ]);
             if with_audio {
-                cmd.args([
-                    "-thread_queue_size",
-                    "128",
-                    "-f",
-                    "alsa",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "48000",
-                    "-i",
-                    "plughw:0,0",
-                ]);
+                cmd.args(["-f", "alsa", "-ac", "1", "-ar", "48000", "-i", "plughw:0,0"]);
             }
             cmd.args([
                 "-c:v",
@@ -1012,7 +1032,7 @@ mod native_impl {
                 "-tune",
                 "zerolatency",
                 "-crf",
-                "24",
+                crf,
                 "-pix_fmt",
                 "yuv420p",
                 "-threads",
@@ -1024,15 +1044,31 @@ mod native_impl {
                 cmd.args(["-c:a", "aac", "-b:a", "64k", "-shortest"]);
             }
             cmd.args(["-movflags", "+faststart", &out_str]);
+            let stderr_cfg = File::create("/tmp/cheip-cam-ffmpeg.err")
+                .map(Stdio::from)
+                .unwrap_or_else(|_| Stdio::null());
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(stderr_cfg)
                 .spawn()
         };
 
-        let mut child = spawn_ffmpeg(true).or_else(|_| spawn_ffmpeg(false)).ok()?;
+        let mut child = if want_audio {
+            let mut c = spawn_ffmpeg(true).ok();
+            if let Some(ref mut ch) = c {
+                // Verify ALSA mic didn't immediately fail (e.g., busy device)
+                std::thread::sleep(Duration::from_millis(80));
+                if let Ok(Some(st)) = ch.try_wait() {
+                    eprintln!("camera: ffmpeg+alsa exited early ({st}), retrying video-only");
+                    c = None;
+                }
+            }
+            c.or_else(|| spawn_ffmpeg(false).ok())?
+        } else {
+            spawn_ffmpeg(false).ok()?
+        };
         let mut stdin = child.stdin.take()?;
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(2);
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(3);
         let writer = std::thread::spawn(move || {
             while let Ok(buf) = rx.recv() {
                 if stdin.write_all(&buf).is_err() {
@@ -1075,11 +1111,18 @@ mod native_impl {
                 ui.global::<Cam>().set_rec(false);
             }
         });
-        set_status_ui("Saving video…", 0);
+        set_status_ui("Menyimpan video…", 0);
 
         std::thread::spawn(move || {
-            let ok = rec.child.wait().map(|s| s.success()).unwrap_or(false)
-                && fs::metadata(&path).map(|m| m.len() > 1024).unwrap_or(false);
+            let status_ok = rec.child.wait().map(|s| s.success()).unwrap_or(false);
+            let ok = status_ok && fs::metadata(&path).map(|m| m.len() > 1024).unwrap_or(false);
+            if !ok {
+                if let Ok(err) = fs::read_to_string("/tmp/cheip-cam-ffmpeg.err") {
+                    if !err.trim().is_empty() {
+                        eprintln!("camera: ffmpeg stderr: {}", err.trim());
+                    }
+                }
+            }
             eprintln!("camera: video {} ({dur}s, ok={ok})", path.display());
             if ok {
                 if let Ok(mut g) = LAST_MEDIA_PATH.lock() {
@@ -1090,10 +1133,10 @@ mod native_impl {
                         crate::ctl_files::index(&ui, &st, true);
                     }
                 });
-                set_status_ui("Video saved", 1600);
+                set_status_ui("Video tersimpan", 1600);
             } else {
                 let _ = fs::remove_file(&path);
-                set_status_ui("Video failed", 2000);
+                set_status_ui("Video gagal disimpan", 2200);
             }
         });
     }
@@ -1282,45 +1325,119 @@ mod native_impl {
             );
             cpu_us_sum += cpu_t0.elapsed().as_micros() as u64;
 
-            // Smooth grey-world AWB update
-            if mr > 2.0 && mg > 2.0 && mb > 2.0 {
-                let tr = (mg / mr).clamp(0.85, 2.3);
-                let tb = (mg / mb).clamp(0.85, 2.7);
-                gain_r = gain_r * 0.85 + tr * 0.15;
-                gain_b = gain_b * 0.85 + tb * 0.15;
+            // White Balance: Auto grey-world OR Pro Mode manual WB presets
+            let wb = WB_IDX.load(Ordering::Relaxed);
+            match wb {
+                1 => {
+                    // Daylight 5500K
+                    gain_r = 1.28;
+                    gain_b = 1.38;
+                }
+                2 => {
+                    // Cloudy 6500K (warmer)
+                    gain_r = 1.46;
+                    gain_b = 1.20;
+                }
+                3 => {
+                    // Tungsten 3200K (cooler blue counterbalance)
+                    gain_r = 0.96;
+                    gain_b = 1.92;
+                }
+                4 => {
+                    // Fluorescent / Cool
+                    gain_r = 1.12;
+                    gain_b = 1.56;
+                }
+                _ => {
+                    if mr > 2.0 && mg > 2.0 && mb > 2.0 {
+                        let tr = (mg / mr).clamp(0.85, 2.3);
+                        let tb = (mg / mb).clamp(0.85, 2.7);
+                        gain_r = gain_r * 0.85 + tr * 0.15;
+                        gain_b = gain_b * 0.85 + tb * 0.15;
+                    }
+                }
             }
 
-            // Smooth center-weighted AE: keep full 30 fps (vblank=40) up to 16x gain!
-            if frame_no % 3 == 1 && ae_luma > 0.1 {
-                let target = 52.0f32;
+            // Exposure & ISO: supports Full Auto + EV comp, ISO Priority, Shutter Priority, and Full Manual!
+            let iso_idx = ISO_IDX.load(Ordering::Relaxed);
+            let shut_idx = SHUTTER_IDX.load(Ordering::Relaxed);
+            let ev_val = EV_VAL.load(Ordering::Relaxed).clamp(-2, 2);
+
+            let manual_gain: Option<i32> = match iso_idx {
+                1 => Some(16),
+                2 => Some(32),
+                3 => Some(64),
+                4 => Some(128),
+                5 => Some(256),
+                _ => None,
+            };
+            let manual_shut: Option<(i32, i32)> = match shut_idx {
+                1 => Some((VBLANK_MIN, 120)),   // ~1/500s
+                2 => Some((VBLANK_MIN, 240)),   // ~1/250s
+                3 => Some((VBLANK_MIN, 600)),   // ~1/100s
+                4 => Some((VBLANK_MIN, 1200)),  // ~1/50s
+                5 => Some((VBLANK_MIN, 1980)),  // ~1/25s
+                6 => Some((VBLANK_MAX_AE, 2940)), // ~1/15s
+                _ => None,
+            };
+
+            if let (Some(mgain), Some((mvb, mexp))) = (manual_gain, manual_shut) {
+                if mvb != vblank {
+                    vblank = mvb;
+                    set_ctrl(sfd, V4L2_CID_VBLANK, vblank);
+                }
+                if mexp != exp {
+                    exp = mexp;
+                    set_ctrl(sfd, V4L2_CID_EXPOSURE, exp);
+                }
+                if mgain != gain {
+                    gain = mgain;
+                    set_ctrl(sfd, V4L2_CID_ANALOGUE_GAIN, gain);
+                }
+            } else if frame_no % 3 == 1 && ae_luma > 0.1 {
+                let target = 52.0f32 * 2.0f32.powf(ev_val as f32 * 0.55);
                 let ratio = target / ae_luma;
-                if !(0.87..=1.15).contains(&ratio) {
+                let force_priority = manual_gain.is_some_and(|g| g != gain)
+                    || manual_shut.is_some_and(|(_, e)| e != exp);
+                if force_priority || !(0.87..=1.15).contains(&ratio) {
                     let damped = 1.0 + (ratio - 1.0) * 0.55;
                     let cur_ev = (exp as f32) * (gain as f32);
-                    let max_ev = ((SENSOR_H as i32 + VBLANK_MAX_AE - 4) as f32) * (GAIN_MAX as f32);
+                    let max_low_exp = SENSOR_H as i32 + VBLANK_MAX_AE - 4;
+                    let max_ev = (max_low_exp as f32) * (GAIN_MAX as f32);
                     let min_ev = (EXP_MIN as f32) * (GAIN_MIN as f32);
                     let next_ev = (cur_ev * damped).clamp(min_ev, max_ev);
 
-                    let (new_vb, new_exp, new_gain) =
-                        if next_ev <= (EXP_BASE_MAX as f32) * (GAIN_MIN as f32) {
-                            (
-                                VBLANK_MIN,
-                                (next_ev / GAIN_MIN as f32).round() as i32,
-                                GAIN_MIN,
-                            )
-                        } else if next_ev <= (EXP_BASE_MAX as f32) * (GAIN_MAX as f32) {
-                            (
-                                VBLANK_MIN,
-                                EXP_BASE_MAX,
-                                (next_ev / EXP_BASE_MAX as f32).round() as i32,
-                            )
+                    let (new_vb, new_exp, new_gain) = if let Some(mgain) = manual_gain {
+                        // ISO Priority: lock gain, solve exposure
+                        let e = ((next_ev / mgain as f32).round() as i32).clamp(EXP_MIN, max_low_exp);
+                        let vb_needed = if e <= EXP_BASE_MAX {
+                            VBLANK_MIN
                         } else {
-                            let max_low_exp = SENSOR_H as i32 + VBLANK_MAX_AE - 4;
-                            let e = ((next_ev / GAIN_MAX as f32).round() as i32)
-                                .clamp(EXP_BASE_MAX, max_low_exp);
-                            let vb_needed = ((e + 4 - SENSOR_H as i32).max(VBLANK_MIN) + 1) & !1;
-                            (vb_needed, e, GAIN_MAX)
+                            ((e + 4 - SENSOR_H as i32).max(VBLANK_MIN) + 1) & !1
                         };
+                        (vb_needed, e, mgain)
+                    } else if let Some((mvb, mexp)) = manual_shut {
+                        // Shutter Priority: lock shutter, solve gain
+                        let g = ((next_ev / mexp as f32).round() as i32).clamp(GAIN_MIN, GAIN_MAX);
+                        (mvb, mexp, g)
+                    } else if next_ev <= (EXP_BASE_MAX as f32) * (GAIN_MIN as f32) {
+                        (
+                            VBLANK_MIN,
+                            (next_ev / GAIN_MIN as f32).round() as i32,
+                            GAIN_MIN,
+                        )
+                    } else if next_ev <= (EXP_BASE_MAX as f32) * (GAIN_MAX as f32) {
+                        (
+                            VBLANK_MIN,
+                            EXP_BASE_MAX,
+                            (next_ev / EXP_BASE_MAX as f32).round() as i32,
+                        )
+                    } else {
+                        let e = ((next_ev / GAIN_MAX as f32).round() as i32)
+                            .clamp(EXP_BASE_MAX, max_low_exp);
+                        let vb_needed = ((e + 4 - SENSOR_H as i32).max(VBLANK_MIN) + 1) & !1;
+                        (vb_needed, e, GAIN_MAX)
+                    };
 
                     if new_vb != vblank {
                         vblank = new_vb;
@@ -1335,6 +1452,47 @@ mod native_impl {
                         set_ctrl(sfd, V4L2_CID_ANALOGUE_GAIN, gain);
                     }
                 }
+            }
+
+            // Update Pro Mode live telemetry strip every ~12 frames
+            if frame_no % 12 == 2 {
+                let iso_est = ((gain as f32 / 16.0) * 100.0).round() as i32;
+                let shut_str = if exp <= 150 {
+                    "1/500s"
+                } else if exp <= 320 {
+                    "1/250s"
+                } else if exp <= 750 {
+                    "1/100s"
+                } else if exp <= 1400 {
+                    "1/50s"
+                } else if exp <= 2200 {
+                    "1/25s"
+                } else {
+                    "1/15s"
+                };
+                let wb_str = match wb {
+                    1 => "5500K",
+                    2 => "6500K",
+                    3 => "3200K",
+                    4 => "4200K",
+                    _ => "AWB",
+                };
+                let ev_str = if ev_val > 0 {
+                    format!(" · EV+{ev_val}")
+                } else if ev_val < 0 {
+                    format!(" · EV{ev_val}")
+                } else {
+                    String::new()
+                };
+                let hud = format!("ISO {iso_est} · {shut_str} · {wb_str}{ev_str}");
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_handle() {
+                        let c = ui.global::<Cam>();
+                        if c.get_hud_info().as_str() != hud {
+                            c.set_hud_info(hud.into());
+                        }
+                    }
+                });
             }
 
             // Video recording start/stop/feed
@@ -1509,10 +1667,46 @@ mod native_impl {
                 std::thread::spawn(run_camera_loop);
             }
         } else if was {
+            COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
+            ui.global::<Cam>().set_countdown(0);
             CAPTURE_REQ.store(false, Ordering::SeqCst);
             REC_WANT.store(false, Ordering::SeqCst);
             set_camera_torch(false);
         }
+    }
+
+    fn fire_photo_now() {
+        if !ACTIVE.load(Ordering::Relaxed) || REC_WANT.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(ui) = ui_handle() {
+            let c = ui.global::<Cam>();
+            c.set_countdown(0);
+            c.set_capturing(true);
+            if ui.global::<crate::Sys>().get_ringer() == 0 {
+                crate::controller::play_system(Sound::Lock, 0.7);
+            }
+        }
+        CAPTURE_REQ.store(true, Ordering::SeqCst);
+    }
+
+    fn run_countdown_step(gen: u32, rem: i32) {
+        if COUNTDOWN_GEN.load(Ordering::SeqCst) != gen || !ACTIVE.load(Ordering::Relaxed) {
+            return;
+        }
+        if rem <= 0 {
+            fire_photo_now();
+            return;
+        }
+        if let Some(ui) = ui_handle() {
+            ui.global::<Cam>().set_countdown(rem);
+            if ui.global::<crate::Sys>().get_ringer() == 0 {
+                crate::controller::play_system(Sound::Lock, 0.35);
+            }
+        }
+        slint::Timer::single_shot(Duration::from_secs(1), move || {
+            run_countdown_step(gen, rem - 1);
+        });
     }
 
     pub fn wire(ui: &AppWindow, st: &Shared) {
@@ -1530,12 +1724,106 @@ mod native_impl {
                 return;
             }
             if let Some(ui) = ui_handle() {
-                ui.global::<Cam>().set_capturing(true);
-                if ui.global::<crate::Sys>().get_ringer() == 0 {
-                    crate::controller::play_system(Sound::Lock, 0.7);
+                // Tapping shutter during active countdown cancels it cleanly
+                if ui.global::<Cam>().get_countdown() > 0 {
+                    COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
+                    ui.global::<Cam>().set_countdown(0);
+                    set_status_ui("Timer dibatalkan", 1000);
+                    return;
                 }
             }
-            CAPTURE_REQ.store(true, Ordering::SeqCst);
+            let tsec = TIMER_SEC.load(Ordering::Relaxed);
+            if tsec > 0 {
+                let gen = COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                run_countdown_step(gen, tsec);
+            } else {
+                fire_photo_now();
+            }
+        });
+
+        cam.on_set_ev(|v| {
+            let v = v.clamp(-2, 2);
+            EV_VAL.store(v, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_ev_val(v);
+            }
+        });
+
+        cam.on_set_iso(|v| {
+            let v = v.clamp(0, 5);
+            ISO_IDX.store(v, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_iso_idx(v);
+            }
+        });
+
+        cam.on_set_shutter(|v| {
+            let v = v.clamp(0, 6);
+            SHUTTER_IDX.store(v, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_shutter_idx(v);
+            }
+        });
+
+        cam.on_set_wb(|v| {
+            let v = v.clamp(0, 4);
+            WB_IDX.store(v, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_wb_idx(v);
+            }
+        });
+
+        cam.on_cycle_timer(|| {
+            let cur = TIMER_SEC.load(Ordering::Relaxed);
+            let next = match cur {
+                0 => 3,
+                3 => 10,
+                _ => 0,
+            };
+            TIMER_SEC.store(next, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_timer_sec(next);
+            }
+            let msg = match next {
+                3 => "Timer 3 detik",
+                10 => "Timer 10 detik",
+                _ => "Timer mati",
+            };
+            set_status_ui(msg, 1100);
+        });
+
+        cam.on_set_video_qual(|v| {
+            let v = v.clamp(0, 2);
+            VIDEO_QUAL.store(v, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_video_qual(v);
+            }
+        });
+
+        cam.on_toggle_video_mic(|| {
+            let next = !VIDEO_MIC.load(Ordering::Relaxed);
+            VIDEO_MIC.store(next, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                ui.global::<Cam>().set_video_mic(next);
+            }
+            set_status_ui(if next { "Mic Video Aktif" } else { "Mic Video Bisu" }, 1100);
+        });
+
+        cam.on_reset_pro(|| {
+            EV_VAL.store(0, Ordering::Relaxed);
+            ISO_IDX.store(0, Ordering::Relaxed);
+            SHUTTER_IDX.store(0, Ordering::Relaxed);
+            WB_IDX.store(0, Ordering::Relaxed);
+            TIMER_SEC.store(0, Ordering::Relaxed);
+            if let Some(ui) = ui_handle() {
+                let c = ui.global::<Cam>();
+                c.set_ev_val(0);
+                c.set_iso_idx(0);
+                c.set_shutter_idx(0);
+                c.set_wb_idx(0);
+                c.set_timer_sec(0);
+            }
+            set_status_ui("Pro: Reset Auto", 1100);
         });
 
         cam.on_toggle_record(|| {
@@ -1634,7 +1922,10 @@ mod native_impl {
 }
 
 #[cfg(feature = "native")]
-pub use native_impl::{sync, timer, trigger_shutter, wire};
+pub use native_impl::{refresh_last_media, sync, timer, trigger_shutter, wire};
+
+#[cfg(not(feature = "native"))]
+pub fn refresh_last_media() {}
 
 #[cfg(not(feature = "native"))]
 pub fn sync(_ui: &AppWindow) {}

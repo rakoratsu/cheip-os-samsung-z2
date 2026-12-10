@@ -10,6 +10,10 @@ use crate::*;
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+static IMAGE_LOAD_GEN: AtomicU32 = AtomicU32::new(0);
+static VIDEO_FRAME_BUSY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Default)]
 pub struct Meta {
@@ -149,6 +153,7 @@ fn run_job(ui: &AppWindow, st: &mut State, label: String, job: impl FnOnce() -> 
             }
             // the categories count again, in the background
             index(&ui, &shared, true);
+            crate::ctl_camera::refresh_last_media();
         });
     });
 }
@@ -370,83 +375,200 @@ fn open_category(ui: &AppWindow, st: &mut State, id: &str) {
     load_meta(ui, st, list);
 }
 
-/// Open a specific photo or video file directly in Files' viewer (used by Camera last-media button)
+/// Open a specific photo or video file directly in Files' viewer (used by Camera last-media button).
+/// When opened from Camera (`Pictures/Camera` or `Videos`), builds a unified newest-first Camera Roll
+/// containing BOTH photos and videos so the user can swipe seamlessly across all captured media.
 pub fn open_image_path(ui: &AppWindow, st: &mut State, path: &Path) {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov") {
+    let home = files::home();
+    let cam_dir = home.join("Pictures").join("Camera");
+    let vid_dir = home.join("Videos");
+    let parent = path.parent().unwrap_or_else(|| Path::new("/"));
+
+    let mut items: Vec<Entry> = Vec::new();
+    if parent == cam_dir || parent == vid_dir {
+        for e in files::list(&cam_dir, false) {
+            if e.kind == Kind::Image {
+                items.push(e);
+            }
+        }
+        for e in files::list(&vid_dir, false) {
+            if e.kind == Kind::Video {
+                items.push(e);
+            }
+        }
+    } else {
+        for e in files::list(parent, false) {
+            if matches!(e.kind, Kind::Image | Kind::Video) {
+                items.push(e);
+            }
+        }
+    }
+    items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| b.name.cmp(&a.name)));
+    if !items.iter().any(|x| x.path == path) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let kind = if matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov") {
+            Kind::Video
+        } else {
+            Kind::Image
+        };
+        if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
+            items.insert(
+                0,
+                Entry {
+                    path: path.to_path_buf(),
+                    name,
+                    kind,
+                    size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                    modified: chrono::Local::now().timestamp(),
+                },
+            );
+        }
+    }
+    let idx = items.iter().position(|x| x.path == path).unwrap_or(0);
+    st.fx.viewer_list = items;
+    st.fx.viewer_idx = idx;
+    show_viewer_item(ui, st);
+}
+
+// ---------- visori e lettore ----------
+
+/// Unified photo/video viewer dispatcher for `viewer_list[viewer_idx]`.
+fn show_viewer_item(ui: &AppWindow, st: &mut State) {
+    let Some(e) = st.fx.viewer_list.get(st.fx.viewer_idx).cloned() else { return };
+    let total = st.fx.viewer_list.len();
+    let f = ui.global::<Files>();
+    f.set_viewer_title(e.name.clone().into());
+    f.set_viewer_pos(if total > 0 { format!("{} / {}", st.fx.viewer_idx + 1, total) } else { String::new() }.into());
+    f.set_viewer_has_prev(st.fx.viewer_idx > 0);
+    f.set_viewer_has_next(st.fx.viewer_idx + 1 < total);
+
+    if e.kind == Kind::Video {
+        IMAGE_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
         if !ensure_player(ui, st) {
             return;
         }
-        let f = ui.global::<Files>();
         f.set_audio_active(false);
         f.set_audio_full(false);
         st.fx.video = true;
+        VIDEO_FRAME_BUSY.store(false, Ordering::Relaxed);
+        let dur_hint = st.fx.meta.get(&e.path).and_then(|m| m.info.clone());
+        let info_str = match dur_hint {
+            Some(d) if !d.is_empty() => format!("{d} · {} · {}", files::human_size(e.size), when(e.modified)),
+            _ => format!("{} · {}", files::human_size(e.size), when(e.modified)),
+        };
+        f.set_viewer_info(info_str.into());
+        #[cfg(target_arch = "wasm32")]
+        let thumb = crate::vfs::find(&e.path).and_then(|v| v.data).and_then(crate::vfs::decode);
+        #[cfg(not(target_arch = "wasm32"))]
+        let thumb = thumb_image(&mut st.fx, &e.path);
+        f.set_viewer_image(thumb.unwrap_or_default());
+        f.set_progress(0.0);
+        f.set_pos_label("0:00".into());
+        f.set_dur_label("0:00".into());
         if let Some(p) = st.fx.player.as_mut() {
-            let _ = p.load(path);
+            let _ = p.load(&e.path);
         }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Video".into());
-        f.set_viewer_image(Image::default());
-        f.set_viewer_title(name.into());
-        f.set_viewer_pos("".into());
         f.set_playing(true);
         f.set_viewer("video".into());
         return;
     }
 
-    let dir = path.parent().unwrap_or_else(|| Path::new("/"));
-    let mut imgs: Vec<Entry> = files::list(dir, false)
-        .into_iter()
-        .filter(|e| e.kind == Kind::Image)
-        .collect();
-    imgs.sort_by(|a, b| b.modified.cmp(&a.modified));
-    if imgs.is_empty() {
-        if let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) {
-            imgs.push(Entry {
-                path: path.to_path_buf(),
-                name,
-                kind: Kind::Image,
-                size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
-                modified: chrono::Local::now().timestamp(),
-            });
+    // Photo item: stop video player cleanly if we swiped from a video to a photo
+    if st.fx.video {
+        if let Some(p) = st.fx.player.as_mut() {
+            p.stop();
         }
+        st.fx.video = false;
+        f.set_playing(false);
     }
-    let idx = imgs.iter().position(|x| x.path == path).unwrap_or(0);
-    st.fx.viewer_list = imgs;
-    st.fx.viewer_idx = idx;
     show_image(ui, st);
 }
 
-// ---------- visori e lettore ----------
-
 fn show_image(ui: &AppWindow, st: &mut State) {
     let Some(e) = st.fx.viewer_list.get(st.fx.viewer_idx).cloned() else { return };
+    let total = st.fx.viewer_list.len();
     let f = ui.global::<Files>();
     f.set_viewer_title(e.name.clone().into());
-    f.set_viewer_pos(format!("{} / {}", st.fx.viewer_idx + 1, st.fx.viewer_list.len()).into());
-    // Immagine intera ridotta a 720 px: una foto da 13 MP non deve entrare tutta in RAM
+    f.set_viewer_pos(format!("{} / {}", st.fx.viewer_idx + 1, total).into());
+    f.set_viewer_has_prev(st.fx.viewer_idx > 0);
+    f.set_viewer_has_next(st.fx.viewer_idx + 1 < total);
+    let base_info = format!("{} · {}", files::human_size(e.size), when(e.modified));
+    f.set_viewer_info(base_info.clone().into());
+
     #[cfg(target_arch = "wasm32")]
-    let opened = crate::vfs::find(&e.path).and_then(|v| v.data).and_then(|d| image::load_from_memory(d).ok());
+    {
+        let opened = crate::vfs::find(&e.path).and_then(|v| v.data).and_then(|d| image::load_from_memory(d).ok());
+        let img = opened.map(|i| i.thumbnail(720, 1280).to_rgba8()).map(|i| {
+            let (w, h) = (i.width(), i.height());
+            Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(i.as_raw(), w, h))
+        });
+        f.set_viewer_image(img.unwrap_or_default());
+        f.set_viewer("image".into());
+        return;
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    let opened = image::open(&e.path).ok();
-    let img = opened.map(|i| i.thumbnail(720, 1280).to_rgba8()).map(|i| {
-        let (w, h) = (i.width(), i.height());
-        Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(i.as_raw(), w, h))
-    });
-    f.set_viewer_image(img.unwrap_or_default());
-    f.set_viewer("image".into());
+    {
+        // Demo / screenshot mode stays synchronous so snapshots render immediately
+        if !st.live {
+            let opened = image::open(&e.path).ok();
+            let img = opened.map(|i| i.thumbnail(960, 1280).to_rgba8()).map(|i| {
+                let (w, h) = (i.width(), i.height());
+                Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(i.as_raw(), w, h))
+            });
+            f.set_viewer_image(img.unwrap_or_default());
+            f.set_viewer("image".into());
+            return;
+        }
+
+        // Instant cached thumbnail preview while full high-res JPEG decodes off-thread
+        if let Some(thumb) = thumb_image(&mut st.fx, &e.path) {
+            f.set_viewer_image(thumb);
+        } else {
+            f.set_viewer_image(Image::default());
+        }
+        f.set_viewer("image".into());
+
+        let gen = IMAGE_LOAD_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        let path = e.path.clone();
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let decoded = image::open(&path).ok().map(|img| {
+                let (ow, oh) = (img.width(), img.height());
+                let rgba = img.thumbnail(960, 1280).to_rgba8();
+                let (w, h) = (rgba.width(), rgba.height());
+                (w, h, rgba.into_raw(), ow, oh)
+            });
+            let _ = slint::invoke_from_event_loop(move || {
+                if IMAGE_LOAD_GEN.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let Some(ui) = weak.upgrade() else { return };
+                let f = ui.global::<Files>();
+                if f.get_viewer() != "image" {
+                    return;
+                }
+                if let Some((w, h, raw, ow, oh)) = decoded {
+                    f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, w, h)));
+                    f.set_viewer_info(format!("{ow}×{oh} · {base_info}").into());
+                } else {
+                    f.set_status("Gagal memuat foto".into());
+                }
+            });
+        });
+    }
 }
 
 fn show_pdf_page(ui: &AppWindow, st: &mut State) {
     let Some((p, page, pages)) = st.fx.pdf.clone() else { return };
     let f = ui.global::<Files>();
     f.set_viewer_pos(format!("Page {page} / {pages}").into());
+    f.set_viewer_has_prev(page > 1);
+    f.set_viewer_has_next(page < pages);
     #[cfg(target_arch = "wasm32")]
     {
         let img = crate::vfs::find(&p).and_then(|v| v.pages.get(page as usize - 1)).and_then(|b| crate::vfs::decode(b));
@@ -470,15 +592,24 @@ fn ensure_player(ui: &AppWindow, st: &mut State) -> bool {
     }
     let weak = ui.as_weak();
     let weak = std::sync::Mutex::new(weak);
-    match Player::new(720, move |w, h, data| {
+    // 480px max width matches the phone's 480x800 LCD and keeps SW H.264 playback smooth
+    match Player::new(480, move |w, h, data| {
+        if VIDEO_FRAME_BUSY.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let weak = weak.lock().map(|g| g.clone()).ok();
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(ui) = weak.and_then(|w| w.upgrade()) else { return };
-            let f = ui.global::<Files>();
-            if f.get_viewer() == "video" {
-                f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h)));
+        let res = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.and_then(|w| w.upgrade()) {
+                let f = ui.global::<Files>();
+                if f.get_viewer() == "video" {
+                    f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h)));
+                }
             }
+            VIDEO_FRAME_BUSY.store(false, Ordering::Relaxed);
         });
+        if res.is_err() {
+            VIDEO_FRAME_BUSY.store(false, Ordering::Relaxed);
+        }
     }) {
         Ok(p) => {
             st.fx.player = Some(p);
@@ -564,29 +695,15 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             Kind::Image => {
                 s.fx.viewer_list = s.fx.list.iter().filter(|x| x.kind == Kind::Image).cloned().collect();
                 s.fx.viewer_idx = s.fx.viewer_list.iter().position(|x| x.path == e.path).unwrap_or(0);
-                show_image(&ui, &mut s);
+                show_viewer_item(&ui, &mut s);
             }
             Kind::Video => {
-                // Un solo lettore: il video ferma la musica
-                if !ensure_player(&ui, &mut s) {
-                    return;
+                s.fx.viewer_list = s.fx.list.iter().filter(|x| x.kind == Kind::Video).cloned().collect();
+                if s.fx.viewer_list.is_empty() {
+                    s.fx.viewer_list.push(e.clone());
                 }
-                f.set_audio_active(false);
-                f.set_audio_full(false);
-                s.fx.video = true;
-                if let Some(p) = s.fx.player.as_mut() {
-                    let _ = p.load(&e.path);
-                }
-                // Primo fotogramma subito, poi arrivano quelli del lettore
-                #[cfg(target_arch = "wasm32")]
-                let thumb = crate::vfs::find(&e.path).and_then(|v| v.data).and_then(crate::vfs::decode);
-                #[cfg(not(target_arch = "wasm32"))]
-                let thumb = thumb_image(&mut s.fx, &e.path);
-                f.set_viewer_image(thumb.unwrap_or_default());
-                f.set_viewer_title(e.name.into());
-                f.set_viewer_pos("".into());
-                f.set_playing(true);
-                f.set_viewer("video".into());
+                s.fx.viewer_idx = s.fx.viewer_list.iter().position(|x| x.path == e.path).unwrap_or(0);
+                show_viewer_item(&ui, &mut s);
             }
             Kind::Audio => {
                 // the shared player (Music's): lock screen and shade controls,
@@ -605,6 +722,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             Kind::Pdf => {
                 let pages = media::pdf_pages(&e.path).unwrap_or(0);
                 f.set_viewer_title(e.name.clone().into());
+                f.set_viewer_info(format!("{} · {}", files::human_size(e.size), when(e.modified)).into());
                 if pages == 0 {
                     f.set_viewer("none".into());
                     return;
@@ -617,6 +735,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             Kind::Doc | Kind::Text => {
                 let text = if e.kind == Kind::Doc { media::office_text(&e.path).unwrap_or_default() } else { files::preview_text(&e.path) };
                 f.set_viewer_title(e.name.into());
+                f.set_viewer_info(format!("{} · {}", files::human_size(e.size), when(e.modified)).into());
                 f.set_viewer_pos("".into());
                 f.set_viewer_text(text.into());
                 f.set_viewer("text".into());
@@ -624,6 +743,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             Kind::Apk => show_apk(&ui, &mut s, &e.path),
             Kind::Other => {
                 f.set_viewer_title(e.name.into());
+                f.set_viewer_info(format!("{} · {}", files::human_size(e.size), when(e.modified)).into());
                 f.set_viewer_pos("".into());
                 f.set_viewer("none".into());
             }
@@ -631,9 +751,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     }));
     f.on_next(with!(ui, st, |ui, s| {
         let v = ui.global::<Files>().get_viewer();
-        if v == "image" && s.fx.viewer_idx + 1 < s.fx.viewer_list.len() {
+        if (v == "image" || v == "video") && s.fx.viewer_idx + 1 < s.fx.viewer_list.len() {
             s.fx.viewer_idx += 1;
-            show_image(&ui, &mut s);
+            show_viewer_item(&ui, &mut s);
         } else if v == "pdf" {
             if let Some((_, page, pages)) = s.fx.pdf.as_mut() {
                 if *page < *pages {
@@ -645,9 +765,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     }));
     f.on_prev(with!(ui, st, |ui, s| {
         let v = ui.global::<Files>().get_viewer();
-        if v == "image" && s.fx.viewer_idx > 0 {
+        if (v == "image" || v == "video") && s.fx.viewer_idx > 0 {
             s.fx.viewer_idx -= 1;
-            show_image(&ui, &mut s);
+            show_viewer_item(&ui, &mut s);
         } else if v == "pdf" {
             if let Some((_, page, _)) = s.fx.pdf.as_mut() {
                 if *page > 1 {
@@ -658,21 +778,81 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         }
     }));
     f.on_close_viewer(with!(ui, st, |ui, s| {
+        IMAGE_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
         let f = ui.global::<Files>();
         if f.get_viewer() == "video" {
             if let Some(p) = s.fx.player.as_mut() {
                 p.stop();
             }
+            s.fx.video = false;
             f.set_playing(false);
         }
         f.set_viewer("".into());
+        f.set_viewer_info("".into());
+        f.set_viewer_has_prev(false);
+        f.set_viewer_has_next(false);
         f.set_viewer_image(Image::default());
         f.set_viewer_text("".into());
         s.fx.pdf = None;
     }));
+    f.on_delete_viewer(with!(ui, st, |ui, s| {
+        let Some(cur) = s.fx.viewer_list.get(s.fx.viewer_idx).cloned() else { return };
+        let f = ui.global::<Files>();
+        if files::protected(&cur.path) {
+            f.set_status(files::PROTECTED_MSG.into());
+            return;
+        }
+        IMAGE_LOAD_GEN.fetch_add(1, Ordering::SeqCst);
+        if s.fx.video {
+            if let Some(p) = s.fx.player.as_mut() {
+                p.stop();
+            }
+            s.fx.video = false;
+            f.set_playing(false);
+        }
+        if s.live && !files::remove(&cur.path) {
+            f.set_status(format!("Gagal menghapus {}", cur.name).into());
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let tp = media::thumb_path(&cur.path);
+            let _ = std::fs::remove_file(&tp);
+            s.fx.images.remove(&tp);
+        }
+        s.fx.meta.remove(&cur.path);
+        let del_idx = s.fx.viewer_idx;
+        s.fx.viewer_list.remove(del_idx);
+        s.fx.list.retain(|x| x.path != cur.path);
+        s.fx.all.retain(|x| x.path != cur.path);
+        s.fx.sel.retain(|p| *p != cur.path);
+        push_list(&ui, &mut s);
+        push_home(&ui, &s);
+        crate::ctl_camera::refresh_last_media();
+        f.set_status(format!("Dihapus: {}", cur.name).into());
+        if s.fx.viewer_list.is_empty() {
+            f.set_viewer("".into());
+            f.set_viewer_info("".into());
+            f.set_viewer_has_prev(false);
+            f.set_viewer_has_next(false);
+            f.set_viewer_image(Image::default());
+        } else {
+            if s.fx.viewer_idx >= s.fx.viewer_list.len() {
+                s.fx.viewer_idx = s.fx.viewer_list.len() - 1;
+            }
+            show_viewer_item(&ui, &mut s);
+        }
+    }));
     f.on_play_pause(with!(ui, st, |ui, s| {
+        let is_video = s.fx.video;
         if let Some(p) = s.fx.player.as_mut() {
             let play = !p.is_playing();
+            if play && is_video {
+                let (pos, dur) = (p.position(), p.duration());
+                if dur > 0 && pos >= dur.saturating_sub(1) {
+                    p.seek_secs(0);
+                }
+            }
             p.set_playing(play);
             ui.global::<Files>().set_playing(play);
         }
@@ -680,6 +860,19 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     f.on_seek(with!(ui, st, |_ui, s, v| {
         if let Some(p) = s.fx.player.as_ref() {
             p.seek_fraction(v);
+        }
+    }));
+    f.on_seek_rel(with!(ui, st, |ui, s, delta| {
+        if let Some(p) = s.fx.player.as_ref() {
+            let (pos, dur) = (p.position(), p.duration());
+            let max_s = if dur > 0 { dur as i64 } else { (pos as i64).saturating_add(delta.max(0) as i64) };
+            let target = (pos as i64 + delta as i64).clamp(0, max_s) as u64;
+            p.seek_secs(target);
+            let f = ui.global::<Files>();
+            f.set_pos_label(media::fmt_duration(target).into());
+            if dur > 0 {
+                f.set_progress((target as f32 / dur as f32).clamp(0.0, 1.0));
+            }
         }
     }));
     f.on_track_next(with!(ui, st, |ui, s| {

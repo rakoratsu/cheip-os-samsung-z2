@@ -503,7 +503,7 @@ export component NotesApp inherits Rectangle {
     }
 }
 
-// ---------- Fotocamera (Minimal iOS Camera UI) ----------
+// ---------- Fotocamera (Minimal iOS Camera UI + Pro Controls) ----------
 export component CameraApp inherits Rectangle {
     background: #000000;
     property <bool> land: root.width > root.height;
@@ -513,6 +513,9 @@ export component CameraApp inherits Rectangle {
     property <bool> focus-show: false;
     property <length> focus-x: 0px;
     property <length> focus-y: 0px;
+    // Pro Mode drawer tab: 0=EV, 1=ISO, 2=Shutter, 3=WB, 4=SET
+    property <int> pro-tab: 0;
+    property <bool> pro-active: Cam.ev-val != 0 || Cam.iso-idx != 0 || Cam.shutter-idx != 0 || Cam.wb-idx != 0 || Cam.timer-sec != 0;
 
     focus-timer := Timer {
         interval: 950ms;
@@ -570,15 +573,230 @@ export component CameraApp inherits Rectangle {
             background: #000000cc;
         }
 
+        // Live Pro telemetry HUD pill (top-left of viewfinder)
+        if (Cam.pro-open || root.pro-active) && !Cam.hud-info.is-empty: Rectangle {
+            x: 10px; y: 10px;
+            width: min(parent.width - 74px, hudt.preferred-width + 18px); height: 22px;
+            border-radius: 11px;
+            background: #00000099;
+            border-width: 1px; border-color: #ffd60a55;
+            hudt := Text {
+                x: 8px; width: parent.width - 16px;
+                text: Cam.hud-info; color: #ffd60a;
+                font-family: Theme.body; font-size: 10px; font-weight: 600;
+                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            }
+        }
+
+        // Active photo timer badge (top-right of viewfinder)
+        if Cam.timer-sec > 0 && Cam.mode == 0: Rectangle {
+            x: parent.width - 56px; y: 10px;
+            width: 46px; height: 22px; border-radius: 11px;
+            background: #00000099; border-width: 1px; border-color: #ffd60a88;
+            HorizontalLayout {
+                alignment: center; spacing: 3px;
+                Icon { d: Icons.clock; size: 12px; tint: #ffd60a; }
+                Text {
+                    text: Cam.timer-sec + "d"; color: #ffd60a;
+                    font-family: Theme.body; font-size: 10px; font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Centered photo countdown overlay (tap shutter again to cancel)
+        if Cam.countdown > 0: Rectangle {
+            x: (parent.width - 108px) / 2; y: (parent.height - 118px) / 2;
+            width: 108px; height: 118px; background: transparent;
+            Rectangle {
+                x: 10px; y: 0px; width: 88px; height: 88px; border-radius: 44px;
+                background: #000000aa; border-width: 2.5px; border-color: #ffd60a;
+                Text {
+                    text: Cam.countdown; color: #ffffff;
+                    font-family: Theme.display; font-size: 46px; font-weight: 700;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+            Text {
+                y: 94px; width: parent.width;
+                text: "Ketuk shutter batal"; color: #ffd60a;
+                font-family: Theme.body; font-size: 10.5px; font-weight: 600;
+                horizontal-alignment: center;
+            }
+        }
+
         // Active filter subtle chip inside viewfinder only when non-Normal
         if Cam.filter-mode != 0: Rectangle {
-            x: (parent.width - self.width) / 2; y: parent.height - 34px;
+            x: (parent.width - self.width) / 2;
+            y: Cam.pro-open ? parent.height - 134px : parent.height - 34px;
             width: fchip.preferred-width + 20px; height: 24px; border-radius: 12px;
             background: #00000088; border-width: 1px; border-color: #ffd60aaa;
             fchip := Text {
                 text: Cam.filter-mode == 1 ? "ANALOG 35MM" : "B&W FILM";
                 color: #ffd60a; font-family: Theme.body; font-size: 10px; font-weight: 700;
                 horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+
+        // Sleek floating Pro Mode control drawer (works for both Photo and Video)
+        if Cam.pro-open: Rectangle {
+            x: 8px; y: parent.height - 104px;
+            width: parent.width - 16px; height: 96px;
+            border-radius: 16px;
+            background: #141416e0;
+            border-width: 1px; border-color: #ffffff26;
+            // Swallow taps inside the drawer so they don't trigger focus reticle
+            TouchArea {}
+
+            // Parameter selector tabs + Reset pill
+            HorizontalLayout {
+                x: 6px; y: 7px; width: parent.width - 12px; height: 30px; spacing: 4px;
+                for pt[i] in [
+                    { label: "EV", edited: Cam.ev-val != 0 },
+                    { label: "ISO", edited: Cam.iso-idx != 0 },
+                    { label: "S", edited: Cam.shutter-idx != 0 },
+                    { label: "WB", edited: Cam.wb-idx != 0 },
+                    { label: "SET", edited: Cam.timer-sec != 0 || Cam.video-qual != 1 || !Cam.video-mic },
+                ]: Rectangle {
+                    border-radius: 10px;
+                    background: root.pro-tab == i ? #ffd60a : (pt.edited ? #ffd60a28 : #ffffff14);
+                    border-width: pt.edited && root.pro-tab != i ? 1px : 0px;
+                    border-color: #ffd60a99;
+                    Text {
+                        text: pt.label;
+                        color: root.pro-tab == i ? #000000 : (pt.edited ? #ffd60a : #ffffffcc);
+                        font-family: Theme.body; font-size: 11px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => { Shell.haptic(); root.pro-tab = i; }
+                    }
+                }
+                Rectangle {
+                    width: 48px; border-radius: 10px;
+                    background: root.pro-active ? #ff453a33 : #ffffff10;
+                    border-width: root.pro-active ? 1px : 0px;
+                    border-color: #ff453aaa;
+                    Text {
+                        text: "Reset";
+                        color: root.pro-active ? #ff6961 : #ffffff55;
+                        font-family: Theme.body; font-size: 10px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        enabled: root.pro-active;
+                        clicked => { Shell.haptic(); Cam.reset-pro(); }
+                    }
+                }
+            }
+
+            // Tab 0: EV Exposure Compensation (-2 .. +2)
+            if root.pro-tab == 0: HorizontalLayout {
+                x: 6px; y: 45px; width: parent.width - 12px; height: 42px; spacing: 5px;
+                for lbl[i] in ["-2", "-1", "0", "+1", "+2"]: Rectangle {
+                    border-radius: 10px;
+                    background: Cam.ev-val == (i - 2) ? #ffd60a : #ffffff16;
+                    Text {
+                        text: lbl + " EV";
+                        color: Cam.ev-val == (i - 2) ? #000000 : #ffffff;
+                        font-family: Theme.body; font-size: 11.5px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Cam.set-ev(i - 2); } }
+                }
+            }
+
+            // Tab 1: ISO Sensitivity (Auto / 100..1600)
+            if root.pro-tab == 1: HorizontalLayout {
+                x: 6px; y: 45px; width: parent.width - 12px; height: 42px; spacing: 4px;
+                for lbl[i] in ["Auto", "100", "200", "400", "800", "1600"]: Rectangle {
+                    border-radius: 10px;
+                    background: Cam.iso-idx == i ? #ffd60a : #ffffff16;
+                    Text {
+                        text: lbl;
+                        color: Cam.iso-idx == i ? #000000 : #ffffff;
+                        font-family: Theme.body; font-size: 10.5px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Cam.set-iso(i); } }
+                }
+            }
+
+            // Tab 2: Shutter Speed (Auto / 1/500 .. 1/15)
+            if root.pro-tab == 2: HorizontalLayout {
+                x: 6px; y: 45px; width: parent.width - 12px; height: 42px; spacing: 3px;
+                for lbl[i] in ["Auto", "1/500", "1/250", "1/100", "1/50", "1/25", "1/15"]: Rectangle {
+                    border-radius: 9px;
+                    background: Cam.shutter-idx == i ? #ffd60a : #ffffff16;
+                    Text {
+                        text: lbl;
+                        color: Cam.shutter-idx == i ? #000000 : #ffffff;
+                        font-family: Theme.body; font-size: 9.5px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Cam.set-shutter(i); } }
+                }
+            }
+
+            // Tab 3: White Balance Presets
+            if root.pro-tab == 3: HorizontalLayout {
+                x: 6px; y: 45px; width: parent.width - 12px; height: 42px; spacing: 4px;
+                for lbl[i] in ["Auto", "Siang", "Awan", "Hangat", "Dingin"]: Rectangle {
+                    border-radius: 10px;
+                    background: Cam.wb-idx == i ? #ffd60a : #ffffff16;
+                    Text {
+                        text: lbl;
+                        color: Cam.wb-idx == i ? #000000 : #ffffff;
+                        font-family: Theme.body; font-size: 10.5px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Cam.set-wb(i); } }
+                }
+            }
+
+            // Tab 4: Extra Settings (Photo Timer, Video Quality, Video Mic)
+            if root.pro-tab == 4: HorizontalLayout {
+                x: 6px; y: 45px; width: parent.width - 12px; height: 42px; spacing: 6px;
+                Rectangle {
+                    border-radius: 10px;
+                    background: Cam.timer-sec > 0 ? #ffd60a : #ffffff16;
+                    Text {
+                        text: "Timer: " + (Cam.timer-sec == 0 ? "Off" : Cam.timer-sec + "d");
+                        color: Cam.timer-sec > 0 ? #000000 : #ffffff;
+                        font-family: Theme.body; font-size: 11px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Cam.cycle-timer(); } }
+                }
+                Rectangle {
+                    border-radius: 10px;
+                    background: Cam.video-qual != 1 ? #ffd60a : #ffffff16;
+                    Text {
+                        text: "Vid: " + (Cam.video-qual == 0 ? "Hemat" : (Cam.video-qual == 2 ? "Tinggi" : "Std"));
+                        color: Cam.video-qual != 1 ? #000000 : #ffffff;
+                        font-family: Theme.body; font-size: 11px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea {
+                        clicked => {
+                            Shell.haptic();
+                            Cam.set-video-qual(Cam.video-qual >= 2 ? 0 : Cam.video-qual + 1);
+                        }
+                    }
+                }
+                Rectangle {
+                    border-radius: 10px;
+                    background: !Cam.video-mic ? #ff453a55 : #ffffff16;
+                    border-width: !Cam.video-mic ? 1px : 0px;
+                    border-color: #ff6961;
+                    Text {
+                        text: Cam.video-mic ? "Mic: On" : "Mic: Bisu";
+                        color: !Cam.video-mic ? #ff6961 : #ffffff;
+                        font-family: Theme.body; font-size: 11px; font-weight: 700;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    TouchArea { clicked => { Shell.haptic(); Cam.toggle-video-mic(); } }
+                }
             }
         }
 
@@ -629,6 +847,23 @@ export component CameraApp inherits Rectangle {
                 text: Cam.status; color: #ffd60a;
                 font-family: Theme.body; font-size: 11.5px; font-weight: 600;
                 horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+
+        // Pro Mode toggle pill (right-inner)
+        Rectangle {
+            x: parent.width - 104px; y: 10px; width: 46px; height: 28px; border-radius: 14px;
+            background: Cam.pro-open ? #ffd60a : (root.pro-active ? #ffd60a33 : #ffffff1a);
+            border-width: root.pro-active && !Cam.pro-open ? 1px : 0px; border-color: #ffd60a;
+            Text {
+                text: "PRO";
+                color: Cam.pro-open ? #000000 : (root.pro-active ? #ffd60a : #ffffff);
+                font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                clicked => { Cam.pro-open = !Cam.pro-open; }
             }
         }
 

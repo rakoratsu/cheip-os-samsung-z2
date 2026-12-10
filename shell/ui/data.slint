@@ -432,11 +432,30 @@ export global Cam {
     in property <bool> rec: false;
     in property <string> rec-time: "00:00";
     in property <string> status: "";
+    // Pro Mode controls (works for both Photo and Video)
+    in-out property <bool> pro-open: false;
+    in property <int> ev-val: 0;           // -2 .. +2 EV compensation
+    in property <int> iso-idx: 0;          // 0=Auto, 1=100, 2=200, 3=400, 4=800, 5=1600
+    in property <int> shutter-idx: 0;      // 0=Auto, 1=1/500, 2=1/250, 3=1/100, 4=1/50, 5=1/25, 6=1/15
+    in property <int> wb-idx: 0;           // 0=Auto, 1=Siang, 2=Mendung, 3=Hangat, 4=Dingin
+    in property <int> timer-sec: 0;        // 0, 3, 10 seconds photo timer
+    in property <int> countdown: 0;        // active countdown (3..1)
+    in property <int> video-qual: 1;       // 0=Hemat, 1=Standar, 2=Tinggi
+    in property <bool> video-mic: true;    // record microphone audio in video
+    in property <string> hud-info: "";     // live telemetry e.g. "ISO 400 · 1/50s · WB Auto"
     callback capture();
     callback toggle-record();
     callback toggle-flash();
     callback cycle-filter();
     callback open-last();
+    callback set-ev(int);
+    callback set-iso(int);
+    callback set-shutter(int);
+    callback set-wb(int);
+    callback cycle-timer();
+    callback set-video-qual(int);
+    callback toggle-video-mic();
+    callback reset-pro();
 }
 
 export global Phone {
@@ -769,6 +788,9 @@ export global Files {
     in property <string> viewer: "";
     in property <string> viewer-title: "";
     in property <string> viewer-pos: "";
+    in property <string> viewer-info: "";
+    in property <bool> viewer-has-prev: false;
+    in property <bool> viewer-has-next: false;
     in property <image> viewer-image;
     in property <string> viewer-text: "";
     // Lettore
@@ -822,10 +844,12 @@ export global Files {
     callback mkdir(string);
     callback remove(int);
     callback close-viewer();
+    callback delete-viewer();
     callback next();
     callback prev();
     callback play-pause();
     callback seek(float);
+    callback seek-rel(int);
     callback track-next();
     callback track-prev();
     callback stop-audio();
