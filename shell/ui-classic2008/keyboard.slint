@@ -1,0 +1,352 @@
+// On-screen keyboard. Shows up by itself when a text field has focus
+// (TextInputInterface.text-input-focused) and sends key presses to the
+// window through Kbd.key, handled in Rust with dispatch_event.
+import { Theme } from "theme.slint";
+import { Icon, Icons } from "components.slint";
+
+export global Kbd {
+    callback key(string);
+    // Edit actions on the focused field: "a" select all, "x" cut, "c" copy, "v" paste
+    callback edit(string);
+    // Every tap: haptic tick (Rust, if enabled in Settings)
+    callback click();
+    in-out property <bool> shift: false;
+    in-out property <bool> symbols: false;
+    in-out property <bool> emoji-open: false;
+    in-out property <int> emoji-cat: 0;
+    // Settings > Keyboard
+    in-out property <bool> preview: true;
+    // the last texts copied, newest first (at most 5)
+    in property <[string]> clips;
+    // after Select all: Copy and Cut show until the next key
+    in-out property <bool> selecting: false;
+    // the list of copied texts in place of the keys
+    in-out property <bool> clip-open: false;
+    // a copied text tapped in the list: typed into the field
+    callback paste-clip(string);
+}
+
+// Classic 2008 metallic edit bar button
+component EditKey inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> on: false;
+    callback tap();
+    width: root.label == "" ? 42px : (root.icon == "" ? 0px : 24px) + lt.preferred-width + 22px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.on ? #18428a : #525965;
+    background: et.pressed || root.on
+        ? @linear-gradient(180deg, #5d9df7 0%, #2466d6 100%)
+        : @linear-gradient(180deg, #e7ebf0 0%, #cbd2dc 52%, #bcc4d0 100%);
+    if root.icon != "": Icon { x: root.label == "" ? (parent.width - 18px) / 2 : 9px; d: root.icon; size: 17px; tint: (et.pressed || root.on) ? #ffffff : #262c34; }
+    lt := Text {
+        visible: root.label != "";
+        x: root.icon == "" ? 11px : 31px; text: root.label;
+        color: (et.pressed || root.on) ? #ffffff : #1c2128; font-family: Theme.body; font-size: 12.5px; font-weight: 700; vertical-alignment: center;
+    }
+    et := TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Kbd.click(); } }
+        clicked => { root.tap(); }
+    }
+}
+
+// Iconic 2008 iPhone OS 2 Raised Glossy White / Dark Steel KeyCap
+component KeyCap inherits Rectangle {
+    in property <string> label;
+    in property <string> send: self.label;
+    in property <bool> accent: false;
+    in property <bool> blue: false;
+    in property <bool> active: false;
+    in property <string> icon: "";
+    callback tap();
+    background: transparent;
+
+    // Classic bottom key bevel shadow
+    Rectangle {
+        x: 0; y: 1.5px; width: parent.width; height: parent.height;
+        border-radius: 5.5px;
+        background: #2f343d;
+    }
+    // Raised key face
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        border-radius: 5.5px;
+        border-width: 1px;
+        border-color: root.blue ? #163d82 : root.active ? #1a4d9e : (root.accent ? #474e59 : #626975);
+        background: ta.pressed
+            ? (root.blue ? @linear-gradient(180deg, #1b4fa8 0%, #3476e0 100%)
+                : @linear-gradient(180deg, #b8c2cf 0%, #d6dde6 100%))
+            : root.blue
+            ? @linear-gradient(180deg, #5fa0fa 0%, #2b6fe0 50%, #205fcf 100%)
+            : root.active
+            ? @linear-gradient(180deg, #62a2fa 0%, #2d70e0 100%)
+            : root.accent
+            ? @linear-gradient(180deg, #8b94a3 0%, #717987 52%, #636b78 100%)
+            : @linear-gradient(180deg, #ffffff 0%, #f1f3f7 58%, #e2e6ed 100%);
+        Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 1px; background: (root.accent || root.blue) ? #ffffff44 : #ffffff; }
+        if root.icon != "": Icon {
+            d: root.icon; size: 20px;
+            tint: (root.blue || root.active || root.accent) ? #ffffff : #14171c;
+        }
+        if root.icon == "": Text {
+            text: root.label;
+            color: (root.blue || root.active || root.accent) ? #ffffff : #14171c;
+            font-family: Theme.body;
+            font-size: root.label.character-count > 1 ? 13.5px : 21px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    in property <bool> repeat: false;
+    property <bool> armed: false;
+    ta := TouchArea {
+        x: -3px; y: -4px; width: root.width + 6px; height: root.height + 8px;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.armed = false; Kbd.click(); root.tap(); }
+        }
+    }
+    Timer {
+        interval: root.armed ? 55ms : 420ms;
+        running: root.repeat && ta.pressed;
+        triggered => { root.armed = true; root.tap(); }
+    }
+    // Iconic 2008 white glossy key loupe popup above finger
+    if Kbd.preview && ta.pressed && root.icon == "" && root.label.character-count == 1: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: -58px; width: max(root.width + 12px, 46px); height: 56px;
+        border-radius: 9px;
+        border-width: 1px; border-color: #5b6370;
+        background: @linear-gradient(180deg, #ffffff 0%, #eef1f6 100%);
+        drop-shadow-blur: 5px; drop-shadow-offset-y: 2px; drop-shadow-color: #00000055;
+        Text {
+            text: root.label; color: #12151a;
+            font-family: Theme.display; font-size: 32px; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
+component Row inherits HorizontalLayout {
+    in property <[string]> keys;
+    in property <length> inset: 0px;
+    padding-left: self.inset;
+    padding-right: self.inset;
+    spacing: 5px;
+    for k in root.keys: KeyCap {
+        label: Kbd.shift && !Kbd.symbols ? k.to-uppercase() : k;
+        tap => {
+            Kbd.key(self.label);
+            Kbd.shift = false;
+            Kbd.selecting = false;
+        }
+    }
+}
+
+component EmojiCell inherits Rectangle {
+    in property <string> ch;
+    callback pick(string);
+    border-radius: 10px;
+    background: eta.pressed ? Theme.primary-container : transparent;
+    Text {
+        text: root.ch;
+        font-size: 23px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    eta := TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                Kbd.click();
+                root.pick(root.ch);
+            }
+        }
+    }
+}
+
+export component Keyboard inherits Rectangle {
+    callback done();
+    in property <bool> compact: false;
+    property <length> bar-h: root.compact ? 30px : 36px;
+    property <length> key-h: root.compact ? 34px : 46px;
+    property <length> gap: root.compact ? 5px : 7px;
+    property <length> keys-h: 4 * root.key-h + 3 * root.gap;
+    // Classic 2008 brushed steel-gray keyboard gradient
+    background: @linear-gradient(180deg, #98a0ae 0%, #7d8593 48%, #636b78 100%);
+    height: root.bar-h + 4 * root.key-h + 4 * root.gap + (root.compact ? 14px : 22px);
+    Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #414752; }
+    Rectangle { x: 0; y: 1px; width: parent.width; height: 1px; background: #c5ccd8; }
+
+    property <[string]> em-cats: ["😀", "👍", "❤️", "🎉", "🌙", "📱"];
+    property <[string]> em-faces: [
+        "😀","😁","😂","🤣","😊","😇","🥰","😍",
+        "😘","😋","😜","🤪","😎","🤩","🥳","😏",
+        "😅","😌","😴","🤤","🤔","🤨","😐","😑",
+        "🙄","😬","😮","😱","😳","🥺","😢","😭",
+        "😤","😡","🤬","🤯","😷","🤒","🤢","💀"
+    ];
+    property <[string]> em-hands: [
+        "👍","👎","👌","✌️","🤞","🤟","🤘","🤙",
+        "👏","🙌","🙏","🤝","💪","🫶","👋","🤚",
+        "✋","🖐️","👆","👇","👈","👉","☝️","✊",
+        "👊","🫡","🤗","🤭","🤫","🫠","🫣","🥹"
+    ];
+    property <[string]> em-hearts: [
+        "❤️","🧡","💛","💚","💙","💜","🖤","🤍",
+        "🤎","💔","❤️‍🔥","💕","💞","💓","💗","💖",
+        "💘","💝","✨","⭐","🌟","💫","🔥","💯",
+        "✅","❌","⚠️","❗","❓","💤","💢","💥"
+    ];
+    property <[string]> em-food: [
+        "☕","🍵","🧋","🥤","🍺","🍰","🎂","🍩",
+        "🍪","🍫","🍿","🍕","🍔","🍟","🍜","🍚",
+        "🍗","🍣","🍎","🍉","🍓","🍌","🎉","🎊",
+        "🎈","🎁","🎵","🎶","🎸","🎮","⚽","🏀"
+    ];
+    property <[string]> em-nature: [
+        "☀️","🌤️","⛅","🌧️","⛈️","🌈","🌙","⭐",
+        "🌸","🌺","🌻","🌹","🌷","🌿","🍀","🌴",
+        "🐱","🐶","🐰","🐻","🐼","🦊","🐥","🦋"
+    ];
+    property <[string]> em-objects: [
+        "📱","💻","📷","🎧","🎤","📺","⌚","🔋",
+        "💡","🔦","🔑","🔒","📌","📎","📝","📚",
+        "💰","💳","🚗","🏍️","✈️","🏠","⏰","📅"
+    ];
+    property <[string]> cur-emojis:
+        Kbd.emoji-cat == 0 ? root.em-faces :
+        Kbd.emoji-cat == 1 ? root.em-hands :
+        Kbd.emoji-cat == 2 ? root.em-hearts :
+        Kbd.emoji-cat == 3 ? root.em-food :
+        Kbd.emoji-cat == 4 ? root.em-nature : root.em-objects;
+
+    VerticalLayout {
+        padding: root.compact ? 4px : 6px;
+        padding-bottom: root.compact ? 10px : 20px;
+        spacing: root.gap;
+
+        // Edit bar, like Gboard's
+        HorizontalLayout {
+            height: root.bar-h;
+            spacing: 4px;
+            EditKey { icon: Icons.text; label: "Select all"; on: Kbd.selecting; tap => { Kbd.edit("a"); Kbd.selecting = true; Kbd.clip-open = false; Kbd.emoji-open = false; } }
+            if Kbd.selecting: EditKey { icon: Icons.copy; label: "Copy"; tap => { Kbd.edit("c"); Kbd.selecting = false; } }
+            if Kbd.selecting: EditKey { label: "Cut"; tap => { Kbd.edit("x"); Kbd.selecting = false; } }
+            if Kbd.clips.length > 0 && !Kbd.selecting: EditKey { icon: Icons.paste; label: "Paste"; tap => { Kbd.paste-clip(Kbd.clips[0]); } }
+            Rectangle { }
+            EditKey {
+                label: Kbd.emoji-open ? "ABC" : "😀";
+                on: Kbd.emoji-open;
+                tap => { Kbd.emoji-open = !Kbd.emoji-open; Kbd.clip-open = false; Kbd.selecting = false; }
+            }
+            if Kbd.clips.length > 0: EditKey { icon: Icons.history; label: Kbd.selecting ? "" : "Clipboard"; on: Kbd.clip-open; tap => { Kbd.clip-open = !Kbd.clip-open; Kbd.emoji-open = false; Kbd.selecting = false; } }
+        }
+
+        // The clipboard: the last copied texts, tap one to type it
+        if Kbd.clip-open && !Kbd.emoji-open: Rectangle {
+            height: root.keys-h;
+            VerticalLayout {
+                spacing: 6px; alignment: start;
+                for c in Kbd.clips: Rectangle {
+                    height: (root.keys-h - 4 * 6px) / 5; border-radius: 14px;
+                    background: ct.pressed ? Theme.primary-container : Theme.container-high;
+                    Text {
+                        x: 14px; width: parent.width - 28px; text: c; overflow: elide;
+                        color: Theme.on-surface; font-family: Theme.body; font-size: 15px; vertical-alignment: center;
+                    }
+                    ct := TouchArea {
+                        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Kbd.click(); } }
+                        clicked => { Kbd.paste-clip(c); Kbd.clip-open = false; }
+                    }
+                }
+            }
+        }
+
+        // Emoji Picker panel (exact same height as 4 key rows)
+        if Kbd.emoji-open: Rectangle {
+            height: root.keys-h;
+            property <length> cat-h: 34px;
+            property <length> foot-h: 40px;
+            property <length> grid-h: self.height - self.cat-h - self.foot-h - 8px;
+            property <length> cell-w: (self.width - 4px) / 8;
+
+            // Category bar
+            HorizontalLayout {
+                x: 0; y: 0; width: parent.width; height: parent.cat-h; spacing: 4px;
+                for c[i] in root.em-cats: Rectangle {
+                    border-radius: 10px;
+                    background: Kbd.emoji-cat == i ? Theme.primary-container : transparent;
+                    Text { text: c; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea {
+                        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Kbd.click(); Kbd.emoji-cat = i; } }
+                    }
+                }
+            }
+
+            // Scrollable 8-column Emoji grid
+            Flickable {
+                x: 2px; y: parent.cat-h + 4px;
+                width: parent.width - 4px; height: parent.grid-h;
+                content-height: ceil(root.cur-emojis.length / 8) * 42px + 6px;
+                for em[i] in root.cur-emojis: EmojiCell {
+                    x: mod(i, 8) * ((parent.width) / 8);
+                    y: floor(i / 8) * 42px;
+                    width: (parent.width) / 8;
+                    height: 40px;
+                    ch: em;
+                    pick(s) => { Kbd.key(s); Kbd.selecting = false; }
+                }
+            }
+
+            // Bottom action row inside Emoji picker
+            HorizontalLayout {
+                x: 0; y: parent.height - parent.foot-h;
+                width: parent.width; height: parent.foot-h;
+                spacing: 6px;
+                KeyCap {
+                    horizontal-stretch: 2; label: "ABC"; accent: true;
+                    tap => { Kbd.emoji-open = false; }
+                }
+                KeyCap {
+                    horizontal-stretch: 4; label: "spasi";
+                    tap => { Kbd.key(" "); }
+                }
+                KeyCap {
+                    horizontal-stretch: 2; icon: Icons.backspace; accent: true; repeat: true;
+                    tap => { Kbd.key(Key.Backspace); }
+                }
+                KeyCap {
+                    horizontal-stretch: 2; icon: Icons.check; blue: true;
+                    tap => { Kbd.emoji-open = false; Kbd.key(Key.Return); root.done(); }
+                }
+            }
+        }
+
+        if !Kbd.clip-open && !Kbd.emoji-open: Row { keys: Kbd.symbols ? ["1","2","3","4","5","6","7","8","9","0"] : ["q","w","e","r","t","y","u","i","o","p"]; }
+        if !Kbd.clip-open && !Kbd.emoji-open: Row { inset: Kbd.symbols ? 0px : 16px; keys: Kbd.symbols ? ["@","#","€","_","&","-","+","(",")","/"] : ["a","s","d","f","g","h","j","k","l"]; }
+        if !Kbd.clip-open && !Kbd.emoji-open: HorizontalLayout {
+            spacing: 5px;
+            KeyCap {
+                horizontal-stretch: 1.5;
+                label: "=";
+                icon: Kbd.symbols ? "" : (Kbd.shift ? Icons.up-f : Icons.up);
+                accent: true;
+                active: Kbd.shift;
+                tap => {
+                    if (Kbd.symbols) { Kbd.key("="); } else { Kbd.shift = !Kbd.shift; }
+                }
+            }
+            Row { horizontal-stretch: 7; keys: Kbd.symbols ? ["*","\"","'",":",";","!","?"] : ["z","x","c","v","b","n","m"]; }
+            KeyCap { horizontal-stretch: 1.5; icon: Icons.backspace; accent: true; repeat: true; tap => { Kbd.key(Key.Backspace); Kbd.selecting = false; } }
+        }
+        if !Kbd.clip-open && !Kbd.emoji-open: HorizontalLayout {
+            spacing: 5px;
+            KeyCap { horizontal-stretch: 1.5; label: Kbd.symbols ? "ABC" : ".?123"; accent: true; tap => { Kbd.symbols = !Kbd.symbols; Kbd.shift = false; } }
+            KeyCap { horizontal-stretch: 1.1; label: "😀"; accent: true; tap => { Kbd.emoji-open = true; Kbd.clip-open = false; } }
+            KeyCap { horizontal-stretch: 4.9; label: "space"; tap => { Kbd.key(" "); } }
+            KeyCap { horizontal-stretch: 1; label: "."; tap => { Kbd.key("."); } }
+            KeyCap { horizontal-stretch: 1.6; label: "return"; blue: true; tap => { Kbd.key(Key.Return); root.done(); } }
+        }
+    }
+}

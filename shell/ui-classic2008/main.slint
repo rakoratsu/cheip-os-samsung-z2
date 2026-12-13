@@ -1,0 +1,966 @@
+import { Theme } from "theme.slint";
+import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG, TubeG, TubeRow, TubeColRow, ChatListRow, ChatMsgRow, WaG, TgG } from "data.slint";
+import { LockScreen, LockAuth, HomeScreen, ControlsPanel, SwitcherScreen } from "screens.slint";
+import { CalendarApp, NotesApp, CameraApp, WlView } from "apps.slint";
+import { PhoneApp, CallOverlay } from "phone.slint";
+import { MessagesApp } from "messages.slint";
+import { BrowserApp } from "browser.slint";
+import { FilesApp } from "files.slint";
+import { StoreApp } from "store.slint";
+import { AppOptsPage } from "appopts.slint";
+import { DetoxApp, DetoxHome } from "detox.slint";
+import { WebBar, WebAddress, WebTabs, WebMenu, WebHomeSheet, WebSelBar } from "webchrome.slint";
+import { TwentyApp, TowerApp } from "games.slint";
+import { WeatherApp } from "weather.slint";
+import { MailApp } from "mail.slint";
+import { MusicApp, RadioApp } from "audio.slint";
+import { TubeApp } from "tube.slint";
+import { WhatsAppApp, TelegramApp } from "chatapps.slint";
+import { SettingsApp } from "settings.slint";
+import { ClockApp, AlarmOverlay, CityPicker } from "clock.slint";
+import { CalculatorApp } from "calculator.slint";
+import { SetupScreen } from "setup.slint";
+import { Icon, Icons, StatusBar, Shapes, PillButton, CheipLoader } from "components.slint";
+import { BootSplash } from "splash.slint";
+import { Keyboard, Kbd } from "keyboard.slint";
+import { PickSheet } from "picker.slint";
+import { SimPinScreen } from "sim.slint";
+
+export { SimG, Pick, PickEntry, StoreG, StoreItem, WlLayer, DetoxG, DetoxItem, WebG, WebTab, Games, TileCell, TowerBlock, Weather, WxHour, WxDay, WxPlace, Audio, Music, Radio, MediaRow, AppOpts, OptRow, MailG, MailRow, MailBox, MailAtt, TubeG, TubeRow, TubeColRow, ChatListRow, ChatMsgRow, WaG, TgG } from "data.slint";
+export { Setup, Calc, Kbd, Theme, Icons, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch }
+
+// System log: what the phone is doing (cores, clock, charger, USB, network, input)
+component LogApp inherits Rectangle {
+    background: Theme.surface;
+    // Read only while the app is open; sections keep their place
+    Timer { interval: 4s; running: true; triggered => { Sys.refresh-log(); } }
+    init => { Sys.refresh-log(); }
+    StatusBar { y: 0; width: parent.width; }
+    Text { x: 24px; y: 40px; text: "Log"; color: Theme.on-surface; font-family: Theme.display; font-size: 30px; font-weight: 500; }
+    Text { x: 24px; y: 80px; width: parent.width - 48px; text: "What the phone is doing, updated every few seconds"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; }
+    Flickable {
+        x: 16px; y: 112px; width: parent.width - 32px; height: parent.height - 120px;
+        viewport-height: col.preferred-height + 24px;
+        col := VerticalLayout {
+            width: parent.width;
+            spacing: 10px;
+            for sec in Sys.log-sections: Rectangle {
+                border-radius: 24px;
+                background: Theme.container-high;
+                height: body.preferred-height + 56px;
+                Text {
+                    x: 18px; y: 14px; text: sec.title;
+                    color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700;
+                }
+                body := Text {
+                    x: 18px; y: 40px; width: parent.width - 36px;
+                    text: sec.body; wrap: word-wrap;
+                    color: Theme.on-surface; font-family: Theme.body; font-size: 13px;
+                }
+            }
+        }
+    }
+}
+
+// Navigation key: Expressive round touch target, Android-style glyph
+component NavKey inherits Rectangle {
+    in property <int> kind; // 0 back, 1 home (Cheip OS cookie), 2 recents
+    in property <color> tint;
+    callback tap();
+    // a wide bottom bar keeps the keys at their size, together
+    in property <bool> fixed: false;
+    horizontal-stretch: root.fixed ? 0 : 1;
+    min-width: 64px;
+    // Pillola di pressione che si allarga
+    Rectangle {
+        width: nta.pressed ? 56px : 36px; height: 32px; border-radius: 16px;
+        background: nta.pressed ? root.tint.with-alpha(0.16) : transparent;
+        animate width { duration: 180ms; easing: ease-out; }
+    }
+    // Indietro: freccia con estremi arrotondati
+    if root.kind == 0: Path {
+        width: 16px; height: 16px;
+        viewbox-width: 16; viewbox-height: 16;
+        commands: "M 10.5 2.5 L 4.5 8 L 10.5 13.5";
+        stroke: root.tint; stroke-width: 2.2px; stroke-line-cap: round; fill: transparent;
+    }
+    // Home: the Cheip OS cookie; under the finger it fills in and turns a
+    // quarter turn, springing back on release
+    if root.kind == 1: Rectangle {
+        width: 22px; height: 22px;
+        transform-rotation: nta.pressed ? 90deg : 0deg;
+        transform-scale: nta.pressed ? 1.12 : 1;
+        animate transform-rotation { duration: 420ms; easing: spring(0.45); }
+        animate transform-scale { duration: 260ms; easing: spring(0.5); }
+        Path {
+            width: 19px; height: 19px;
+            viewbox-width: 100; viewbox-height: 100;
+            commands: "M100.00 50.00 L99.70 52.17 L98.86 54.27 L97.57 56.26 L96.02 58.11 L94.40 59.84 L92.90 61.50 L91.68 63.14 L90.84 64.86 L90.38 66.73 L90.25 68.77 L90.34 71.00 L90.47 73.36 L90.47 75.78 L90.17 78.13 L89.47 80.29 L88.30 82.14 L86.68 83.61 L84.68 84.68 L82.42 85.38 L80.04 85.80 L77.68 86.08 L75.48 86.38 L73.48 86.86 L71.73 87.64 L70.18 88.77 L68.77 90.25 L67.40 92.02 L65.98 93.91 L64.43 95.76 L62.69 97.37 L60.77 98.57 L58.68 99.24 L56.49 99.33 L54.27 98.86 L52.09 97.94 L50.00 96.73 L48.02 95.43 L46.13 94.25 L44.30 93.33 L42.45 92.80 L40.54 92.67 L38.50 92.90 L36.32 93.37 L34.02 93.91 L31.64 94.33 L29.27 94.45 L27.03 94.13 L25.00 93.30 L23.27 91.96 L21.87 90.17 L20.79 88.07 L19.96 85.80 L19.28 83.53 L18.59 81.41 L17.78 79.53 L16.71 77.93 L15.32 76.61 L13.62 75.48 L11.64 74.43 L9.53 73.36 L7.44 72.16 L5.55 70.73 L4.04 69.04 L3.02 67.10 L2.55 64.96 L2.63 62.69 L3.16 60.38 L3.98 58.11 L4.91 55.94 L5.75 53.87 L6.33 51.91 L6.54 50.00 L6.33 48.09 L5.75 46.13 L4.91 44.06 L3.98 41.89 L3.16 39.62 L2.63 37.31 L2.55 35.04 L3.02 32.90 L4.04 30.96 L5.55 29.27 L7.44 27.84 L9.53 26.64 L11.64 25.57 L13.62 24.52 L15.32 23.39 L16.71 22.07 L17.78 20.47 L18.59 18.59 L19.28 16.47 L19.96 14.20 L20.79 11.93 L21.87 9.83 L23.27 8.04 L25.00 6.70 L27.03 5.87 L29.27 5.55 L31.64 5.67 L34.02 6.09 L36.32 6.63 L38.50 7.10 L40.54 7.33 L42.45 7.20 L44.30 6.67 L46.13 5.75 L48.02 4.57 L50.00 3.27 L52.09 2.06 L54.27 1.14 L56.49 0.67 L58.68 0.76 L60.77 1.43 L62.69 2.63 L64.43 4.24 L65.98 6.09 L67.40 7.98 L68.77 9.75 L70.18 11.23 L71.73 12.36 L73.48 13.14 L75.48 13.62 L77.68 13.92 L80.04 14.20 L82.42 14.62 L84.68 15.32 L86.68 16.39 L88.30 17.86 L89.47 19.71 L90.17 21.87 L90.47 24.22 L90.47 26.64 L90.34 29.00 L90.25 31.23 L90.38 33.27 L90.84 35.14 L91.68 36.86 L92.90 38.50 L94.40 40.16 L96.02 41.89 L97.57 43.74 L98.86 45.73 L99.70 47.83 Z";
+            stroke: root.tint; stroke-width: 2.2px;
+            fill: nta.pressed ? root.tint : root.tint.with-alpha(0);
+            animate fill { duration: 160ms; easing: ease-out; }
+        }
+    }
+    // Recenti: due schede sovrapposte
+    if root.kind == 2: Rectangle {
+        width: 18px; height: 16px;
+        Rectangle { x: 5px; y: 0px; width: 11px; height: 11px; border-radius: 3px; border-width: 2px; border-color: root.tint.with-alpha(0.55); }
+        Rectangle { x: 1px; y: 4px; width: 11px; height: 11px; border-radius: 3px; border-width: 2.2px; border-color: root.tint; background: transparent; }
+    }
+    // the buzz on touch down, before any animation; the action on release
+    nta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.tap(); }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Cheip OS";
+    preferred-width: 360px;
+    preferred-height: 640px;
+    background: Theme.surface;
+    default-font-family: "Google Sans Flex";
+
+    property <bool> unlocked: Shell.screen != ScreenId.lock;
+    property <bool> chat-locked: Sys.lock-type != 0 && ((Shell.app-id == "wa" && Sys.lock-wa && !Sys.wa-unlocked) || (Shell.app-id == "tg" && Sys.lock-tg && !Sys.tg-unlocked));
+    // Screen off: nothing under the black layer is drawn or animated, so the
+    // clock and battery updates cost almost nothing (0.6.0 kept redrawing
+    // the whole interface behind it: battery drain while locked)
+    property <bool> awake: !Shell.screen-off;
+    property <bool> system-app: Shell.app-id == "calendar" || Shell.app-id == "notes" || Shell.app-id == "camera" || Shell.app-id == "settings" || Shell.app-id == "phone" || Shell.app-id == "messages" || Shell.app-id == "browser" || Shell.app-id == "files" || Shell.app-id == "clock" || Shell.app-id == "calculator" || Shell.app-id == "store" || Shell.app-id == "detox" || Shell.app-id == "2048" || Shell.app-id == "tower" || Shell.app-id == "weather" || Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "mail" || Shell.app-id == "tube" || Shell.app-id == "wa" || Shell.app-id == "tg";
+
+    // Avanzamento del gesto di chiusura (0 = app intera, 1 = scheda piccola)
+    property <float> drag-p: min(1, max(0, Shell.close-drag / 420px));
+    property <bool> dragging: Shell.close-drag > 0px;
+    // On-screen keyboard: open while a text field has focus, apps shrink above it
+    property <bool> kb-open: TextInputInterface.text-input-focused || (Shell.wl-app && Shell.wl-kb && Shell.app-open);
+    property <length> kb-h: root.kb-open ? kb.height : 0px;
+    // Landscape on a phone: the three buttons move to a rail on the right
+    // (as Android does), the apps get the width minus the rail. A tablet on
+    // its side keeps them at the bottom, grouped in the middle
+    property <bool> land: root.width > root.height;
+    property <length> side-w: root.land && root.height < 600px && Sys.nav-buttons && root.unlocked && !root.kb-open ? 48px : 0px;
+    property <length> nav-h: Sys.nav-buttons && root.side-w == 0px ? 40px : 0px;
+    // Space at the bottom taken by the keyboard or the navigation buttons
+    property <length> bottom-h: root.kb-open ? root.kb-h : (root.unlocked ? root.nav-h : 0px);
+
+    // Hardware / capacitive navigation keys (Home, Back, Recents/Menu)
+    public function nav-back() {
+        if (!root.unlocked) { return; }
+        if (Shell.power-menu) { Shell.power-menu = false; return; }
+        Shell.haptic();
+        rotwrap.go-back();
+    }
+    public function nav-home() {
+        if (!root.unlocked) { return; }
+        Shell.power-menu = false;
+        Shell.controls-open = false;
+        AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
+        Shell.haptic();
+        Shell.close-app();
+        Shell.searching = false;
+        Shell.edit-mode = false;
+        Shell.screen = ScreenId.home;
+    }
+    public function nav-recents() {
+        if (!root.unlocked) { return; }
+        Shell.power-menu = false;
+        Shell.controls-open = false;
+        Shell.haptic();
+        if (Shell.screen == ScreenId.switcher) {
+            Shell.screen = ScreenId.home;
+        } else {
+            if (Shell.app-open) { Shell.capture-app(); }
+            rotwrap.into-switcher();
+        }
+    }
+
+    // Auto-rotate: the whole interface turns into its new orientation
+    // (the screen itself is turned by the backend, this is the animation)
+    rotwrap := Rectangle {
+    width: root.width; height: root.height;
+    transform-rotation: Shell.rot-from * 1deg;
+    transform-scale: Shell.rot-scale;
+    cache-rendering-hint: Shell.rotating;
+    animate transform-rotation { duration: Shell.rot-snap ? 0ms : 360ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    animate transform-scale { duration: Shell.rot-snap ? 0ms : 360ms; easing: cubic-bezier(0.2, 0.0, 0.0, 1.0); }
+    home := HomeScreen {
+        width: root.width; height: root.height; inset: root.bottom-h; inset-r: root.side-w;
+        shown: Shell.screen == ScreenId.home && !Shell.app-open;
+        app-closing: host.t > 0.02;
+        // Never paint the home behind a full-screen app: the app is opaque and
+        // covers it, and a translucent home is a full-screen layer to blend.
+        // Lite hides it at once; on the GPU only once the window has fully grown
+        // and is not being dragged or easing back from a drag
+        visible: root.awake && !(Shell.app-open && !root.dragging && (Theme.lite || (host.t > 0.999 && host.dp < 0.001))) && !(DetoxG.active && !Shell.app-open);
+        // No scaling of the home while an app opens or closes: a scale that
+        // changes every frame makes Skia rasterize every label and icon again
+        // at a new size, on the CPU (open and close at about 5 fps, 0.4.93).
+        // The dim layer below carries the depth
+    }
+    // Detox on: the quiet home takes the home's place (apps still open over it)
+    if DetoxG.active: DetoxHome {
+        width: root.width; height: root.height;
+        visible: root.awake && Shell.screen == ScreenId.home && !(Shell.app-open && !root.dragging && host.t > 0.999);
+    }
+    // Home dimmed under an app: one translucent rectangle over it. An opacity
+    // on the home itself made the GPU draw the whole home into a layer and
+    // blend it back, every frame of every app animation
+    Rectangle {
+        width: root.width; height: root.height;
+        property <float> a: (Shell.app-open || Shell.screen == ScreenId.switcher) ? 0.85 * (1 - root.drag-p) : 0;
+        animate a { duration: root.dragging ? 0ms : Theme.slow; easing: Theme.ease; }
+        background: Theme.surface.with-alpha(self.a);
+        visible: self.a > 0.01 && home.visible;
+    }
+
+    // Below the app window: the window shrinks over it into its card
+    switcher := SwitcherScreen {
+        // full screen: the dim layer also goes under the navigation bar
+        width: root.width; height: root.height;
+        bottom-pad: root.bottom-h;
+        // Fades in over the app window, which shrinks into the first card:
+        // one continuous movement from the swipe to the switcher
+        y: 0;
+        opacity: Shell.screen == ScreenId.switcher ? 1 : 0;
+        animate opacity { duration: 280ms; easing: Theme.ease; }
+        // Hidden: skip the whole subtree (otherwise every item is still
+        // walked and bounds-tested each frame)
+        visible: root.awake && self.opacity > 0.01;
+    }
+
+    // Finestra app: nasce dall'icona toccata e si espande a tutto schermo.
+    // Col gesto dal basso si rimpicciolisce seguendo il dito.
+    host := Rectangle {
+        // One animated value drives the whole window: 0 = the icon, 1 = full screen.
+        // The start icon (from-x/y/size) is read every frame, so a new tap always
+        // grows from the icon just touched, never from the previous app's icon
+        property <float> t: Shell.app-open ? 1 : 0;
+        // Material emphasized curves: opening decelerates long and soft,
+        // closing is quicker (the window was already moving with the finger)
+        // 330 ms in, 300 ms out: long enough to read as one movement, short
+        // enough that the Adreno 305 never drops a visible run of frames
+        // 0.6.21: longer and softer (430 ms in, 380 ms out). At 30 to 50
+        // fps a 300 ms move showed six or seven frames and read as a jump.
+        // Closing eases in and out (it starts from rest when the back key
+        // or the home button closes it), opening decelerates
+        animate t { duration: Theme.lite ? 260ms : (Shell.app-open ? 430ms : 380ms); easing: Shell.app-open ? cubic-bezier(0.05, 0.7, 0.1, 1.0) : cubic-bezier(0.3, 0.0, 0.0, 1.0); }
+        // Closing gesture: follows the finger 1:1, and on release everything
+        // (size and height) glides from where the finger left it: no jump
+        property <float> dp: root.drag-p;
+        animate dp { duration: root.dragging ? 0ms : 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+        property <length> lift: Shell.close-drag;
+        animate lift { duration: root.dragging ? 0ms : 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1.0); }
+        property <length> card-w: root.width * (1 - 0.42 * self.dp);
+        property <length> card-h: root.height * (1 - 0.42 * self.dp);
+        property <length> to-x: (root.width - self.card-w) / 2;
+        property <length> to-y: (root.height - self.card-h) / 2 - self.lift * 0.35;
+        x: Shell.from-x + (self.to-x - Shell.from-x) * self.t;
+        y: Shell.from-y + (self.to-y - Shell.from-y) * self.t;
+        width: Shell.from-size + (self.card-w - Shell.from-size) * self.t;
+        property <length> from-h: Shell.from-h >= 0px ? Shell.from-h : Shell.from-size;
+        height: self.from-h + (self.card-h - self.from-h) * self.t;
+        border-radius: (Shell.from-h >= 0px ? 20px : Shell.from-size * 0.4) * (1 - self.t) + 32px * min(1, self.dp * 4) * self.t;
+        visible: root.awake && self.t > 0.002;
+        clip: true;
+        background: Theme.surface;
+
+        // While the window moves (opening, closing, the swipe) draw the app's
+        // picture: one texture instead of the whole app tree every frame
+        property <bool> moving: root.dragging || self.t < 0.999 || self.dp > 0.001;
+        property <bool> use-shot: Shell.has-app-shot && self.moving;
+        // No picture yet (first opening): a splash, the app's icon on its
+        // surface, like Android. The live app is drawn only once the window
+        // has grown: no full app tree scaled and faded every frame
+        property <bool> splash: self.moving && !self.use-shot;
+        // fades out over the live app once it has grown (a short crossfade)
+        property <float> splash-a: self.splash ? 1 : 0;
+        animate splash-a { duration: self.splash ? 0ms : 160ms; easing: Theme.ease; }
+        if host.splash-a > 0.01 && !host.use-shot: Rectangle {
+            z: 1;
+            opacity: host.splash-a;
+            background: Theme.surface;
+            Rectangle {
+                width: min(parent.width, parent.height) * 0.28; height: self.width;
+                border-radius: self.width * 0.19;
+                border-width: 1px; border-color: #00000044;
+                background: Shell.app-has-picture ? transparent : @linear-gradient(180deg, #6ba7fa 0%, #266ad8 55%, #194eb0 100%);
+                clip: true;
+                if !Shell.app-has-picture: Icon { d: Shell.app-glyph; size: parent.width * 0.52; tint: #ffffff; }
+                if Shell.app-has-picture: Image { width: parent.width; height: parent.height; source: Shell.app-picture; image-fit: contain; }
+                Rectangle {
+                    x: -parent.width * 0.3; y: -parent.height * 0.62;
+                    width: parent.width * 1.6; height: parent.height * 1.1;
+                    border-radius: self.width / 2;
+                    background: @linear-gradient(180deg, #ffffff66 0%, #ffffff18 100%);
+                }
+            }
+        }
+        if host.use-shot: Image {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            source: Shell.app-shot;
+            image-fit: cover;
+            vertical-alignment: top;
+        }
+        // the picture's own status bar stays hidden: the real one is fixed
+        if host.use-shot: Rectangle {
+            x: 0; y: 0; width: parent.width; height: 28px * parent.width / root.width;
+            background: Theme.surface;
+        }
+        // The app itself is built only once the window has grown: building
+        // Settings or Files took a whole frame or more at the first frame
+        // of the opening, and the window jumped half way (0.6.20). The
+        // picture or the splash covers the window until then. Kept while
+        // it closes (destroying it would cost a frame at the start too)
+        property <bool> built: Shell.app-open && !self.moving;
+        changed moving => { if (!self.moving && Shell.app-open) { self.built = true; } }
+        changed t => { if (self.t < 0.002) { self.built = false; } }
+        if host.built: Rectangle {
+            x: 0; y: 0;
+            width: root.width - root.side-w; height: root.height - root.bottom-h;
+            visible: !host.moving;
+            if Shell.app-id == "phone": PhoneApp { }
+            if Shell.app-id == "messages": MessagesApp { }
+            // Cheip Web: the page from the engine, the bar and sheets native
+            if Shell.app-id == "browser" && !Shell.wl-app: Rectangle {
+                // no engine (previews, the web demo): a sample page under the bar
+                background: Theme.surface;
+                Rectangle { x: 0; y: 28px; width: parent.width; height: 180px; background: @linear-gradient(160deg, Theme.primary-container 0%, Theme.tertiary-container 100%); }
+                Text { x: 20px; y: 222px; width: parent.width - 40px; text: WebG.title; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 600; wrap: word-wrap; }
+                for i in 6: Rectangle { x: 20px; y: 300px + i * 22px; width: (parent.width - 40px) * (i == 5 ? 0.6 : 1); height: 10px; border-radius: 5px; background: Theme.container-high; }
+            }
+            if Shell.wl-app: WlView { width: parent.width; height: parent.height; bottom: Shell.app-id == "browser" ? 64px : 0px; }
+            if Shell.app-id == "browser": WebBar { y: parent.height - 64px; width: parent.width; }
+            if Shell.app-id == "browser" && WebG.selection != "" && !WebG.menu-open && !WebG.tabs-open && !WebG.editing: WebSelBar {
+                x: (parent.width - self.width) / 2; y: parent.height - 64px - self.height - 14px;
+            }
+            if Shell.app-id == "browser" && WebG.tabs-open: WebTabs { width: parent.width; height: parent.height; }
+            if Shell.app-id == "browser" && WebG.editing: WebAddress { width: parent.width; height: parent.height; }
+            if Shell.app-id == "browser" && WebG.menu-open: WebMenu { width: parent.width; height: parent.height; }
+            if Shell.app-id == "browser" && WebG.home-sheet: WebHomeSheet { width: parent.width; height: parent.height; }
+            if Shell.app-id == "files": FilesApp { }
+            if Shell.app-id == "store": StoreApp { }
+            if Shell.app-id == "detox": DetoxApp { }
+            if Shell.app-id == "2048": TwentyApp { }
+            if Shell.app-id == "tower": TowerApp { }
+            if Shell.app-id == "weather": WeatherApp { }
+            if Shell.app-id == "mail": MailApp { }
+            if Shell.app-id == "music": MusicApp { }
+            if Shell.app-id == "radio": RadioApp { }
+            if Shell.app-id == "tube": TubeApp { }
+            if Shell.app-id == "wa" && !root.chat-locked: WhatsAppApp { }
+            if Shell.app-id == "tg" && !root.chat-locked: TelegramApp { }
+            if root.chat-locked: LockAuth {
+                width: parent.width; height: parent.height;
+                shown: root.chat-locked;
+                kind: Sys.lock-type;
+                set-mode: false;
+                heading: Shell.app-id == "wa" ? "WhatsApp" : "Telegram";
+                done(code) => {
+                    if (Shell.app-id == "wa") { Sys.wa-unlocked = true; }
+                    else if (Shell.app-id == "tg") { Sys.tg-unlocked = true; }
+                }
+                cancelled => {
+                    Shell.close-app();
+                    Shell.screen = ScreenId.home;
+                }
+            }
+            if Shell.app-id == "calendar": CalendarApp { }
+            if Shell.app-id == "notes": NotesApp { }
+            if Shell.app-id == "camera": CameraApp { }
+            if Shell.app-id == "settings": SettingsApp { }
+            if Shell.app-id == "clock": ClockApp { }
+            if Shell.app-id == "calculator" && !Shell.wl-app: CalculatorApp { }
+            // An Android app is drawn by WlView above; this old placeholder
+            // was painted over it (K-9 Mail showed "windows arrive when the
+            // shell becomes a compositor", 0.5.2): never over an outside app
+        }
+    }
+
+    // Options and info of a Cheip app: slides over the app (or the home,
+    // from a long press)
+    AppOptsPage {
+        x: AppOpts.open ? 0px : root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        width: root.width; height: root.height;
+        visible: self.x < root.width - 1px;
+    }
+
+    // The one status bar for the home and every app: it never moves or
+    // redraws when an app opens or closes, only its colour follows what is
+    // under it (the wallpaper or the app)
+    // (not over Detox: its home draws its own, and none at night)
+    if root.awake && Shell.screen == ScreenId.home && !Shell.controls-open && !(DetoxG.active && !Shell.app-open): StatusBar {
+        system: true; y: 0; width: root.width;
+        fg: #ffffff;
+    }
+
+    // Bordo alto: i Controlli scendono seguendo il dito
+    // (no pull-down in Detox: notifications and tiles wait until it ends)
+    if root.unlocked && !Shell.controls-open && !DetoxG.active: TouchArea {
+        y: 0; height: 28px;
+        moved => {
+            // Lite: no finger-following (each frame is a full redraw on one core), open at once
+            if (Theme.lite) {
+                if (self.mouse-y - self.pressed-y > 50px) { Shell.controls-open = true; }
+            } else {
+                Shell.controls-drag = max(0px, self.mouse-y - self.pressed-y);
+            }
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                if (Shell.controls-drag > 110px) { Shell.controls-open = true; }
+                Shell.controls-drag = 0px;
+            }
+        }
+    }
+
+    // The open app shrinks into the first switcher card (the most recent app)
+    function into-switcher() {
+        if (Shell.app-open) {
+            Shell.from-x = switcher.card-x;
+            Shell.from-y = switcher.card-y + 32px;
+            Shell.from-size = switcher.card-w;
+            Shell.from-h = switcher.card-h - 32px;
+            Shell.close-app();
+        }
+        Shell.screen = ScreenId.switcher;
+    }
+
+    // Back: one step back inside the app first (a page, a folder, a viewer,
+    // the previous web page); the app closes only from its first screen
+    function go-back() {
+        if (Shell.folder-open && !Shell.app-open) { Shell.folder-open = false; return; }
+        if (Shell.controls-open) { Shell.controls-open = false; return; }
+        if (AppOpts.open) { AppOpts.open = false; return; }
+        if (Shell.app-open) {
+            if (Shell.app-id == "settings" && Settings.page != "") { Settings.back(); return; }
+            if (Shell.app-id == "files") {
+                if (Files.apk-shown) { Files.apk-shown = false; return; }
+                if (Files.viewer != "") { Files.close-viewer(); return; }
+                if (Files.audio-full) { Files.audio-full = false; return; }
+                if (Files.view == "folder" && Files.can-up) { Files.up(); return; }
+                if (Files.view != "home") { Files.open-home(); return; }
+            }
+            if (Shell.app-id == "browser" && WebG.can-back && !(WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.back(); return; }
+            if (Shell.app-id == "messages" && Msg.open-number != "") { Msg.close-thread(); return; }
+            if (Shell.app-id == "store" && StoreG.detail-open) { StoreG.detail-open = false; return; }
+            if (Shell.app-id == "browser" && (WebG.editing || WebG.tabs-open || WebG.menu-open)) { WebG.editing = false; WebG.tabs-open = false; WebG.menu-open = false; return; }
+            if ((Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "tube") && Audio.full) { Audio.full = false; return; }
+            if (Shell.app-id == "tube" && TubeG.pick-open) { TubeG.pick-open = false; return; }
+            if (Shell.app-id == "tube" && TubeG.open-col-id != "") { TubeG.close-col(); return; }
+            if (root.chat-locked) { Shell.close-app(); Shell.screen = ScreenId.home; return; }
+            if (Shell.app-id == "wa" && WaG.viewer-open) { WaG.viewer-open = false; return; }
+            if (Shell.app-id == "wa" && WaG.open-chat-id != "") { WaG.close-chat(); return; }
+            if (Shell.app-id == "tg" && TgG.viewer-open) { TgG.viewer-open = false; return; }
+            if (Shell.app-id == "tg" && TgG.open-chat-id != "") { TgG.close-chat(); return; }
+            if (Shell.app-id == "radio" && Radio.pod-open) { Radio.pod-open = false; return; }
+            if (Shell.app-id == "weather" && Weather.adding) { Weather.adding = false; return; }
+            if (Shell.app-id == "mail" && MailG.composing) { MailG.composing = false; return; }
+            if (Shell.app-id == "mail" && MailG.drawer) { MailG.drawer = false; return; }
+            if (Shell.app-id == "mail" && MailG.reading) { MailG.close-reading(); return; }
+            if (Shell.app-id == "store" && StoreG.updates-open) { StoreG.updates-open = false; return; }
+            if (Shell.app-id == "store" && StoreG.query != "") { StoreG.search(""); return; }
+            if (Shell.wl-app && Shell.app-id != "browser") { Shell.wl-back(); return; }
+            Shell.close-app();
+            Shell.screen = ScreenId.home;
+            return;
+        }
+        if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; return; }
+        if (Shell.searching || Shell.edit-mode) { Shell.searching = false; Shell.edit-mode = false; return; }
+        Shell.screen = ScreenId.home;
+    }
+
+    // Gesture mode: swipe in from the left or right edge = back
+    if root.unlocked && !root.kb-open && !Sys.nav-buttons: TouchArea {
+        x: 0; width: 18px; y: 60px; height: root.height - 120px;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up && self.mouse-x - self.pressed-x > 70px) { rotwrap.go-back(); }
+        }
+    }
+    if root.unlocked && !root.kb-open && !Sys.nav-buttons: TouchArea {
+        x: root.width - 18px; width: 18px; y: 60px; height: root.height - 120px;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up && self.pressed-x - self.mouse-x > 70px) { rotwrap.go-back(); }
+        }
+    }
+
+    // Gesture navigation (chosen in Settings): short swipe up = home, long = recents.
+    // Lite: the app does not follow the finger, the gesture is judged on release
+    if root.unlocked && !root.kb-open && !Sys.nav-buttons: gbar := Rectangle {
+        // a turned phone is only 360 px tall: a taller strip to start on and
+        // a shorter swipe for the recent apps (170 px was half the screen)
+        y: root.height - self.height; height: root.width > root.height ? 48px : 28px;
+        // landscape: the edge of the glass reads touches late, so a taller
+        // strip, and the recent apps further up (a home swipe went there)
+        property <length> recents-d: root.width > root.height ? min(170px, root.height * 0.45) : min(170px, root.height * 0.3);
+        property <length> d: 0px;
+        // finger speed, px per ms, up is positive (smoothed)
+        property <float> vy: 0;
+        property <length> last-d: 0px;
+        property <duration> last-t: 0ms;
+        Rectangle {
+            // no fixed white line over Detox's black (burn-in): the gesture still works
+            visible: !(DetoxG.active && !Shell.app-open);
+            y: parent.height - 10px; width: 108px + 24px * min(1, gbar.d / gbar.recents-d); height: 5px; border-radius: 2.5px;
+            background: (Shell.app-open || Shell.controls-open) ? Theme.on-surface.with-alpha(0.6) : Style.wp-ink.with-alpha(0.75);
+        }
+        TouchArea {
+            moved => {
+                let was = parent.d;
+                parent.d = max(0px, self.pressed-y - self.mouse-y);
+                // a light tick where letting go opens the recent apps
+                if (was <= parent.recents-d && parent.d > parent.recents-d) { Shell.haptic(); }
+                let dt = (animation-tick() - parent.last-t) / 1ms;
+                if (dt > 0) {
+                    parent.vy = parent.vy * 0.5 + ((parent.d - parent.last-d) / 1px) / dt * 0.5;
+                }
+                parent.last-d = parent.d; parent.last-t = animation-tick();
+                if (!Theme.lite) { Shell.close-drag = parent.d; }
+            }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    parent.vy = 0; parent.last-d = 0px; parent.last-t = animation-tick();
+                    if (Shell.app-open) { Shell.capture-app(); }
+                }
+                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    let d = parent.d;
+                    // moving back down when let go: the app stays (as on a Pixel);
+                    // a quick flick up closes it even from a short swipe
+                    let back = parent.vy < -0.25;
+                    let fling = parent.vy > 0.7 && d > 14px;
+                    if (ev.kind == PointerEventKind.cancel || back) {
+                        // nothing: the window glides back to full screen
+                    } else if (d > parent.recents-d && parent.vy < 1.2) {
+                        Shell.controls-open = false;
+                        rotwrap.into-switcher();
+                    } else if (d > 40px || fling) {
+                        Shell.controls-open = false;
+                        // an app's info page over the home goes too
+                        // home: every sheet and popup over the home or an app goes too
+                        AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
+                        Shell.close-app();
+                        Shell.searching = false;
+                        Shell.edit-mode = false;
+                        Shell.screen = ScreenId.home;
+                    }
+                    Shell.close-drag = 0px;
+                    parent.d = 0px;
+                    parent.vy = 0;
+                }
+            }
+        }
+    }
+
+    // Three-button navigation: back, home, recents
+    // landscape phone: recents on top, home, back at the bottom
+    if root.unlocked && !root.kb-open && Sys.nav-buttons && root.side-w > 0px && !(DetoxG.active && !Shell.app-open): Rectangle {
+        x: root.width - root.side-w; width: root.side-w; y: 0; height: root.height;
+        background: Shell.app-open ? Theme.surface : transparent;
+        VerticalLayout {
+            padding-top: 40px; padding-bottom: 24px; alignment: space-around;
+            NavKey {
+                kind: 2; height: 56px;
+                tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
+                tap => {
+                    Shell.controls-open = false;
+                    if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
+                    else { rotwrap.into-switcher(); }
+                }
+            }
+            NavKey {
+                kind: 1; height: 56px;
+                tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
+                tap => {
+                    Shell.controls-open = false;
+                    // home: every sheet and popup over the home or an app goes too
+                    AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
+                    Shell.close-app();
+                    Shell.searching = false;
+                    Shell.edit-mode = false;
+                    Shell.screen = ScreenId.home;
+                }
+            }
+            NavKey {
+                kind: 0; height: 56px;
+                tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
+                tap => { rotwrap.go-back(); }
+            }
+        }
+    }
+    if root.unlocked && !root.kb-open && Sys.nav-buttons && root.side-w == 0px && !(DetoxG.active && !Shell.app-open): Rectangle {
+        y: root.height - root.nav-h; height: root.nav-h;
+        background: Shell.app-open ? Theme.surface : transparent;
+        // a wide screen keeps the keys together in the middle, not spread out
+        HorizontalLayout {
+            padding-left: 36px; padding-right: 36px;
+            alignment: root.land ? center : stretch;
+            spacing: root.land ? 72px : 0px;
+            NavKey {
+                fixed: root.land;
+                kind: 0;
+                tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
+                tap => { rotwrap.go-back(); }
+            }
+            NavKey {
+                fixed: root.land;
+                kind: 1;
+                tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
+                tap => {
+                    Shell.controls-open = false;
+                    // home: every sheet and popup over the home or an app goes too
+                    AppOpts.open = false; Shell.widget-picker = false; Sys.hero-sheet = false; Sys.w-style-sheet = false; Shell.folder-open = false; DetoxG.picking = false; WebG.home-sheet = false; if (Pick.open) { Pick.cancel(); } WebG.menu-open = false; WebG.tabs-open = false; WebG.editing = false; Shell.volume-hud = false;
+                    Shell.close-app();
+                    Shell.searching = false;
+                    Shell.edit-mode = false;
+                    Shell.screen = ScreenId.home;
+                }
+            }
+            NavKey {
+                fixed: root.land;
+                kind: 2;
+                tint: Shell.app-open || Shell.controls-open ? Theme.on-surface : Style.wp-ink;
+                tap => {
+                    Shell.controls-open = false;
+                    if (Shell.screen == ScreenId.switcher) { Shell.screen = ScreenId.home; }
+                    else { rotwrap.into-switcher(); }
+                }
+            }
+        }
+    }
+
+    controls := ControlsPanel {
+        width: root.width; height: root.height;
+        y: Shell.controls-open ? -self.lift : -root.height + min(root.height, Shell.controls-drag * 1.15);
+        animate y { duration: (Shell.controls-drag > 0px || self.lift > 0px) ? 0ms : (Theme.lite ? 260ms : 380ms); easing: Theme.lite ? ease-out : spring(0.15); }
+        visible: root.awake && self.y > -root.height + 0.5px;
+    }
+
+    // Notifica a comparsa: scende dall'alto, tocca per aprire, scorri su per chiudere
+    headsup := Rectangle {
+        property <length> lift: 0px;
+        x: 8px; width: root.width - 16px; height: 80px;
+        y: Shell.headsup-shown && Shell.screen != ScreenId.lock ? 8px - self.lift : -110px;
+        transform-scale: Shell.headsup-shown ? 1 : 0.9;
+        animate y { duration: self.lift > 0px ? 0ms : (Theme.lite ? 260ms : 380ms); easing: Theme.lite ? ease-out : spring(0.3); }
+        animate transform-scale { duration: Theme.lite ? 0ms : 380ms; easing: spring(0.3); }
+        visible: Shell.headsup-shown || self.y > -105px;
+        border-radius: 28px; background: Theme.container-high;
+        drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 18px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000050;
+        Rectangle {
+            x: 14px; width: 44px; height: 44px; border-radius: 22px; background: Theme.primary-container;
+            Icon { d: Shell.headsup.glyph; size: 24px; tint: Theme.on-primary-container; }
+        }
+        VerticalLayout {
+            x: 70px; width: parent.width - 86px; alignment: center; spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: Shell.headsup.app; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide; }
+                Text { text: "· " + Shell.headsup.time; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; vertical-alignment: center; }
+                Rectangle { }
+            }
+            Text { text: Shell.headsup.text; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide; }
+        }
+        TouchArea {
+            moved => { headsup.lift = max(0px, self.pressed-y - self.mouse-y); }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.up) {
+                    if (headsup.lift > 24px) { Shell.headsup-shown = false; }
+                    else if (headsup.lift < 4px) { Shell.headsup-shown = false; Shell.open-notification(Shell.headsup.id); }
+                    headsup.lift = 0px;
+                }
+            }
+        }
+    }
+
+    lock := LockScreen {
+        width: root.width; height: root.height;
+        y: Shell.screen == ScreenId.lock ? 0px : -root.height;
+        animate y { duration: Theme.slow; easing: Theme.ease; }
+        visible: root.awake && self.y > -root.height + 0.5px;
+    }
+
+    // the Cheip OS picker, over any app (the browser asks for it)
+    PickSheet { width: root.width; height: root.height - root.kb-h; }
+    // screenshot: a short white flash over everything
+    Rectangle {
+        background: #ffffff;
+        opacity: Shell.shot-flash ? 0.7 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: Shell.shot-flash ? 40ms : 260ms; }
+    }
+
+    // the SIM asks for its PIN: over everything but a call (emergency calls
+    // stay possible from the lock screen)
+    if SimG.shown: SimPinScreen { width: root.width; height: root.height - root.kb-h; }
+
+    call := CallOverlay {
+        width: root.width; height: root.height;
+        y: (Phone.in-call || Phone.incoming) ? 0px : root.height;
+        animate y { duration: Theme.slow; easing: Theme.ease; }
+        visible: self.y < root.height - 0.5px;
+    }
+
+    // Snackbar
+    // a compact dark pill that fits its text (two lines at most), the same
+    // in light and dark theme, above the gesture bar
+    snack := Rectangle {
+        property <length> maxw: root.width - 48px;
+        width: min(self.maxw, snacktxt.preferred-width + 40px);
+        height: max(44px, snacktxt.preferred-height + 24px);
+        x: (root.width - self.width) / 2;
+        // above the dock on the home, above the gesture bar in apps
+        y: Shell.toast-shown ? root.height - (Shell.app-open || Shell.screen != ScreenId.home ? 96px : 212px) - self.height : root.height + 20px;
+        animate y { duration: 380ms; easing: spring(0.3); }
+        opacity: Shell.toast-shown ? 1 : 0;
+        animate opacity { duration: 220ms; }
+        visible: self.y < root.height;
+        border-radius: min(22px, self.height / 2);
+        background: #1c2321f2;
+        border-width: 1px; border-color: #ffffff14;
+        drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 16px; drop-shadow-color: #00000050; drop-shadow-offset-y: 4px;
+        snacktxt := Text {
+            x: 20px; width: parent.width - 40px; height: parent.height;
+            text: Shell.toast; color: #f2f5f3;
+            font-family: Theme.body; font-size: 14px; font-weight: 500;
+            wrap: word-wrap; vertical-alignment: center; horizontal-alignment: center;
+        }
+    }
+
+    // Prima accensione: sopra a tutto
+    if Setup.show: SetupScreen { width: root.width; height: root.height; }
+    // the time zone list from Settings and the first start, over everything
+    if Clock.city-picking && Clock.city-mode == 2: CityPicker { width: root.width; height: root.height; }
+
+    alarm := AlarmOverlay {
+        width: root.width; height: root.height;
+        y: Clock.ringing ? 0px : root.height;
+        animate y { duration: Theme.slow; easing: Theme.ease; }
+        visible: self.y < root.height - 0.5px;
+    }
+
+    // a touch anywhere outside the volume panel closes it at once (Android)
+    if Shell.volume-hud: TouchArea {
+        width: root.width; height: root.height;
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.volume-hud = false; } }
+    }
+    // Volume panel like Android 16: ring mode on top, ring and system
+    // sounds on the right, media on its left while something plays
+    hud := Rectangle {
+        property <float> level: Sys.volume;
+        property <bool> two: Sys.media-active;
+        x: Shell.volume-hud ? root.width - self.width - 16px : root.width + 10px;
+        y: root.height * 0.2;
+        width: self.two ? 136px : 64px; height: 340px;
+        animate x { duration: 360ms; easing: spring(0.3); }
+        visible: self.x < root.width;
+        // ring mode: ring, vibrate, silent (media keeps playing)
+        Rectangle {
+            x: parent.width - 64px; width: 64px;
+            y: 0; height: 64px; border-radius: 32px; background: Theme.container-high;
+            drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 12px; drop-shadow-color: #00000040;
+            Rectangle {
+                width: 48px; height: 48px; border-radius: rt.pressed ? 14px : 24px;
+                background: Sys.ringer == 2 ? Theme.container-highest : Theme.primary;
+                animate background { duration: Theme.fast; }
+                animate border-radius { duration: 320ms; easing: spring(0.3); }
+                Icon { d: Sys.ringer == 0 ? Icons.bell-f : (Sys.ringer == 1 ? Icons.vibrate-f : Icons.bell-off-f); tint: Sys.ringer == 2 ? Theme.on-surface : Theme.on-primary; size: 24px; }
+                rt := TouchArea { clicked => { Shell.hud-touch(); Sys.set-ringer(mod(Sys.ringer + 1, 3)); } }
+            }
+        }
+        // media
+        if hud.two: Rectangle {
+            x: 0; width: 64px;
+            y: 72px; height: 268px; border-radius: 32px; background: Theme.container-high;
+            drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 12px; drop-shadow-color: #00000040;
+            Rectangle {
+                x: 8px; y: 8px; width: 48px; height: parent.height - 64px; border-radius: 24px; background: Theme.secondary-container; clip: true;
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: max(48px, parent.height * Sys.media-volume);
+                    border-radius: 24px;
+                    background: Theme.tertiary;
+                    animate height { duration: 140ms; }
+                    Icon { y: parent.height - 36px; d: Sys.media-volume < 0.01 ? Icons.mute-f : Icons.music-f; size: 22px; tint: Theme.on-tertiary; }
+                }
+                TouchArea {
+                    moved => {
+                        Shell.hud-touch();
+                        Sys.media-volume = max(0, min(1, 1 - self.mouse-y / self.height));
+                        Sys.media-volume-changed(Sys.media-volume);
+                    }
+                }
+            }
+            Icon { y: parent.height - 44px; d: Icons.music; size: 22px; tint: Theme.on-surface-variant; }
+        }
+        // ring and system sounds
+        Rectangle {
+            x: parent.width - 64px; width: 64px;
+            y: 72px; height: 268px; border-radius: 32px; background: Theme.container-high;
+            drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 12px; drop-shadow-color: #00000040;
+            Rectangle {
+                x: 8px; y: 8px; width: 48px; height: parent.height - 64px; border-radius: 24px; background: Theme.secondary-container; clip: true;
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: max(48px, parent.height * (Sys.ringer == 0 ? hud.level : 0));
+                    border-radius: 24px;
+                    background: Sys.ringer == 2 ? Theme.outline : Theme.primary;
+                    animate height { duration: 140ms; }
+                    Icon { y: parent.height - 36px; d: Sys.ringer != 0 || hud.level < 0.01 ? Icons.bell-off-f : Icons.bell-f; size: 22px; tint: Theme.on-primary; }
+                }
+                TouchArea {
+                    moved => {
+                        Shell.hud-touch();
+                        Sys.volume = max(0, min(1, 1 - self.mouse-y / self.height));
+                        Sys.volume-changed(Sys.volume);
+                    }
+                }
+            }
+            Icon { y: parent.height - 44px; d: Icons.tune; size: 22px; tint: Theme.on-surface-variant; }
+        }
+    }
+
+    // Takes the focus away from text fields so the keyboard closes
+    kb-sink := FocusScope { width: 0px; height: 0px; }
+    // ...also by itself: going home, switching app, opening the switcher, locking
+    property <bool> app-open-now: Shell.app-open;
+    property <string> app-now: Shell.app-id;
+    property <ScreenId> screen-now: Shell.screen;
+    property <bool> off-now: Shell.screen-off;
+    changed app-open-now => { kb-sink.focus(); }
+    changed app-now => { kb-sink.focus(); }
+    changed screen-now => { kb-sink.focus(); }
+    changed off-now => { kb-sink.focus(); }
+    kb := Keyboard {
+        // the check key closes it for outside apps too (GTK keeps its field
+        // focused and never says so)
+        done => { kb-sink.focus(); Shell.wl-kb = false; }
+        compact: root.width > root.height && root.height < 500px;
+        width: root.width;
+        y: root.kb-open ? root.height - self.height : root.height;
+        animate y { duration: Theme.fast; easing: Theme.ease; }
+        visible: self.y < root.height - 0.5px;
+    }
+
+    if Sys.show-fps: Rectangle {
+        x: 8px; y: 30px; width: fpst.preferred-width + 16px; height: 24px; border-radius: 12px;
+        background: #000000c0;
+        fpst := Text { text: Sys.fps-text; color: #7dff9a; font-size: 12px; font-weight: 700; }
+    }
+
+    // No backlight control (UEFI framebuffer): dim with black on top. AMOLED: darker pixels are dimmer
+    if !Sys.has-backlight && Sys.brightness < 0.98 && !Shell.capturing: Rectangle {
+        background: #000000.with-alpha((1 - max(0.08, Sys.brightness)) * 0.9);
+    }
+
+    // Power menu: three big Expressive pills over a dimmed screen
+    if Shell.power-menu: Rectangle {
+        background: #000000b0;
+        TouchArea { clicked => { Shell.power-menu = false; } }
+        VerticalLayout {
+            x: 28px; width: root.width - 56px;
+            y: (root.height - self.preferred-height) / 2;
+            spacing: 14px;
+            for item in [
+                { id: "off", label: "Power off", icon: Icons.power-f },
+                { id: "reboot", label: "Restart", icon: Icons.restart-f },
+                { id: "lock", label: "Lock", icon: Icons.lock-f },
+            ]: Rectangle {
+                height: 76px;
+                border-radius: 38px;
+                background: pta.pressed ? Theme.primary : (item.id == "off" ? Theme.primary-container : Theme.container-high);
+                Icon { x: 26px; d: item.icon; size: 28px; tint: pta.pressed ? Theme.on-primary : (item.id == "off" ? Theme.on-primary-container : Theme.on-surface); }
+                Text {
+                    x: 74px; text: item.label;
+                    color: pta.pressed ? Theme.on-primary : (item.id == "off" ? Theme.on-primary-container : Theme.on-surface);
+                    font-family: Theme.display; font-size: 22px; font-weight: 500; vertical-alignment: center;
+                }
+                pta := TouchArea { clicked => { Shell.power-menu = false; Shell.power-action(item.id); } }
+            }
+        }
+    }
+
+    // Shutting down or restarting: the screen goes dark, the wheel turns
+    // until the power goes, so it is clear the phone is on it
+    if Shell.powering != "": Rectangle {
+        background: #000000;
+        opacity: 0;
+        init => { self.opacity = 1; }
+        animate opacity { duration: 260ms; easing: Theme.ease; }
+        TouchArea { }
+        CheipLoader { x: (parent.width - 64px) / 2; y: parent.height / 2 - 60px; size: 64px; tint: #9ef2e0; }
+        Text {
+            y: parent.height / 2 + 22px; width: parent.width; horizontal-alignment: center;
+            text: Shell.powering == "reboot" ? "Restarting" : "Powering off";
+            color: #e8efec; font-family: Theme.display; font-size: 22px; font-weight: 500;
+        }
+    }
+
+    // Update installed: restart to finish
+    if Sys.update-dialog: Rectangle {
+        background: #000000a0;
+        TouchArea { }
+        Rectangle {
+            x: 24px; width: root.width - 48px; height: 300px; y: (root.height - self.height) / 2;
+            border-radius: 32px; background: Theme.surface;
+            Path {
+                x: (parent.width - 72px) / 2; y: 28px; width: 72px; height: 72px;
+                commands: Shapes.cookie; viewbox-width: 100; viewbox-height: 100; fill: Theme.primary-container;
+            }
+            Icon { x: (parent.width - 36px) / 2; y: 46px; d: Icons.restart-f; size: 36px; tint: Theme.on-primary-container; }
+            Text {
+                y: 118px; width: parent.width; horizontal-alignment: center;
+                text: "Cheip OS " + Sys.update-version + " is ready";
+                color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500;
+            }
+            Text {
+                x: 28px; y: 156px; width: parent.width - 56px; horizontal-alignment: center; wrap: word-wrap;
+                text: "Restart the phone to finish the update. Your apps and data stay as they are.";
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+            }
+            HorizontalLayout {
+                y: 222px; height: 52px; padding-left: 24px; padding-right: 24px; spacing: 12px;
+                PillButton { label: "Later"; active: true; clicked => { Sys.update-dialog = false; } }
+                PillButton { label: "Restart now"; icon: Icons.restart-f; solid: true; clicked => { Sys.update-dialog = false; Sys.reboot-now(); } }
+            }
+        }
+    }
+
+    // Charger plugged in: Expressive pulse with the bolt, about two seconds
+    if Shell.charge-anim: Rectangle {
+        background: #000000e6;
+        property <bool> grown: false;
+        Timer { interval: 30ms; running: !parent.grown; triggered => { parent.grown = true; } }
+        Path {
+            width: 200px; height: 200px;
+            commands: Shapes.cookie; viewbox-width: 100; viewbox-height: 100;
+            fill: Theme.primary-container;
+            transform-scale: parent.grown ? 1 : 0.2;
+            transform-rotation: parent.grown ? 30deg : 0deg;
+            animate transform-scale { duration: 700ms; easing: spring(0.35); }
+            animate transform-rotation { duration: 1800ms; easing: Theme.decel; }
+        }
+        Icon { d: Icons.bolt-f; size: 72px; tint: Theme.on-primary-container; }
+        Text {
+            y: parent.height / 2 + 130px; width: parent.width;
+            text: Sys.has-battery ? "Charging · " + Sys.battery + "%" : "Charging";
+            color: white; font-family: Theme.display; font-size: 24px; font-weight: 500; horizontal-alignment: center;
+        }
+        TouchArea { }
+    }
+
+    // Screen off: everything black, swallows touches until the power key is pressed again
+    if Shell.screen-off: Rectangle {
+        background: black;
+        TouchArea { }
+    }
+
+    // Boot animation on top of everything, removes itself when done
+    if Shell.show-splash: BootSplash { width: root.width; height: root.height; }
+    // Night Light: an amber layer over everything, touches go through
+    if Sys.night-alpha > 0.001 && !Shell.capturing: Rectangle {
+        background: #ffa64d.with-alpha(Sys.night-alpha);
+        animate background { duration: 1200ms; easing: Theme.ease; }
+    }
+    }
+}

@@ -1,0 +1,97 @@
+import "../fonts/GoogleSansFlex-Regular.ttf";
+import "../fonts/GoogleSansFlex-Medium.ttf";
+import "../fonts/GoogleSansFlex-SemiBold.ttf";
+import "../fonts/GoogleSansFlex-Bold.ttf";
+import "../fonts/GoogleSansRounded-Regular.ttf";
+import "../fonts/GoogleSansRounded-Medium.ttf";
+import "../fonts/GoogleSansRounded-Bold.ttf";
+
+// Classic iPhone OS 2 (2008) skeuomorphic Aqua + Pinstripe theme.
+export global Theme {
+    in-out property <bool> dark: false;
+
+    in-out property <color> primary: #256be0;
+    in-out property <color> on-primary: #ffffff;
+    in-out property <color> primary-container: #dbe8fc;
+    in-out property <color> on-primary-container: #163d82;
+    in-out property <color> secondary: #6d84a2;
+    in-out property <color> on-secondary: #ffffff;
+    in-out property <color> secondary-container: #d6dee8;
+    in-out property <color> on-secondary-container: #27384d;
+    in-out property <color> tertiary: #43b524;
+    in-out property <color> on-tertiary: #ffffff;
+    in-out property <color> tertiary-container: #dcf4d4;
+    in-out property <color> on-tertiary-container: #1b520d;
+    in-out property <color> error: #d42222;
+    in-out property <color> on-error: #ffffff;
+    in-out property <color> error-container: #fde2e2;
+    in-out property <color> on-error-container: #8c1212;
+    in-out property <color> surface: #c5ccd4;
+    in-out property <color> surface-dim: #1f2329;
+    in-out property <color> surface-bright: #f7f8fa;
+    in-out property <color> container-lowest: #ffffff;
+    in-out property <color> container-low: #ffffff;
+    in-out property <color> container: #e8edf3;
+    in-out property <color> container-high: #ffffff;
+    in-out property <color> container-highest: #d7dee7;
+    in-out property <color> on-surface: #191d22;
+    in-out property <color> on-surface-variant: #505a66;
+    in-out property <color> outline: #88919c;
+    in-out property <color> outline-variant: #adb5bf;
+    in-out property <color> inverse-surface: #22262c;
+    in-out property <color> inverse-on-surface: #ffffff;
+    in-out property <color> inverse-primary: #78b0ff;
+    in-out property <color> scrim: #000000;
+
+    // Classic iPhone OS 2 extra tokens
+    out property <color> ios-nav-top: #b4c0d0;
+    out property <color> ios-nav-mid1: #899db6;
+    out property <color> ios-nav-mid2: #7b91ac;
+    out property <color> ios-nav-bot: #6a82a1;
+    out property <color> ios-nav-border: #3a4859;
+    out property <color> ios-pinstripe-a: #c5ccd4;
+    out property <color> ios-pinstripe-b: #ced5dd;
+    out property <color> ios-card-border: #abaeb3;
+    out property <color> ios-divider: #d9dde3;
+    out property <color> ios-blue-top: #5596f5;
+    out property <color> ios-blue-bot: #1f5fd6;
+
+    // Alias usati dal resto del codice
+    out property <color> accent: self.primary;
+    out property <color> bg: self.surface;
+    out property <color> raised: self.container-high;
+    out property <color> line: self.outline-variant;
+    out property <color> text: self.on-surface;
+    out property <color> muted: self.on-surface-variant;
+    out property <color> faint: self.outline;
+    out property <color> danger: self.error;
+    out property <color> state-pressed: #1d5bd622;
+    out property <color> state-hover: #0000000d;
+
+    out property <string> body: "Google Sans Flex";
+    out property <string> display: "Google Sans Flex";
+
+    // Forme: crisp 2008 rounded rectangles instead of huge Material blobs
+    out property <length> r-xs: 4px;
+    out property <length> r-sm: 6px;
+    out property <length> r-md: 8px;
+    out property <length> r-lg: 10px;
+    out property <length> r-lgi: 10px;
+    out property <length> r-xl: 12px;
+    out property <length> r-xli: 12px;
+    out property <length> r-xxl: 16px;
+
+    // Movimento: curva enfatizzata e molle veloci
+    out property <easing> ease: cubic-bezier(0.2, 0, 0, 1);
+    out property <easing> decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+    out property <easing> accel: cubic-bezier(0.3, 0, 0.8, 0.15);
+    // Lite: software rendering on one core (Lumia). Big transitions become
+    // instant and shadows flat, so every touch answers in one frame
+    in property <bool> lite: false;
+    // No blurred shadows: femtovg blurs them in extra passes every frame, too slow on the Adreno 305
+    in-out property <bool> flat: false;
+    // Lite (phone, software drawing): shorter animations, never none
+    out property <duration> slow: self.lite ? 240ms : 300ms;
+    out property <duration> fast: self.lite ? 120ms : 160ms;
+    out property <duration> spatial: self.lite ? 260ms : 340ms;
+}

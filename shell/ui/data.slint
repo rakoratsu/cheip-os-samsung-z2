@@ -178,8 +178,7 @@ export global Sys {
     in property <bool> data-on: false;
     in property <bool> bt-on: false;
     in property <[NotifItem]> notifications;
-    // Lock screen: 0 swipe, 1 PIN, 2 pattern; its two shortcuts (torcia,
-    // camera, calculator, notes, none) and how much of the notifications shows
+    // Lock screen: 0 swipe, 1 PIN, 2 pattern, 3 PIN+ (4-digit base + 10s dynamic bucket)
     in property <int> lock-type: 0;
     in property <string> lock-left: "torcia";
     in property <string> lock-right: "camera";
@@ -187,7 +186,17 @@ export global Sys {
     in property <string> lock-left-glyph;
     in property <string> lock-right-glyph;
     in property <bool> lock-notifs: true;
-    // the PIN or pattern typed on the lock screen: true when it is right
+    // Live HH:MM:SS clock for PIN+ dynamic lock screen + single-char backspace helper
+    in-out property <string> time-hms: "00:00:00";
+    callback sync-hms();
+    pure callback pop-char(string) -> string;
+    // App lock for WhatsApp & Telegram (reuses the configured screen lock PIN / PIN+ / Pattern)
+    in property <bool> lock-wa: true;
+    in property <bool> lock-tg: true;
+    in property <bool> lock-stay-unlocked: false;
+    in-out property <bool> wa-unlocked: false;
+    in-out property <bool> tg-unlocked: false;
+    // the PIN, PIN+, or pattern typed on the lock screen: true when it is right
     pure callback lock-check(string) -> bool;
     // one icon per app with notifications, for the status bar and lock screen
     in property <[string]> notif-icons;
@@ -959,6 +968,9 @@ export global Style {
     in property <bool> amoled: false;
     in-out property <float> font-scale: 1.0;
     in-out property <bool> bold-text: false;
+    // Interface theme: 0 = Cheip OS Basic, 1 = Classic 2008 (experimental)
+    in-out property <int> ui-theme: 0;
+    callback set-ui-theme(int);
     callback set-theme(int);
     callback set-wallpaper(int);
     callback set-palette(int);

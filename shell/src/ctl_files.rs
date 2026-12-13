@@ -556,7 +556,7 @@ fn show_image(ui: &AppWindow, st: &mut State) {
                     f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&raw, w, h)));
                     f.set_viewer_info(format!("{ow}×{oh} · {base_info}").into());
                 } else {
-                    f.set_status("Gagal memuat foto".into());
+                    f.set_status("Failed to load photo".into());
                 }
             });
         });
@@ -811,7 +811,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             f.set_playing(false);
         }
         if s.live && !files::remove(&cur.path) {
-            f.set_status(format!("Gagal menghapus {}", cur.name).into());
+            f.set_status(format!("Failed to delete {}", cur.name).into());
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]

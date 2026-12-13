@@ -11,6 +11,9 @@ use material_colors::score::Score;
 use slint::{Color, ComponentHandle, Model, ModelRc, VecModel};
 use std::cell::RefCell;
 
+/// True when compiled against `ui-classic2008` (Classic 2008 experimental theme).
+pub const IS_CLASSIC_2008: bool = cfg!(cheip_classic2008);
+
 /// Colori base offerti oltre a quelli presi dallo sfondo
 pub const BASIC: [(&str, u32); 12] = [
     // the first six keep their place: saved choices are indexes
@@ -326,29 +329,89 @@ pub fn apply(ui: &AppWindow, dark: bool, wp: i32, palette: i32, kind: i32) {
     t.set_outline_variant(col(n.outline_variant()));
     t.set_inverse_surface(col(n.inverse_surface()));
     t.set_inverse_on_surface(col(n.inverse_on_surface()));
-    if amoled {
-        amoled_overrides(&t, lumia(palette));
-    }
-    ui.global::<Style>().set_amoled(amoled);
-    swatches(ui, dark, wp, palette, kind);
-    // Testo e orologio sopra lo sfondo
-    let light = !amoled && wallpaper_light(ui, wp);
-    let on_wp = scheme(src, if amoled { 1 } else { kind }, !light);
-    let g = ui.global::<Style>();
-    g.set_wp_light(light);
-    let full = full_wallpaper(wp);
-    if FULL_BLUR.with(|c| c.borrow().0 != wp) {
-        if let Some(b) = blurred(&full) {
-            FULL_BLUR.with(|c| *c.borrow_mut() = (wp, b));
+    #[cfg(cheip_classic2008)]
+    {
+        classic2008_overrides(&t);
+        ui.global::<Style>().set_amoled(false);
+        swatches(ui, false, wp, palette, kind);
+        let light = wallpaper_light(ui, wp);
+        let g = ui.global::<Style>();
+        g.set_wp_light(light);
+        let full = full_wallpaper(wp);
+        if FULL_BLUR.with(|c| c.borrow().0 != wp) {
+            if let Some(b) = blurred(&full) {
+                FULL_BLUR.with(|c| *c.borrow_mut() = (wp, b));
+            }
         }
+        g.set_wp_image(full);
+        g.set_wp_blur(FULL_BLUR.with(|c| c.borrow().1.clone()));
+        g.set_wp_ink(Color::from_rgb_u8(255, 255, 255));
+        g.set_wp_accent(Color::from_rgb_u8(255, 255, 255));
+        let _ = (amoled, dark, src, s, n, amoled_overrides);
     }
-    g.set_wp_image(full);
-    g.set_wp_blur(FULL_BLUR.with(|c| c.borrow().1.clone()));
-    g.set_wp_ink(if light { Color::from_rgb_u8(0x1b, 0x1b, 0x1f) } else { Color::from_rgb_u8(255, 255, 255) });
-    g.set_wp_accent(if amoled { hex(lumia(palette)) } else { col(if light { on_wp.on_primary_fixed_variant() } else { on_wp.primary_fixed() }) });
+    #[cfg(not(cheip_classic2008))]
+    {
+        if amoled {
+            amoled_overrides(&t, lumia(palette));
+        }
+        ui.global::<Style>().set_amoled(amoled);
+        swatches(ui, dark, wp, palette, kind);
+        let light = !amoled && wallpaper_light(ui, wp);
+        let on_wp = scheme(src, if amoled { 1 } else { kind }, !light);
+        let g = ui.global::<Style>();
+        g.set_wp_light(light);
+        let full = full_wallpaper(wp);
+        if FULL_BLUR.with(|c| c.borrow().0 != wp) {
+            if let Some(b) = blurred(&full) {
+                FULL_BLUR.with(|c| *c.borrow_mut() = (wp, b));
+            }
+        }
+        g.set_wp_image(full);
+        g.set_wp_blur(FULL_BLUR.with(|c| c.borrow().1.clone()));
+        g.set_wp_ink(if light { Color::from_rgb_u8(0x1b, 0x1b, 0x1f) } else { Color::from_rgb_u8(255, 255, 255) });
+        g.set_wp_accent(if amoled { hex(lumia(palette)) } else { col(if light { on_wp.on_primary_fixed_variant() } else { on_wp.primary_fixed() }) });
+    }
     // for the Cheip apps that run as their own program
     let _ = std::fs::write(crate::theme_file::path(), theme_export::export(&t));
+}
 
+/// Classic 2008 experimental palette: pale blue-gray pinstripe surface, crisp white
+/// grouped table cards, glossy Aqua blue accent, steel-blue nav tones, and dark ink.
+#[cfg(cheip_classic2008)]
+fn classic2008_overrides(t: &Theme) {
+    t.set_dark(false);
+    t.set_primary(hex(0x256be0));
+    t.set_on_primary(hex(0xffffff));
+    t.set_primary_container(hex(0xdbe8fc));
+    t.set_on_primary_container(hex(0x163d82));
+    t.set_secondary(hex(0x6d84a2));
+    t.set_on_secondary(hex(0xffffff));
+    t.set_secondary_container(hex(0xd6dee8));
+    t.set_on_secondary_container(hex(0x27384d));
+    t.set_tertiary(hex(0x43b524));
+    t.set_on_tertiary(hex(0xffffff));
+    t.set_tertiary_container(hex(0xdcf4d4));
+    t.set_on_tertiary_container(hex(0x1b520d));
+    t.set_error(hex(0xd42222));
+    t.set_on_error(hex(0xffffff));
+    t.set_error_container(hex(0xfde2e2));
+    t.set_on_error_container(hex(0x8c1212));
+    t.set_surface(hex(0xc5ccd4));
+    t.set_surface_dim(hex(0x1f2329));
+    t.set_surface_bright(hex(0xf7f8fa));
+    t.set_container_lowest(hex(0xffffff));
+    t.set_container_low(hex(0xffffff));
+    t.set_container(hex(0xe8edf3));
+    t.set_container_high(hex(0xffffff));
+    t.set_container_highest(hex(0xd7dee7));
+    t.set_on_surface(hex(0x191d22));
+    t.set_on_surface_variant(hex(0x505a66));
+    t.set_outline(hex(0x88919c));
+    t.set_outline_variant(hex(0xadb5bf));
+    t.set_inverse_surface(hex(0x22262c));
+    t.set_inverse_on_surface(hex(0xffffff));
+    t.set_inverse_primary(hex(0x78b0ff));
+    t.set_scrim(hex(0x000000));
 }
 
 fn hex(c: u32) -> Color {
@@ -433,9 +496,40 @@ fn swatches(ui: &AppWindow, dark: bool, wp: i32, palette: i32, kind: i32) {
     ui.global::<Style>().set_swatches(ModelRc::new(VecModel::from(v)));
 }
 
-/// Colori delle app per il pacchetto icone "Colors"
+/// App icon colors for the "Colorful" pack / Classic 2008 glossy icons
 pub fn app_tone(id: &str) -> (Color, Color) {
     let c = |x: u32| Color::from_rgb_u8((x >> 16) as u8, (x >> 8) as u8, x as u8);
+    #[cfg(cheip_classic2008)]
+    let (bg, fg) = match id {
+        "phone" => (0x39c920, 0xffffff),
+        "messages" => (0x45d128, 0xffffff),
+        "wa" => (0x29c73c, 0xffffff),
+        "tg" => (0x29a6e8, 0xffffff),
+        "browser" => (0x2c86e5, 0xffffff),
+        "mail" => (0x449ee8, 0xffffff),
+        "camera" => (0x757b84, 0x1b1e23),
+        "files" => (0x3c97e6, 0xffffff),
+        "calendar" => (0xd93228, 0xffffff),
+        "notes" => (0xf6d854, 0x4b3314),
+        "clock" => (0x25282e, 0xffffff),
+        "settings" => (0x8c939c, 0x22252a),
+        "log" => (0x2d3742, 0x7fd4e8),
+        "calculator" => (0x3b3e44, 0xffa62b),
+        "music" => (0xf26b1d, 0xffffff),
+        "radio" => (0xc95a1e, 0xffffff),
+        "tube" => (0xcc2626, 0xffffff),
+        "weather" => (0x3478d6, 0xffd646),
+        "store" => (0x2375db, 0xffffff),
+        "detox" => (0x2f3e5e, 0xe8f0ff),
+        "2048" => (0xe59c24, 0xffffff),
+        "tower" => (0x1a9c91, 0xffffff),
+        _ => {
+            let h = id.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+            let palette = [0x3578d4, 0x3eb828, 0xe66d1c, 0x8b46c4, 0xd43140, 0x1c9aa8];
+            (palette[(h % palette.len() as u32) as usize], 0xffffff)
+        }
+    };
+    #[cfg(not(cheip_classic2008))]
     let (bg, fg) = match id {
         "phone" => (0x1e8e3e, 0xffffff),
         "messages" => (0x1a73e8, 0xffffff),

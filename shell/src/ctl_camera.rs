@@ -1111,7 +1111,7 @@ mod native_impl {
                 ui.global::<Cam>().set_rec(false);
             }
         });
-        set_status_ui("Menyimpan video…", 0);
+        set_status_ui("Saving video…", 0);
 
         std::thread::spawn(move || {
             let status_ok = rec.child.wait().map(|s| s.success()).unwrap_or(false);
@@ -1133,10 +1133,10 @@ mod native_impl {
                         crate::ctl_files::index(&ui, &st, true);
                     }
                 });
-                set_status_ui("Video tersimpan", 1600);
+                set_status_ui("Video saved", 1600);
             } else {
                 let _ = fs::remove_file(&path);
-                set_status_ui("Video gagal disimpan", 2200);
+                set_status_ui("Failed to save video", 2200);
             }
         });
     }
@@ -1728,7 +1728,7 @@ mod native_impl {
                 if ui.global::<Cam>().get_countdown() > 0 {
                     COUNTDOWN_GEN.fetch_add(1, Ordering::SeqCst);
                     ui.global::<Cam>().set_countdown(0);
-                    set_status_ui("Timer dibatalkan", 1000);
+                    set_status_ui("Timer cancelled", 1000);
                     return;
                 }
             }
@@ -1785,8 +1785,8 @@ mod native_impl {
                 ui.global::<Cam>().set_timer_sec(next);
             }
             let msg = match next {
-                3 => "Timer 3 detik",
-                10 => "Timer 10 detik",
+                3 => "Timer: 3s",
+                10 => "Timer: 10s",
                 _ => "Timer mati",
             };
             set_status_ui(msg, 1100);
@@ -1806,7 +1806,7 @@ mod native_impl {
             if let Some(ui) = ui_handle() {
                 ui.global::<Cam>().set_video_mic(next);
             }
-            set_status_ui(if next { "Mic Video Aktif" } else { "Mic Video Bisu" }, 1100);
+            set_status_ui(if next { "Video Mic: On" } else { "Video Mic: Muted" }, 1100);
         });
 
         cam.on_reset_pro(|| {

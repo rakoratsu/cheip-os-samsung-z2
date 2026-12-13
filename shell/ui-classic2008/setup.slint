@@ -1,0 +1,173 @@
+// First-Run Setup Wizard: Authentic 2008 iPhone OS 2 Pinstripe + Glossy Aqua Chrome
+import { Theme } from "theme.slint";
+import { Setup, Clock, Settings } from "data.slint";
+import { Icon, Icons, PillButton, PinstripeBg, IosNavBar, IosNavBtn, CheipLoader } from "components.slint";
+import { TimePicker } from "clock.slint";
+
+component BigButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> solid: true;
+    callback clicked();
+    height: 46px; width: t.preferred-width + 40px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.solid ? #18428c : #8f99a8;
+    background: root.solid
+        ? (ta.pressed ? @linear-gradient(180deg, #1b4fa8 0%, #2f6fd6 100%) : @linear-gradient(180deg, #5e9cf7 0%, #2a6ee0 49%, #1f5fc9 50%, #296cd9 100%))
+        : (ta.pressed ? @linear-gradient(180deg, #b8c1cd 0%, #dce1e8 100%) : @linear-gradient(180deg, #ffffff 0%, #e1e6ed 49%, #cfd6e0 50%, #dce1e8 100%));
+    t := Text { text: root.label; color: root.solid ? #ffffff : #24303e; font-family: Theme.body; font-size: 15.5px; font-weight: 700; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component SetupScreen inherits Rectangle {
+    PinstripeBg { width: parent.width; height: parent.height; }
+    property <[string]> month-long: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    TouchArea { }
+
+    property <int> dot: Setup.step == 5 ? 1 : Setup.step == 0 ? 0 : Setup.step + 1;
+
+    // 0. Welcome
+    if Setup.step == 0: Rectangle {
+        Rectangle {
+            x: (parent.width - 128px) / 2; y: parent.height * 0.16; width: 128px; height: 128px;
+            border-radius: 24px; border-width: 2px; border-color: #16489c;
+            background: @linear-gradient(180deg, #62a5f2 0%, #2464d1 100%);
+            drop-shadow-blur: 14px; drop-shadow-color: #00000044; drop-shadow-offset-y: 4px;
+            clip: true;
+            Rectangle { x: -20px; y: -58px; width: 168px; height: 112px; border-radius: 84px; background: @linear-gradient(180deg, #ffffff66 0%, #ffffff16 100%); }
+            Text { text: "C"; color: #ffffff; font-family: Theme.display; font-size: 76px; font-weight: 700; }
+        }
+        Text {
+            x: 24px; y: parent.height * 0.16 + 150px; width: parent.width - 48px;
+            text: "Welcome to Cheip OS";
+            color: #1a2028; font-family: Theme.display; font-size: 28px; font-weight: 700;
+            horizontal-alignment: center; wrap: word-wrap;
+        }
+        Text {
+            x: 32px; y: parent.height * 0.16 + 194px; width: parent.width - 64px;
+            text: "Set your time zone, date, and time to get started.";
+            color: #4f5c6e; font-family: Theme.body; font-size: 15px;
+            horizontal-alignment: center; wrap: word-wrap;
+        }
+        BigButton { x: (parent.width - self.width) / 2; y: parent.height - 90px; label: "Get Started"; clicked => { Setup.step = 5; } }
+    }
+
+    // 5. Time Zone
+    if Setup.step == 5: Rectangle {
+        IosNavBar { y: 0; width: parent.width; style: 0; title: "Time Zone"; }
+        Text {
+            x: 18px; y: 64px; width: parent.width - 36px;
+            text: "Choose your city or region for the system clock.";
+            color: #4f5c6e; font-family: Theme.body; font-size: 14px; wrap: word-wrap;
+        }
+        Rectangle {
+            x: 16px; y: 118px; width: parent.width - 32px; height: 74px; border-radius: 10px;
+            border-width: 1px; border-color: Theme.ios-card-border;
+            background: zt.pressed ? #e6eef8 : #ffffff;
+            Icon { x: 16px; d: Icons.world-f; size: 26px; tint: #256be0; }
+            VerticalLayout {
+                x: 54px; width: parent.width - 96px; alignment: center; spacing: 2px;
+                Text { text: Clock.local-city != "" ? Clock.local-city : Settings.timezone; color: #11151b; font-family: Theme.display; font-size: 19px; font-weight: 700; overflow: elide; }
+                Text { text: Settings.timezone; color: #5b6778; font-family: Theme.body; font-size: 12.5px; overflow: elide; }
+            }
+            Icon { x: parent.width - 32px; d: Icons.chevron; size: 18px; tint: #9ba5b3; }
+            zt := TouchArea { clicked => { Clock.city-mode = 2; Clock.city-search(""); Clock.city-picking = true; } }
+        }
+        BigButton { x: 18px; y: parent.height - 82px; label: "Back"; solid: false; clicked => { Setup.step = 0; } }
+        BigButton { x: parent.width - self.width - 18px; y: parent.height - 82px; label: "Next"; clicked => { Setup.step = 1; } }
+    }
+
+    // 1. Date
+    if Setup.step == 1: dstep := Rectangle {
+        property <length> cell: (self.width - 32px) / 7;
+        property <bool> years: false;
+        IosNavBar { y: 0; width: parent.width; style: 0; title: "Set Date"; }
+        Rectangle {
+            x: 16px; y: 58px; width: parent.width - 32px; height: 42px; border-radius: 8px;
+            border-width: 1px; border-color: Theme.ios-card-border; background: #ffffff;
+            Rectangle {
+                x: 6px; y: 3px; width: yl.preferred-width + 38px; height: 36px; border-radius: 6px;
+                background: ya.pressed ? #e6eef8 : transparent;
+                yl := Text { x: 8px; height: parent.height; vertical-alignment: center; text: root.month-long[Setup.month - 1] + " " + Setup.year; color: #11151b; font-family: Theme.body; font-size: 15px; font-weight: 700; }
+                Icon { x: yl.preferred-width + 14px; d: dstep.years ? Icons.expand-less : Icons.expand-more; size: 18px; tint: #256be0; }
+                ya := TouchArea { clicked => { dstep.years = !dstep.years; } }
+            }
+            if !dstep.years: Rectangle {
+                x: parent.width - 80px; y: 4px; width: 34px; height: 34px; border-radius: 6px;
+                background: pa.pressed ? #dce2ea : transparent;
+                Icon { d: Icons.back; size: 18px; tint: #24303e; }
+                pa := TouchArea { clicked => {
+                    if (Setup.month == 1) { Setup.month = 12; Setup.year = max(2024, Setup.year - 1); } else { Setup.month = Setup.month - 1; }
+                    Setup.month-changed(Setup.year, Setup.month);
+                } }
+            }
+            if !dstep.years: Rectangle {
+                x: parent.width - 42px; y: 4px; width: 34px; height: 34px; border-radius: 6px;
+                background: na.pressed ? #dce2ea : transparent;
+                Icon { d: Icons.fwd; size: 18px; tint: #24303e; }
+                na := TouchArea { clicked => {
+                    if (Setup.month == 12) { Setup.month = 1; Setup.year = min(2099, Setup.year + 1); } else { Setup.month = Setup.month + 1; }
+                    Setup.month-changed(Setup.year, Setup.month);
+                } }
+            }
+        }
+        if !dstep.years: Rectangle {
+            x: 16px; y: 110px; width: parent.width - 32px; height: 300px;
+            border-radius: 10px; border-width: 1px; border-color: Theme.ios-card-border; background: #ffffff; clip: true;
+            for d[i] in ["M", "T", "W", "T", "F", "S", "S"]: Text {
+                x: i * dstep.cell; y: 8px; width: dstep.cell; text: d;
+                color: #4f5c6e; font-family: Theme.body; font-size: 12px; font-weight: 700; horizontal-alignment: center;
+            }
+            for k[i] in Setup.days: Rectangle {
+                property <int> pos: i + Setup.first-dow;
+                x: mod(pos, 7) * dstep.cell;
+                y: 30px + floor(pos / 7) * 44px;
+                width: dstep.cell; height: 44px;
+                border-width: 0.5px; border-color: #d4dae2;
+                background: i + 1 == Setup.day
+                    ? @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%)
+                    : (dta.pressed ? #dfe6f0 : #f6f8fa);
+                Text { text: i + 1; color: i + 1 == Setup.day ? #ffffff : #1a2028; font-family: Theme.body; font-size: 15px; font-weight: 700; }
+                dta := TouchArea { clicked => { Setup.day = i + 1; } }
+            }
+        }
+        if dstep.years: Flickable {
+            x: 16px; y: 112px; width: parent.width - 32px; height: parent.height - 210px;
+            content-height: 26 * 48px / 3 + 48px;
+            for yv[i] in 26: Rectangle {
+                x: mod(i, 3) * (parent.width / 3) + 4px; y: floor(i / 3) * 48px + 4px;
+                width: parent.width / 3 - 8px; height: 40px; border-radius: 8px;
+                border-width: 1px; border-color: 2024 + i == Setup.year ? #18428c : #aeb6c2;
+                background: 2024 + i == Setup.year ? @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%) : #ffffff;
+                Text { text: 2024 + i; color: 2024 + i == Setup.year ? #ffffff : #1a2028; font-family: Theme.body; font-size: 15px; font-weight: 700; }
+                yy := TouchArea { clicked => { Setup.year = 2024 + i; Setup.month-changed(Setup.year, Setup.month); dstep.years = false; } }
+            }
+        }
+        BigButton { x: 18px; y: parent.height - 82px; label: Setup.editing ? "Cancel" : "Back"; solid: false; clicked => { if (Setup.editing) { Setup.show = false; Setup.editing = false; } else { Setup.step = 5; } } }
+        BigButton { x: parent.width - self.width - 18px; y: parent.height - 82px; label: Setup.editing ? "Done" : "Next"; clicked => { Setup.day = min(Setup.day, Setup.days); if (Setup.editing) { Setup.finish(); } else { Setup.step = 2; } } }
+    }
+
+    // 2. Time
+    if Setup.step == 2: Rectangle {
+        IosNavBar { y: 0; width: parent.width; style: 0; title: "Set Time"; }
+        TimePicker {
+            x: 14px; y: 58px; width: parent.width - 28px;
+            height: min(410px, parent.height - 154px);
+            hour <=> Setup.hour;
+            minute <=> Setup.minute;
+            show-buttons: false;
+        }
+        BigButton { x: 18px; y: parent.height - 82px; label: Setup.editing ? "Cancel" : "Back"; solid: false; clicked => { if (Setup.editing) { Setup.show = false; Setup.editing = false; } else { Setup.step = 1; } } }
+        BigButton { x: parent.width - self.width - 18px; y: parent.height - 82px; label: "Done"; clicked => { Setup.finish(); } }
+    }
+
+    // 4. Ready
+    if Setup.step == 4: Rectangle {
+        CheipLoader { x: (parent.width - 44px) / 2; y: parent.height / 2 - 64px; size: 44px; }
+        Text {
+            x: 24px; y: parent.height / 2; width: parent.width - 48px;
+            text: "Getting things ready…";
+            color: #1a2028; font-family: Theme.display; font-size: 20px; font-weight: 700; horizontal-alignment: center;
+        }
+    }
+}

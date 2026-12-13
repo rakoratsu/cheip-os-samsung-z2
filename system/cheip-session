@@ -93,6 +93,13 @@ export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-2}"
 # Test binary (shell.env: CHEIP_SHELL_BIN=/var/lib/cheip/...): one try per
 # boot; if it dies, the next start is the installed shell again
 BIN=/usr/bin/cheip-shell
+if [ -r /var/lib/cheip/ui-theme ]; then
+	T=$(tr -d ' \t\r\n' < /var/lib/cheip/ui-theme)
+	case "$T" in
+		classic2008) [ -x /usr/bin/cheip-shell-classic2008 ] && BIN=/usr/bin/cheip-shell-classic2008 ;;
+		basic)       [ -x /usr/bin/cheip-shell-basic ]       && BIN=/usr/bin/cheip-shell-basic ;;
+	esac
+fi
 if [ -n "$CHEIP_SHELL_BIN" ] && [ -x "$CHEIP_SHELL_BIN" ] && [ ! -e "$XDG_RUNTIME_DIR/test-shell-tried" ]; then
 	touch "$XDG_RUNTIME_DIR/test-shell-tried"
 	unset CHEIP_FORCE_SW

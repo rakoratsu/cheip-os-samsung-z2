@@ -1,0 +1,65 @@
+// Classic 2008 iPhone OS 2 style boot screen: pure black with silver metallic emblem + 12-spoke spinner
+import { Theme } from "theme.slint";
+import { CheipLoader } from "components.slint";
+
+export component BootSplash inherits Rectangle {
+    // 0 dark, 1 emblem, 2 ready, 3 leaving, 4 gone
+    property <int> phase: 0;
+    background: #000000;
+    visible: self.phase < 4;
+    opacity: self.phase >= 3 ? 0 : 1;
+    animate opacity { duration: 420ms; easing: ease-in-out; }
+
+    Timer { interval: 80ms; running: root.phase == 0; triggered => { root.phase = 1; } }
+    Timer { interval: 650ms; running: root.phase == 1; triggered => { root.phase = 2; } }
+    Timer { interval: 1400ms; running: root.phase == 2; triggered => { root.phase = 3; } }
+    Timer { interval: 460ms; running: root.phase == 3; triggered => { root.phase = 4; } }
+
+    property <length> emblem: min(root.width, root.height) * 0.28;
+    property <length> cy: root.height * 0.42;
+
+    // Glossy silver chrome rounded-square emblem
+    Rectangle {
+        x: (root.width - root.emblem) / 2;
+        y: root.cy - root.emblem / 2;
+        width: root.emblem; height: root.emblem;
+        border-radius: root.emblem * 0.22;
+        border-width: 1.5px; border-color: #ffffff55;
+        background: @linear-gradient(180deg, #e8ecf2 0%, #aeb6c2 49%, #8b93a0 50%, #bfc6d0 100%);
+        opacity: root.phase >= 1 ? 1 : 0;
+        animate opacity { duration: 360ms; }
+        clip: true;
+
+        Rectangle {
+            x: -root.emblem * 0.25; y: -root.emblem * 0.62;
+            width: root.emblem * 1.5; height: root.emblem * 1.1;
+            border-radius: self.width / 2;
+            background: @linear-gradient(180deg, #ffffff88 0%, #ffffff22 100%);
+        }
+        Text {
+            text: "C";
+            color: #1c2026;
+            font-family: Theme.display; font-weight: 700; font-size: root.emblem * 0.56;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+
+    Text {
+        x: 0; width: root.width;
+        y: root.cy + root.emblem * 0.68;
+        text: "Cheip OS";
+        horizontal-alignment: center;
+        font-family: Theme.display; font-weight: 600; font-size: 24px;
+        color: #c8cfd8;
+        opacity: root.phase >= 1 && root.phase < 3 ? 1 : 0;
+        animate opacity { duration: 360ms; }
+    }
+
+    CheipLoader {
+        x: (root.width - 28px) / 2;
+        y: root.height - 96px;
+        size: 28px;
+        tint: #d4dce6;
+        running: root.phase >= 1 && root.phase < 4;
+    }
+}

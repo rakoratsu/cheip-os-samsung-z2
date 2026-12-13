@@ -879,6 +879,19 @@ export component SettingsApp inherits Rectangle {
                 }
             }
         }
+        Header { text: "   Interface theme"; }
+        RadioRow {
+            first: true;
+            label: "Cheip OS Basic";
+            on: Style.ui-theme == 0;
+            clicked => { Style.set-ui-theme(0); }
+        }
+        RadioRow {
+            last: true;
+            label: "Classic 2008 (experimental)";
+            on: Style.ui-theme == 1;
+            clicked => { Style.set-ui-theme(1); }
+        }
         Header { text: "   Home screen"; }
         SwitchItem { first: true; label: "App names"; detail: "Show the name under each app"; on: Style.labels; toggled(v) => { Settings.row-toggled("p:labels", v); } }
         SwitchItem { label: "Home widgets"; detail: "Hold an empty spot on the home to add or move them"; on: Sys.w-show; toggled(v) => { Sys.pref("w_show", v ? 1 : 0); } }

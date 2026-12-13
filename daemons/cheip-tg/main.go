@@ -379,7 +379,7 @@ func extractTGMedia(m *tg.Message) tgMediaInfo {
 	case *tg.MessageMediaPhoto:
 		out.mtype = "image"
 		if out.text == "" {
-			out.text = "[Foto]"
+			out.text = "[Photo]"
 		}
 		if ph, ok := med.Photo.(*tg.Photo); ok && ph != nil {
 			// Pick crisp medium/large photo size ("x" / "y" / "m" / last non-stripped)
@@ -430,7 +430,7 @@ func extractTGMedia(m *tg.Message) tgMediaInfo {
 			if isSticker && strings.Contains(mime, "webp") {
 				out.mtype = "sticker"
 				if out.text == "" {
-					out.text = "[Stiker]"
+					out.text = "[Sticker]"
 				}
 				out.loc = &tg.InputDocumentFileLocation{
 					ID:            doc.ID,
@@ -463,7 +463,7 @@ func extractTGMedia(m *tg.Message) tgMediaInfo {
 			} else if strings.HasPrefix(mime, "image/") {
 				out.mtype = "image"
 				if out.text == "" {
-					out.text = "[Foto]"
+					out.text = "[Photo]"
 				}
 				out.loc = &tg.InputDocumentFileLocation{
 					ID:            doc.ID,
@@ -493,10 +493,10 @@ func extractTGMedia(m *tg.Message) tgMediaInfo {
 			} else {
 				out.mtype = "file"
 				if fname == "" {
-					fname = "Dokumen"
+					fname = "Document"
 				}
 				if out.text == "" {
-					out.text = "[Dokumen] " + fname
+					out.text = "[Document] " + fname
 				}
 				out.loc = &tg.InputDocumentFileLocation{
 					ID:            doc.ID,
@@ -517,15 +517,15 @@ func extractTGMedia(m *tg.Message) tgMediaInfo {
 		}
 	case *tg.MessageMediaGeo, *tg.MessageMediaGeoLive:
 		if out.text == "" {
-			out.text = "[Lokasi]"
+			out.text = "[Location]"
 		}
 	case *tg.MessageMediaContact:
 		if out.text == "" {
-			out.text = "[Kontak]"
+			out.text = "[Contact]"
 		}
 	case *tg.MessageMediaPoll:
 		if out.text == "" {
-			out.text = "[Polling]"
+			out.text = "[Poll]"
 		}
 	}
 	return out
@@ -639,10 +639,10 @@ func (d *Daemon) downloadMedia(chatID, msgID string) (string, error) {
 	}
 	d.mu.RUnlock()
 	if cli == nil || !ready {
-		return "", errors.New("Telegram belum tersambung")
+		return "", errors.New("Telegram is not connected")
 	}
 	if ref == nil || ref.Location == nil {
-		return "", errors.New("buka ulang chat untuk memuat media ini")
+		return "", errors.New("reopen this chat to load this media")
 	}
 	ext := ref.Ext
 	if ext == "" {
@@ -714,8 +714,8 @@ func (d *Daemon) appendMessageLocked(chatID string, row MsgRow, incUnread bool) 
 	}
 	if row.TS >= ch.TS {
 		preview := row.Text
-		if row.MediaType == "image" && !strings.HasPrefix(preview, "[Foto]") {
-			preview = "[Foto] " + preview
+		if row.MediaType == "image" && !strings.HasPrefix(preview, "[Photo]") {
+			preview = "[Photo] " + preview
 		}
 		ch.Last = preview
 		ch.TS = row.TS
@@ -734,7 +734,7 @@ func (d *Daemon) buildMsgRowLocked(chatID string, m *tg.Message, readOutboxMaxID
 	sender := ""
 	senderJID := ""
 	if m.Out {
-		sender = "Anda"
+		sender = "You"
 	} else if m.FromID != nil {
 		senderJID = peerKey(m.FromID)
 		if pi := d.peers[senderJID]; pi != nil {
@@ -968,7 +968,7 @@ func (d *Daemon) syncDialogs(ctx context.Context) error {
 	ready := d.clientReady
 	d.mu.RUnlock()
 	if cli == nil || !ready {
-		return errors.New("client belum terhubung")
+		return errors.New("client not connected")
 	}
 	err0 := d.syncDialogsFolder(ctx, cli, 0, 70)
 	_ = d.syncDialogsFolder(ctx, cli, 1, 30)
@@ -1015,10 +1015,10 @@ func (d *Daemon) startClient() {
 		SessionStorage: &session.FileStorage{Path: d.sessPath},
 		UpdateHandler:  dispatcher,
 		Device: telegram.DeviceConfig{
-			DeviceModel:   "Samsung Z2 (Cheip OS)",
-			SystemVersion: "Linux 7.3",
+			DeviceModel:   "Cheip OS Phone",
+			SystemVersion: "Linux",
 			AppVersion:    "2.0.0",
-			LangCode:      "id",
+			LangCode:      "en",
 		},
 	})
 
@@ -1039,7 +1039,7 @@ func (d *Daemon) startClient() {
 
 				st, err := cli.Auth().Status(rctx)
 				if err != nil {
-					d.setState("logged_out", "Gagal cek status Telegram: "+err.Error())
+					d.setState("logged_out", "Failed to check Telegram status: "+err.Error())
 				} else if st.Authorized {
 					d.mu.Lock()
 					d.state = "ready"
@@ -1412,12 +1412,12 @@ func (d *Daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	text := strings.TrimSpace(body.Text)
 	if body.Chat == "" || text == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat/text kosong"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat and text are required"})
 		return
 	}
 	peer := d.inputPeer(body.Chat)
 	if peer == nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Peer tidak dikenal"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Unknown peer"})
 		return
 	}
 	d.mu.RLock()
@@ -1425,7 +1425,7 @@ func (d *Daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 	ready := d.clientReady
 	d.mu.RUnlock()
 	if cli == nil || !ready {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram belum tersambung"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram is not connected"})
 		return
 	}
 
@@ -1453,7 +1453,7 @@ func (d *Daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.appendMessageLocked(body.Chat, MsgRow{
 		ID:          "out-" + id,
-		Sender:      "Anda",
+		Sender:      "You",
 		Text:        text,
 		When:        formatWhen(ts),
 		TS:          ts,
@@ -1481,12 +1481,12 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Path = strings.TrimSpace(body.Path)
 	if body.Chat == "" || body.Path == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat/file kosong"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat and file are required"})
 		return
 	}
 	peer := d.inputPeer(body.Chat)
 	if peer == nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Peer tidak dikenal"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Unknown peer"})
 		return
 	}
 	d.mu.RLock()
@@ -1494,16 +1494,16 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	ready := d.clientReady
 	d.mu.RUnlock()
 	if cli == nil || !ready {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram belum tersambung"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram is not connected"})
 		return
 	}
 	st, err := os.Stat(body.Path)
 	if err != nil || st.IsDir() {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "File tidak ditemukan"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "File not found"})
 		return
 	}
 	if st.Size() > 25*1024*1024 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "File terlalu besar (maks 25 MB)"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "File is too large (max 25 MB)"})
 		return
 	}
 
@@ -1511,7 +1511,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	uploaded, err := uploader.NewUploader(cli.API()).FromPath(ctx, body.Path)
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "Gagal upload ke Telegram: " + err.Error()})
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "Telegram upload failed: " + err.Error()})
 		return
 	}
 	ext := strings.ToLower(filepath.Ext(body.Path))
@@ -1523,7 +1523,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 		mtype = "image"
 		txt = strings.TrimSpace(body.Caption)
 		if txt == "" {
-			txt = "[Foto]"
+			txt = "[Photo]"
 		}
 	} else {
 		mime := "application/octet-stream"
@@ -1542,7 +1542,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 			},
 		}
 		mtype = "file"
-		txt = "[Dokumen] " + fn
+		txt = "[Document] " + fn
 	}
 
 	_, err = cli.API().MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
@@ -1552,7 +1552,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 		RandomID: randInt64(),
 	})
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "Gagal kirim media: " + err.Error()})
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "Failed to send media: " + err.Error()})
 		return
 	}
 	ts := time.Now().Unix()
@@ -1560,7 +1560,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	d.appendMessageLocked(body.Chat, MsgRow{
 		ID:        id,
-		Sender:    "Anda",
+		Sender:    "You",
 		Text:      txt,
 		When:      formatWhen(ts),
 		TS:        ts,
@@ -1597,12 +1597,12 @@ func (d *Daemon) handleMediaSave(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "path kosong"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "empty path"})
 		return
 	}
 	data, err := os.ReadFile(body.Path)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "File tidak ditemukan"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "File not found"})
 		return
 	}
 	home, _ := os.UserHomeDir()
@@ -1678,7 +1678,7 @@ func (d *Daemon) handleNewChat(w http.ResponseWriter, r *http.Request) {
 	}
 	uname := strings.TrimPrefix(strings.TrimSpace(body.Target), "@")
 	if uname == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Masukkan @username Telegram"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter a Telegram @username"})
 		return
 	}
 	d.mu.RLock()
@@ -1686,7 +1686,7 @@ func (d *Daemon) handleNewChat(w http.ResponseWriter, r *http.Request) {
 	ready := d.clientReady
 	d.mu.RUnlock()
 	if cli == nil || !ready {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram belum tersambung"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram is not connected"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
@@ -1695,7 +1695,7 @@ func (d *Daemon) handleNewChat(w http.ResponseWriter, r *http.Request) {
 		Username: uname,
 	})
 	if err != nil {
-		writeJSON(w, 404, map[string]any{"ok": false, "error": "Username tidak ditemukan: " + err.Error()})
+		writeJSON(w, 404, map[string]any{"ok": false, "error": "Username not found: " + err.Error()})
 		return
 	}
 	cid := peerKey(res.Peer)
@@ -1729,7 +1729,7 @@ func (d *Daemon) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.Atoi(strings.TrimSpace(body.APIID))
 	hash := strings.TrimSpace(body.APIHash)
 	if err != nil || id <= 0 || len(hash) < 16 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "API ID (angka) & API Hash dari my.telegram.org harus diisi"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter valid numeric API ID & API Hash from my.telegram.org"})
 		return
 	}
 	cfg := Config{APIID: id, APIHash: hash}
@@ -1753,10 +1753,8 @@ func (d *Daemon) handleAuthPhone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	phone := strings.TrimSpace(body.Phone)
-	if strings.HasPrefix(phone, "0") && len(phone) >= 9 {
-		phone = "+62" + phone[1:]
-	} else if !strings.HasPrefix(phone, "+") && len(phone) >= 9 {
-		phone = "+" + phone
+	if !strings.HasPrefix(phone, "+") && len(phone) >= 8 {
+		phone = "+" + strings.TrimLeft(phone, "0")
 	}
 	d.mu.Lock()
 	if d.qrCancel != nil {
@@ -1767,7 +1765,7 @@ func (d *Daemon) handleAuthPhone(w http.ResponseWriter, r *http.Request) {
 	ready := d.clientReady
 	d.mu.Unlock()
 	if cli == nil || !ready {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram belum terhubung, tunggu sebentar"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram is connecting, please wait"})
 		return
 	}
 
@@ -1775,7 +1773,7 @@ func (d *Daemon) handleAuthPhone(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	sent, err := cli.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
 	if err != nil {
-		d.setState("logged_out", "Gagal kirim kode OTP: "+err.Error())
+		d.setState("logged_out", "Failed to send code: "+err.Error())
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1784,7 +1782,7 @@ func (d *Daemon) handleAuthPhone(w http.ResponseWriter, r *http.Request) {
 	case *tg.AuthSentCode:
 		hash = s.PhoneCodeHash
 	default:
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "Respon kode tidak didukung"})
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "Unsupported login code response"})
 		return
 	}
 	d.mu.Lock()
@@ -1812,7 +1810,7 @@ func (d *Daemon) handleAuthCode(w http.ResponseWriter, r *http.Request) {
 	hash := d.phoneCodeHash
 	d.mu.RUnlock()
 	if cli == nil || phone == "" || hash == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Kirim nomor HP dulu"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Submit phone number first"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1824,7 +1822,7 @@ func (d *Daemon) handleAuthCode(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"ok": true, "need_password": true})
 			return
 		}
-		d.setState("need_code", "Kode salah/kedaluwarsa: "+err.Error())
+		d.setState("need_code", "Invalid or expired code: "+err.Error())
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1855,14 +1853,14 @@ func (d *Daemon) handleAuthPassword(w http.ResponseWriter, r *http.Request) {
 	cli := d.client
 	d.mu.RUnlock()
 	if cli == nil {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "client belum siap"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "client not ready"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	res, err := cli.Auth().Password(ctx, body.Password)
 	if err != nil {
-		d.setState("need_password", "Password 2FA salah: "+err.Error())
+		d.setState("need_password", "Incorrect 2FA password: "+err.Error())
 		writeJSON(w, 400, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -1979,11 +1977,11 @@ func (d *Daemon) handleAuthQR(w http.ResponseWriter, r *http.Request) {
 	d.mu.Unlock()
 
 	if cfg.APIID <= 0 || cfg.APIHash == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Isi API ID & API Hash dulu"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter API ID & API Hash first"})
 		return
 	}
 	if cli == nil || !ready || runCtx == nil {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram belum tersambung, tunggu sebentar lalu coba lagi"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "Telegram is connecting, please try again shortly"})
 		return
 	}
 	qctx, cancel := context.WithTimeout(runCtx, 3*time.Minute)
@@ -2019,7 +2017,7 @@ func (d *Daemon) handleAuthQR(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			d.setState("logged_out", "QR login batal/kedaluwarsa: "+err.Error())
+			d.setState("logged_out", "QR login cancelled or expired: "+err.Error())
 			return
 		}
 		_ = os.Remove(d.qrPath)

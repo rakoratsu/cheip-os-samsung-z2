@@ -141,17 +141,21 @@ component LockKey inherits Rectangle {
 }
 
 // PIN pad and pattern grid: to unlock (check) or to choose a new one (set:
-// typed twice). kind 1 PIN, 2 pattern
+// typed twice). kind 1 PIN, 2 pattern, 3 PIN+ (stealth dynamic 10s PIN with HH:MM:SS clock)
 export component LockAuth inherits Rectangle {
     in-out property <bool> shown;
     in property <int> kind: Sys.lock-type;
     in property <bool> set-mode: false;
+    in property <string> heading: "";
     callback done(string);
+    callback cancelled();
     property <string> entry;
     property <string> first;          // set mode: the first time it was typed
     property <bool> wrong;
     property <[int]> path;            // pattern: dots touched, in order
     property <length> dot-gap: 84px;
+    property <bool> is-pin-plus: root.kind == 3;
+    property <bool> is-keypad: root.kind == 1 || root.kind == 3;
     // landscape: what to do and Cancel on the left, the keys on the right
     property <bool> land: root.width > root.height;
     property <length> hw: root.land ? root.width / 2 : root.width;
@@ -161,15 +165,21 @@ export component LockAuth inherits Rectangle {
             + (root.path.length > 6 ? root.path[6] + "" : "") + (root.path.length > 7 ? root.path[7] + "" : "") + (root.path.length > 8 ? root.path[8] + "" : "");
     }
     function submit(code: string) {
-        if (code.character-count < 4) { root.wrong = true; return; }
+        if (root.is-pin-plus && root.set-mode) {
+            if (code.character-count != 4) { root.wrong = true; return; }
+        } else if (root.is-pin-plus && !root.set-mode) {
+            if (code.character-count != 6) { root.wrong = true; return; }
+        } else if (code.character-count < 4) {
+            root.wrong = true; return;
+        }
         if (!root.set-mode) {
-            if (Sys.lock-check(code)) { root.reset(); root.done(code); } else { root.wrong = true; }
+            if (Sys.lock-check(code)) { root.reset(); root.done(code); } else { root.entry = ""; root.wrong = true; }
         } else if (root.first == "") {
             root.first = code; root.entry = ""; root.path = [];
         } else if (root.first == code) {
             root.reset(); root.done(code);
         } else {
-            root.first = ""; root.wrong = true;
+            root.first = ""; root.entry = ""; root.wrong = true;
         }
     }
     function reset() { root.entry = ""; root.path = []; root.first = ""; root.wrong = false; }
@@ -179,7 +189,15 @@ export component LockAuth inherits Rectangle {
             || (root.path.length > 3 && root.path[3] == d) || (root.path.length > 4 && root.path[4] == d) || (root.path.length > 5 && root.path[5] == d)
             || (root.path.length > 6 && root.path[6] == d) || (root.path.length > 7 && root.path[7] == d) || (root.path.length > 8 && root.path[8] == d);
     }
-    changed shown => { root.reset(); }
+    changed shown => {
+        root.reset();
+        if (root.shown) { Sys.sync-hms(); }
+    }
+    Timer {
+        interval: 250ms;
+        running: root.shown && root.is-pin-plus && !root.set-mode;
+        triggered => { Sys.sync-hms(); }
+    }
     // frosted glass: the wallpaper blurred and darkened, nothing sharp behind
     background: root.set-mode ? Theme.surface : #0b0e0d;
     if !root.set-mode && !Style.amoled: Image { width: root.width; height: root.height; source: Style.wp-blur; image-fit: fill; image-rendering: smooth; }
@@ -188,19 +206,44 @@ export component LockAuth inherits Rectangle {
     TouchArea { }
     property <color> ink: root.set-mode ? Theme.on-surface : #ffffff;
     Text {
-        x: 0; y: root.land ? root.height / 2 - 70px : 96px; width: root.hw;
-        text: root.wrong ? (root.set-mode ? "They don't match, try again" : root.kind == 1 ? "Wrong PIN" : "Wrong pattern")
-            : root.set-mode ? (root.first == "" ? (root.kind == 1 ? "Choose a PIN (4 to 8 digits)" : "Draw a pattern (4 dots or more)") : (root.kind == 1 ? "Type it again" : "Draw it again"))
-            : (root.kind == 1 ? "Enter your PIN" : "Draw your pattern");
+        x: 0; y: root.land ? root.height / 2 - 86px : (root.is-pin-plus && !root.set-mode ? 54px : 90px); width: root.hw;
+        text: root.wrong ? (root.set-mode ? "They don't match, try again" : root.is-keypad ? "Wrong PIN" : "Wrong pattern")
+            : root.set-mode ? (root.first == "" ? (root.is-pin-plus ? "Choose 4-digit base PIN" : root.kind == 1 ? "Choose a PIN (4 to 8 digits)" : "Draw a pattern (4 dots or more)") : (root.is-keypad ? "Type it again" : "Draw it again"))
+            : (root.heading != "" ? root.heading : (root.is-keypad ? "Enter your PIN" : "Draw your pattern"));
         color: root.wrong ? Theme.error : root.ink; font-family: Theme.body; font-size: 18px; font-weight: 500; horizontal-alignment: center;
     }
-    if root.kind == 1: HorizontalLayout {
-        x: 0; width: root.hw;
-        y: root.land ? root.height / 2 - 26px : 140px; height: 16px; alignment: center; spacing: 12px;
-        for c in root.entry.character-count: Rectangle { width: 12px; height: 12px; y: 2px; border-radius: 6px; background: root.ink; }
+    // Bare live HH:MM:SS clock when unlocking PIN+ (zero hints for security)
+    if root.is-pin-plus && !root.set-mode: Text {
+        x: 0; y: root.land ? root.height / 2 - 56px : 84px; width: root.hw;
+        text: Sys.time-hms;
+        color: root.ink; font-family: Theme.display; font-size: 26px; font-weight: 600; horizontal-alignment: center;
     }
-    if root.kind == 1: Rectangle {
-        y: root.land ? (root.height - self.height) / 2 : 180px; width: 3 * 84px; height: 4 * 76px;
+    if root.is-keypad: HorizontalLayout {
+        x: 0; width: root.hw;
+        y: root.land ? root.height / 2 - 18px : 136px; height: 18px; alignment: center; spacing: 12px;
+        if root.is-pin-plus && !root.set-mode: HorizontalLayout {
+            spacing: 12px; alignment: center;
+            for i in 6: Rectangle {
+                width: 12px; height: 12px; y: 3px; border-radius: 6px;
+                border-width: 1.5px; border-color: root.ink.with-alpha(0.7);
+                background: i < root.entry.character-count ? root.ink : transparent;
+            }
+        }
+        if root.is-pin-plus && root.set-mode: HorizontalLayout {
+            spacing: 14px; alignment: center;
+            for i in 4: Rectangle {
+                width: 12px; height: 12px; y: 3px; border-radius: 6px;
+                border-width: 1.5px; border-color: root.ink.with-alpha(0.7);
+                background: i < root.entry.character-count ? root.ink : transparent;
+            }
+        }
+        if root.kind == 1: HorizontalLayout {
+            spacing: 12px; alignment: center;
+            for c in root.entry.character-count: Rectangle { width: 12px; height: 12px; y: 3px; border-radius: 6px; background: root.ink; }
+        }
+    }
+    if root.is-keypad: Rectangle {
+        y: root.land ? (root.height - self.height) / 2 : 176px; width: 3 * 84px; height: 4 * 76px;
         x: root.land ? root.hw + (root.hw - self.width) / 2 : (root.width - self.width) / 2;
         for k[i] in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK"]: Rectangle {
             x: mod(i, 3) * 84px + 6px; y: floor(i / 3) * 76px + 4px; width: 72px; height: 68px; border-radius: kk.pressed ? 22px : 34px;
@@ -214,13 +257,18 @@ export component LockAuth inherits Rectangle {
                 clicked => {
                     root.wrong = false;
                     if (k == "<") {
-                        root.entry = "";
+                        root.entry = Sys.pop-char(root.entry);
                     } else if (k == "OK") {
                         root.submit(root.entry);
-                    } else if (root.entry.character-count < 8) {
+                    } else if (root.entry.character-count < (root.is-pin-plus ? (root.set-mode ? 4 : 6) : 8)) {
                         root.entry = root.entry + k;
-                        // unlocking: no need to press OK once it is right
-                        if (!root.set-mode && root.entry.character-count >= 4 && Sys.lock-check(root.entry)) { root.submit(root.entry); }
+                        if (root.is-pin-plus && root.set-mode && root.entry.character-count == 4) {
+                            root.submit(root.entry);
+                        } else if (root.is-pin-plus && !root.set-mode && root.entry.character-count == 6) {
+                            root.submit(root.entry);
+                        } else if (!root.is-pin-plus && !root.set-mode && root.entry.character-count >= 4 && Sys.lock-check(root.entry)) {
+                            root.submit(root.entry);
+                        }
                     }
                 }
             }
@@ -265,9 +313,9 @@ export component LockAuth inherits Rectangle {
         }
     }
     PillButton {
-        x: (root.hw - self.width) / 2; y: root.land ? root.height / 2 + 20px : root.height - 110px; height: 48px;
+        x: (root.hw - self.width) / 2; y: root.land ? root.height / 2 + 20px : root.height - 96px; height: 48px;
         label: "Cancel"; active: true;
-        clicked => { root.shown = false; }
+        clicked => { root.shown = false; root.cancelled(); }
     }
 }
 
@@ -2147,7 +2195,7 @@ export component ControlsPanel inherits Rectangle {
                 if !root.qs-expanded: Icon { d: Icons.brightness; size: 15px; y: 8.5px; tint: Theme.primary; }
                 if !root.qs-expanded: Icon { d: Icons.speaker-f; size: 15px; y: 8.5px; tint: Theme.primary; }
                 Text {
-                    text: root.qs-expanded ? "Perkecil Kontrol & Slider" : "Layar, Volume & Kontrol Lainnya";
+                    text: root.qs-expanded ? "Hide Controls & Sliders" : "Display, Volume & Quick Controls";
                     color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; font-weight: 600;
                     vertical-alignment: center;
                 }

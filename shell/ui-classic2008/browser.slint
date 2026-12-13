@@ -1,0 +1,188 @@
+// Classic 2008 Mobile Safari Lite Reader Fallback
+import { Theme } from "theme.slint";
+import { Web } from "data.slint";
+import { Icon, Icons, StatusBar, IosNavBar, IosNavBtn, PinstripeBg } from "components.slint";
+
+export component BrowserApp inherits Rectangle {
+    background: #ffffff;
+    property <bool> show-tabs: false;
+    property <int> reset: Web.scroll-reset;
+    changed reset => { page.content-y = 0; }
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // Classic 2008 Steel-Blue Safari Address Header
+    Rectangle {
+        x: 0; y: 28px; width: parent.width; height: 48px;
+        background: @linear-gradient(180deg, Theme.ios-nav-top 0%, Theme.ios-nav-mid1 49%, Theme.ios-nav-mid2 50%, Theme.ios-nav-bot 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.ios-nav-border; }
+
+        if Web.can-back: IosNavBtn { x: 6px; y: 9px; icon: Icons.back; clicked => { Web.back(); } }
+        bar := Rectangle {
+            x: Web.can-back ? 48px : 8px; y: 7px; height: 34px;
+            width: parent.width - self.x - 88px;
+            border-radius: 7px; background: #ffffff;
+            border-width: 1px; border-color: addr.has-focus ? #256be0 : #36475c;
+            Icon { x: 8px; d: Icons.globe; size: 15px; tint: #5b6778; }
+            Text {
+                x: 28px; width: parent.width - 36px; height: parent.height;
+                text: Web.url == "" ? "Search or enter URL" : Web.url;
+                visible: !addr.has-focus;
+                color: Web.url == "" ? #7a8594 : #11151b; font-family: Theme.body; font-size: 13.5px;
+                vertical-alignment: center; overflow: elide;
+            }
+            addr := TextInput {
+                x: 28px; width: parent.width - 36px; height: parent.height;
+                color: #11151b; font-family: Theme.body; font-size: 13.5px;
+                vertical-alignment: center; single-line: true;
+                opacity: self.has-focus ? 1 : 0;
+                input-type: InputType.text;
+                accepted => { Web.go(self.text); self.text = ""; self.clear-focus(); }
+            }
+        }
+        IosNavBtn {
+            x: parent.width - 82px; y: 9px;
+            icon: Web.bookmarked ? Icons.star-f : Icons.star; blue: Web.bookmarked;
+            clicked => { Web.toggle-bookmark(); }
+        }
+        Rectangle {
+            x: parent.width - 42px; y: 6px; width: 36px; height: 36px; border-radius: 6px;
+            background: tabs-ta.pressed ? #00000033 : transparent;
+            Rectangle {
+                width: 21px; height: 21px; border-radius: 4px; border-width: 2px; border-color: #ffffff;
+                Text { text: Web.tabs.length; color: #ffffff; font-family: Theme.body; font-size: 11px; font-weight: 700; }
+            }
+            tabs-ta := TouchArea { clicked => { root.show-tabs = !root.show-tabs; } }
+        }
+    }
+
+    if Web.loading: Rectangle {
+        y: 76px; height: 3px; clip: true;
+        Rectangle {
+            width: 96px;
+            x: (mod(animation-tick() / 1ms, 1000) / 1000) * (parent.width + 96px) - 96px;
+            background: #256be0;
+        }
+    }
+
+    page := Flickable {
+        x: 0; y: 78px; width: parent.width; height: parent.height - 78px;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: page.width;
+            padding: 16px; spacing: 10px;
+            if Web.url != "" && Web.title != "": Text {
+                text: Web.title; color: #5b6778; font-family: Theme.body; font-size: 12px; font-weight: 600; overflow: elide;
+            }
+            for b in Web.blocks: Rectangle {
+                height: b.kind == 6 ? code.preferred-height + 16px : t.preferred-height;
+                if b.kind == 6: Rectangle { border-radius: 6px; background: #eef1f5; border-width: 1px; border-color: #cfd6e0; }
+                t := Text {
+                    x: b.kind == 4 ? 14px : (b.kind == 7 ? 12px : 0px);
+                    width: parent.width - self.x;
+                    visible: b.kind != 6;
+                    text: b.text;
+                    wrap: word-wrap;
+                    color: b.kind == 5 ? #256be0 : (b.kind == 7 ? #5b6778 : #11151b);
+                    font-family: b.kind <= 2 ? Theme.display : Theme.body;
+                    font-weight: b.kind <= 2 ? 700 : (b.kind == 5 ? 600 : 400);
+                    font-size: b.kind == 0 ? 24px : (b.kind == 1 ? 19px : (b.kind == 2 ? 16px : 14.5px));
+                    font-italic: b.kind == 7;
+                }
+                if b.kind == 4: Rectangle { x: 2px; y: 7px; width: 5px; height: 5px; border-radius: 2.5px; background: #5b6778; }
+                if b.kind == 7: Rectangle { x: 0; width: 3px; border-radius: 1.5px; background: #9ba5b3; }
+                code := Text {
+                    x: 10px; y: 8px; width: parent.width - 20px;
+                    visible: b.kind == 6;
+                    text: b.kind == 6 ? b.text : "";
+                    wrap: word-wrap;
+                    color: #11151b; font-family: Theme.body; font-size: 12px;
+                }
+                if b.kind == 5: TouchArea { clicked => { Web.go(b.href); } }
+            }
+        }
+    }
+
+    if Web.url == "" && !Web.loading: Rectangle {
+        y: 76px; height: parent.height - 76px;
+        PinstripeBg { width: parent.width; height: parent.height; }
+        Flickable {
+            width: parent.width; height: parent.height;
+            content-height: 440px + Web.bookmarks.length * 64px;
+            Rectangle {
+                x: (parent.width - 78px) / 2; y: 26px; width: 78px; height: 78px; border-radius: 16px;
+                border-width: 1px; border-color: #16489c;
+                background: @linear-gradient(180deg, #62a5f2 0%, #2464d1 100%);
+                Icon { d: Icons.globe; size: 42px; tint: #ffffff; }
+            }
+            Text {
+                y: 114px; width: parent.width; text: "Browser";
+                color: #24303e; font-family: Theme.display; font-size: 24px; font-weight: 700; horizontal-alignment: center;
+            }
+            Rectangle {
+                x: 16px; y: 156px; width: parent.width - 32px; height: 44px; border-radius: 8px;
+                border-width: 1px; border-color: #9ba5b3;
+                background: big-ta.pressed ? #e6eef8 : #ffffff;
+                Icon { x: 14px; d: Icons.search; size: 18px; tint: #5b6778; }
+                Text { x: 40px; text: "Search or type a URL"; color: #7a8594; font-family: Theme.body; font-size: 14.5px; vertical-alignment: center; height: parent.height; }
+                big-ta := TouchArea { clicked => { addr.focus(); } }
+            }
+            if Web.bookmarks.length > 0: Text {
+                x: 18px; y: 218px; text: "Bookmarks";
+                color: #465366; font-family: Theme.body; font-size: 13px; font-weight: 700;
+            }
+            for bm[i] in Web.bookmarks: Rectangle {
+                property <length> cw: (root.width - 32px) / 4;
+                x: 16px + mod(i, 4) * self.cw; y: 244px + floor(i / 4) * 84px;
+                width: self.cw; height: 80px;
+                Rectangle {
+                    x: (parent.width - 50px) / 2; y: 4px; width: 50px; height: 50px;
+                    border-radius: 10px; border-width: 1px; border-color: #16489c;
+                    background: @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%);
+                    Text { text: bm.title == "" ? "?" : bm.initial; color: #ffffff; font-family: Theme.display; font-size: 20px; font-weight: 700; }
+                }
+                Text { y: 58px; width: parent.width; text: bm.title; color: #24303e; font-family: Theme.body; font-size: 11px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                sta := TouchArea { clicked => { Web.go(bm.url); } }
+            }
+        }
+    }
+
+    if Web.error != "" && !Web.loading: VerticalLayout {
+        y: 180px; spacing: 12px; alignment: start;
+        Text { text: Web.error; color: #5b6778; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; }
+        HorizontalLayout { alignment: center; IosNavBtn { label: "Reload"; blue: true; clicked => { Web.reload(); } } }
+    }
+
+    if root.show-tabs: Rectangle {
+        background: #181c22;
+        TouchArea { }
+        StatusBar { y: 0; width: parent.width; }
+        IosNavBar {
+            y: 28px; width: parent.width; style: 1;
+            title: Web.tabs.length + (Web.tabs.length == 1 ? " Page" : " Pages");
+            IosNavBtn { x: 8px; y: 7px; bar-style: 1; label: "New Page"; clicked => { Web.new-tab(); root.show-tabs = false; } }
+            IosNavBtn { x: parent.width - self.width - 8px; y: 7px; label: "Done"; blue: true; clicked => { root.show-tabs = false; } }
+        }
+        Flickable {
+            x: 12px; y: 82px; width: parent.width - 24px; height: parent.height - 92px;
+            content-height: Web.tabs.length * 64px;
+            for tb[i] in Web.tabs: Rectangle {
+                y: i * 64px; height: 56px; border-radius: 8px;
+                background: #ffffff;
+                border-width: i == Web.current-tab ? 2px : 1px; border-color: i == Web.current-tab ? #4db8ff : #8f99a8;
+                VerticalLayout {
+                    x: 12px; width: parent.width - 56px; alignment: center; spacing: 1px;
+                    Text { text: tb.title == "" ? "New Page" : tb.title; color: #11151b; font-family: Theme.body; font-size: 14px; font-weight: 700; overflow: elide; }
+                    Text { text: tb.url; color: #5b6778; font-family: Theme.body; font-size: 11.5px; overflow: elide; }
+                }
+                TouchArea { clicked => { Web.select-tab(i); root.show-tabs = false; } }
+                Rectangle {
+                    x: parent.width - 38px; y: 12px; width: 30px; height: 30px; border-radius: 6px;
+                    background: #d42222;
+                    Icon { d: Icons.close; size: 16px; tint: #ffffff; }
+                    TouchArea { clicked => { Web.close-tab(i); } }
+                }
+            }
+        }
+    }
+}

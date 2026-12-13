@@ -580,9 +580,9 @@ func shortQuoteSummary(qm *waE2E.Message) string {
 	}
 	if img := qm.GetImageMessage(); img != nil {
 		if c := strings.TrimSpace(img.GetCaption()); c != "" {
-			return "[Foto] " + c
+			return "[Photo] " + c
 		}
-		return "[Foto]"
+		return "[Photo]"
 	}
 	if vid := qm.GetVideoMessage(); vid != nil {
 		if c := strings.TrimSpace(vid.GetCaption()); c != "" {
@@ -594,15 +594,15 @@ func shortQuoteSummary(qm *waE2E.Message) string {
 		return "[Voice Note]"
 	}
 	if qm.GetStickerMessage() != nil {
-		return "[Stiker]"
+		return "[Sticker]"
 	}
 	if doc := qm.GetDocumentMessage(); doc != nil {
 		if fn := doc.GetFileName(); fn != "" {
-			return "[Dokumen] " + fn
+			return "[Document] " + fn
 		}
-		return "[Dokumen]"
+		return "[Document]"
 	}
-	return "[Pesan]"
+	return "[Message]"
 }
 
 func fillContext(out *extractedMsg, ci *waE2E.ContextInfo) {
@@ -638,7 +638,7 @@ func extractMsgContent(raw *waE2E.Message) extractedMsg {
 		capTxt := strings.TrimSpace(img.GetCaption())
 		out.text = capTxt
 		if out.text == "" {
-			out.text = "[Foto]"
+			out.text = "[Photo]"
 		}
 		out.mediaType = "image"
 		out.thumb = img.GetJPEGThumbnail()
@@ -657,7 +657,7 @@ func extractMsgContent(raw *waE2E.Message) extractedMsg {
 	}
 	if stk := m.GetStickerMessage(); stk != nil {
 		fillContext(&out, stk.GetContextInfo())
-		out.text = "[Stiker]"
+		out.text = "[Sticker]"
 		out.mediaType = "sticker"
 		out.rawMediaMsg = &waE2E.Message{StickerMessage: stk}
 		out.dl = stk
@@ -706,9 +706,9 @@ func extractMsgContent(raw *waE2E.Message) extractedMsg {
 			name = strings.TrimSpace(doc.GetTitle())
 		}
 		if name == "" {
-			name = "Dokumen"
+			name = "Document"
 		}
-		out.text = "[Dokumen] " + name
+		out.text = "[Document] " + name
 		out.mediaType = "file"
 		out.rawMediaMsg = &waE2E.Message{DocumentMessage: doc}
 		out.dl = doc
@@ -720,15 +720,15 @@ func extractMsgContent(raw *waE2E.Message) extractedMsg {
 		return out
 	}
 	if loc := m.GetLocationMessage(); loc != nil {
-		out.text = fmt.Sprintf("[Lokasi %.5f, %.5f]", loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
+		out.text = fmt.Sprintf("[Location %.5f, %.5f]", loc.GetDegreesLatitude(), loc.GetDegreesLongitude())
 		return out
 	}
 	if c := m.GetContactMessage(); c != nil {
-		out.text = "[Kontak] " + c.GetDisplayName()
+		out.text = "[Contact] " + c.GetDisplayName()
 		return out
 	}
 	if p := m.GetPollCreationMessage(); p != nil {
-		out.text = "[Polling] " + p.GetName()
+		out.text = "[Poll] " + p.GetName()
 		return out
 	}
 	return out
@@ -803,8 +803,8 @@ func (d *Daemon) saveMessage(
 		unreadInc = 1
 	}
 	lastPreview := text
-	if mediaType == "image" && !strings.HasPrefix(lastPreview, "[Foto]") {
-		lastPreview = "[Foto] " + lastPreview
+	if mediaType == "image" && !strings.HasPrefix(lastPreview, "[Photo]") {
+		lastPreview = "[Photo] " + lastPreview
 	}
 	_, _ = db.Exec(`
 		INSERT INTO chats(jid, name, last_text, last_ts, unread, is_group, lid_jid)
@@ -858,7 +858,7 @@ func (d *Daemon) downloadMediaByID(msgID string) (string, error) {
 	cli := d.client
 	d.mu.RUnlock()
 	if db == nil || cli == nil {
-		return "", errors.New("client belum siap")
+		return "", errors.New("client not ready")
 	}
 	var existing, mtype string
 	var blob []byte
@@ -871,7 +871,7 @@ func (d *Daemon) downloadMediaByID(msgID string) (string, error) {
 		}
 	}
 	if len(blob) == 0 {
-		return "", errors.New("media lama belum tersimpan (hanya foto baru/setelah sync)")
+		return "", errors.New("older media is not cached locally")
 	}
 	var wm waE2E.Message
 	if err := proto.Unmarshal(blob, &wm); err != nil {
@@ -879,7 +879,7 @@ func (d *Daemon) downloadMediaByID(msgID string) (string, error) {
 	}
 	em := extractMsgContent(&wm)
 	if em.dl == nil {
-		return "", errors.New("tidak ada media yang bisa diunduh")
+		return "", errors.New("no downloadable media")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -888,7 +888,7 @@ func (d *Daemon) downloadMediaByID(msgID string) (string, error) {
 		return "", err
 	}
 	if len(data) == 0 {
-		return "", errors.New("file kosong")
+		return "", errors.New("empty file")
 	}
 	ext := em.ext
 	if ext == "" {
@@ -953,7 +953,7 @@ func (d *Daemon) applyRevoke(msgID string) {
 	}
 	_, _ = db.Exec(`
 		UPDATE messages
-		SET deleted = 1, text = 'Pesan ini telah dihapus', media_type = '', media_path = '', thumb_path = '', media_proto = NULL
+		SET deleted = 1, text = 'This message was deleted', media_type = '', media_path = '', thumb_path = '', media_proto = NULL
 		WHERE id = ?
 	`, msgID)
 	d.bump()
@@ -1280,7 +1280,7 @@ func (d *Daemon) onEvent(raw any) {
 		d.bump()
 
 	case *events.LoggedOut:
-		d.setState("logged_out", "Sesi WhatsApp keluar. Silakan tautkan ulang.")
+		d.setState("logged_out", "WhatsApp session signed out. Please link again.")
 
 	case *events.Mute:
 		if db == nil || v.Action == nil {
@@ -1418,9 +1418,9 @@ func (d *Daemon) onEvent(raw any) {
 		}
 		name := d.resolveName(ctx, canon, canon.User)
 		isVideo := v.Data != nil && v.Data.GetChildByTag("video").Tag == "video"
-		label := "Panggilan Suara Masuk"
+		label := "Incoming Voice Call"
 		if isVideo {
-			label = "Panggilan Video Masuk"
+			label = "Incoming Video Call"
 		}
 		ts := v.Timestamp.Unix()
 		if ts <= 0 {
@@ -1439,8 +1439,8 @@ func (d *Daemon) onEvent(raw any) {
 		d.latestNotif = &NotifInfo{
 			ID:     "call-" + cid,
 			ChatID: canon.String(),
-			Title:  "Panggilan Masuk · " + name,
-			Body:   label + " (jawab di HP utama)",
+			Title:  "Incoming Call · " + name,
+			Body:   label + " (answer on primary phone)",
 			Kind:   "call",
 			TS:     ts,
 		}
@@ -1463,12 +1463,12 @@ func (d *Daemon) onEvent(raw any) {
 			cc, _ := d.canonicalChatJID(ctx, cli, v.CallCreator, v.CallCreatorAlt)
 			caller = d.resolveName(ctx, cc, cc.User)
 		}
-		label := "Panggilan Suara Masuk"
+		label := "Incoming Voice Call"
 		if v.Media == "video" {
-			label = "Panggilan Video Masuk"
+			label = "Incoming Video Call"
 		}
 		if isGroup {
-			label = "Panggilan Grup (" + caller + ")"
+			label = "Group Call (" + caller + ")"
 		}
 		ts := v.Timestamp.Unix()
 		if ts <= 0 {
@@ -1487,8 +1487,8 @@ func (d *Daemon) onEvent(raw any) {
 		d.latestNotif = &NotifInfo{
 			ID:     "call-" + cid,
 			ChatID: canon.String(),
-			Title:  "Panggilan Masuk · " + chatName,
-			Body:   label + " (jawab di HP utama)",
+			Title:  "Incoming Call · " + chatName,
+			Body:   label + " (answer on primary phone)",
 			Kind:   "call",
 			TS:     ts,
 		}
@@ -1507,8 +1507,8 @@ func (d *Daemon) onEvent(raw any) {
 			d.latestNotif = &NotifInfo{
 				ID:     "missed-" + cid,
 				ChatID: info[0],
-				Title:  "Panggilan Tak Terjawab",
-				Body:   "Dari " + info[1],
+				Title:  "Missed Call",
+				Body:   "From " + info[1],
 				Kind:   "msg",
 				TS:     ts,
 			}
@@ -1523,9 +1523,9 @@ func (d *Daemon) onEvent(raw any) {
 		}
 		d.typingMu.Lock()
 		if v.State == types.ChatPresenceComposing {
-			lbl := "sedang mengetik…"
+			lbl := "typing…"
 			if v.Media == types.ChatPresenceMediaAudio {
-				lbl = "merekam audio…"
+				lbl = "recording audio…"
 			}
 			if v.IsGroup {
 				sn := d.resolveName(ctx, v.Sender, "")
@@ -1599,7 +1599,7 @@ func (d *Daemon) onEvent(raw any) {
 		senderJIDStr := senderCanon.String()
 		sender := ""
 		if v.Info.IsFromMe {
-			sender = "Anda"
+			sender = "You"
 		} else if isGroup {
 			sender = d.resolveName(ctx, senderCanon, v.Info.PushName)
 		} else {
@@ -1612,7 +1612,7 @@ func (d *Daemon) onEvent(raw any) {
 				if qj, err := types.ParseJID(em.quotePart); err == nil {
 					qc, _ := d.canonicalChatJID(ctx, cli, qj, types.EmptyJID)
 					if cli != nil && cli.Store != nil && cli.Store.ID != nil && qc.User == cli.Store.ID.User {
-						quoteSender = "Anda"
+						quoteSender = "You"
 					} else {
 						quoteSender = d.resolveName(ctx, qc, "")
 					}
@@ -1780,7 +1780,7 @@ func (d *Daemon) onEvent(raw any) {
 				sender := ""
 				senderJID := ""
 				if isOut {
-					sender = "Anda"
+					sender = "You"
 				} else if isGroup {
 					if p := wm.GetParticipant(); p != "" {
 						if pj, e := types.ParseJID(p); e == nil {
@@ -1894,11 +1894,7 @@ func normalizePhone(raw string) string {
 			b.WriteRune(r)
 		}
 	}
-	s := b.String()
-	if strings.HasPrefix(s, "0") && len(s) >= 9 {
-		s = "62" + s[1:]
-	}
-	return s
+	return strings.TrimLeft(b.String(), "0")
 }
 
 func formatWhen(ts int64) string {
@@ -2294,19 +2290,19 @@ func (d *Daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Text = strings.TrimSpace(body.Text)
 	if body.Chat == "" || body.Text == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat dan pesan wajib diisi"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat and message are required"})
 		return
 	}
 	d.mu.RLock()
 	cli := d.client
 	d.mu.RUnlock()
 	if cli == nil || !cli.IsConnected() {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "WhatsApp belum tersambung"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "WhatsApp is not connected"})
 		return
 	}
 	jid, err := types.ParseJID(body.Chat)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "JID tidak valid"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Invalid JID"})
 		return
 	}
 	var msg *waE2E.Message
@@ -2347,7 +2343,7 @@ func (d *Daemon) handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	d.saveMessage(
 		jid.ToNonAD().String(), "", chatName, isGroup,
-		resp.ID, "Anda", "", body.Text, ts, true,
+		resp.ID, "You", "", body.Text, ts, true,
 		"", "", "", nil,
 		body.ReplyID, body.ReplySender, body.ReplyText,
 		1, false,
@@ -2368,28 +2364,28 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	body.Path = strings.TrimSpace(body.Path)
 	if body.Chat == "" || body.Path == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat dan file wajib diisi"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "chat and file are required"})
 		return
 	}
 	d.mu.RLock()
 	cli := d.client
 	d.mu.RUnlock()
 	if cli == nil || !cli.IsConnected() {
-		writeJSON(w, 503, map[string]any{"ok": false, "error": "WhatsApp belum tersambung"})
+		writeJSON(w, 503, map[string]any{"ok": false, "error": "WhatsApp is not connected"})
 		return
 	}
 	jid, err := types.ParseJID(body.Chat)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "JID tidak valid"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Invalid JID"})
 		return
 	}
 	data, err := os.ReadFile(body.Path)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Gagal baca file: " + err.Error()})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Failed to read file: " + err.Error()})
 		return
 	}
 	if len(data) > 16*1024*1024 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "File terlalu besar (maks 16 MB)"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "File is too large (max 16 MB)"})
 		return
 	}
 
@@ -2417,7 +2413,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	if isImage {
 		up, err := cli.Upload(ctx, data, whatsmeow.MediaImage)
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "Gagal upload foto: " + err.Error()})
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "Photo upload failed: " + err.Error()})
 			return
 		}
 		var wpx, hpx uint32
@@ -2440,12 +2436,12 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 		mtype = "image"
 		txt = strings.TrimSpace(body.Caption)
 		if txt == "" {
-			txt = "[Foto]"
+			txt = "[Photo]"
 		}
 	} else {
 		up, err := cli.Upload(ctx, data, whatsmeow.MediaDocument)
 		if err != nil {
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "Gagal upload file: " + err.Error()})
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "File upload failed: " + err.Error()})
 			return
 		}
 		fn := filepath.Base(body.Path)
@@ -2463,12 +2459,12 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		msg = &waE2E.Message{DocumentMessage: docMsg}
 		mtype = "file"
-		txt = "[Dokumen] " + fn
+		txt = "[Document] " + fn
 	}
 
 	resp, err := cli.SendMessage(ctx, jid, msg)
 	if err != nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "Gagal kirim media: " + err.Error()})
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "Failed to send media: " + err.Error()})
 		return
 	}
 	dst := filepath.Join(d.mediaDir, sanitizeID(resp.ID)+ext)
@@ -2481,7 +2477,7 @@ func (d *Daemon) handleSendMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	d.saveMessage(
 		jid.ToNonAD().String(), "", chatName, isGroup,
-		resp.ID, "Anda", "", txt, ts, true,
+		resp.ID, "You", "", txt, ts, true,
 		mtype, dst, "", nil,
 		"", "", "",
 		1, false,
@@ -2511,12 +2507,12 @@ func (d *Daemon) handleMediaSave(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Path == "" {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "path kosong"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "empty path"})
 		return
 	}
 	data, err := os.ReadFile(body.Path)
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "File tidak ditemukan"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "File not found"})
 		return
 	}
 	outDir := filepath.Join(homeDir(), "Pictures", "WhatsApp")
@@ -2553,7 +2549,7 @@ func (d *Daemon) handleDeleteMsg(w http.ResponseWriter, r *http.Request) {
 			_, err := cli.SendMessage(ctx, jid, cli.BuildRevoke(jid, types.EmptyJID, body.ID))
 			cancel()
 			if err != nil {
-				writeJSON(w, 500, map[string]any{"ok": false, "error": "Gagal tarik pesan: " + err.Error()})
+				writeJSON(w, 500, map[string]any{"ok": false, "error": "Failed to revoke message: " + err.Error()})
 				return
 			}
 			d.applyRevoke(body.ID)
@@ -2578,7 +2574,7 @@ func (d *Daemon) handleNewChat(w http.ResponseWriter, r *http.Request) {
 	}
 	digits := normalizePhone(body.Target)
 	if len(digits) < 8 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Nomor HP tidak valid"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Invalid phone number (include country code)"})
 		return
 	}
 	jid := types.NewJID(digits, types.DefaultUserServer)
@@ -2606,7 +2602,7 @@ func (d *Daemon) startQRFlow() error {
 	cli := d.client
 	d.mu.Unlock()
 	if cli == nil {
-		return errors.New("client belum siap")
+		return errors.New("client not ready")
 	}
 	if cli.Store.ID != nil {
 		if !cli.IsConnected() {
@@ -2654,7 +2650,7 @@ func (d *Daemon) startQRFlow() error {
 	_ = os.Remove(d.qrPath)
 				return
 			case "timeout", "err-client-outdated":
-				d.setState("logged_out", "QR kedaluwarsa, ketuk Tampilkan QR lagi.")
+				d.setState("logged_out", "QR code expired, tap Show QR Code again.")
 				return
 			}
 		}
@@ -2681,7 +2677,7 @@ func (d *Daemon) handleAuthPair(w http.ResponseWriter, r *http.Request) {
 	}
 	phone := normalizePhone(body.Phone)
 	if len(phone) < 9 {
-		writeJSON(w, 400, map[string]any{"ok": false, "error": "Masukkan nomor WhatsApp (contoh: 0812... atau 62812...)"})
+		writeJSON(w, 400, map[string]any{"ok": false, "error": "Enter phone number with country code (e.g. +14155550123)"})
 		return
 	}
 	d.mu.Lock()
@@ -2692,7 +2688,7 @@ func (d *Daemon) handleAuthPair(w http.ResponseWriter, r *http.Request) {
 	cli := d.client
 	d.mu.Unlock()
 	if cli == nil {
-		writeJSON(w, 500, map[string]any{"ok": false, "error": "client belum siap"})
+		writeJSON(w, 500, map[string]any{"ok": false, "error": "client not ready"})
 		return
 	}
 	if cli.Store.ID != nil {
@@ -2728,14 +2724,14 @@ func (d *Daemon) handleAuthPair(w http.ResponseWriter, r *http.Request) {
 	case _, ok := <-qrChan:
 		if !ok {
 			cancel()
-			d.setState("logged_out", "Koneksi ditutup WhatsApp")
-			writeJSON(w, 500, map[string]any{"ok": false, "error": "Koneksi ditutup WhatsApp"})
+			d.setState("logged_out", "Connection closed by WhatsApp")
+			writeJSON(w, 500, map[string]any{"ok": false, "error": "Connection closed by WhatsApp"})
 			return
 		}
 	case <-time.After(12 * time.Second):
 		cancel()
-		d.setState("logged_out", "Timeout menyambung server WhatsApp")
-		writeJSON(w, 504, map[string]any{"ok": false, "error": "Timeout menyambung server WhatsApp"})
+		d.setState("logged_out", "Timed out connecting to WhatsApp")
+		writeJSON(w, 504, map[string]any{"ok": false, "error": "Timed out connecting to WhatsApp"})
 		return
 	}
 	go func() {
@@ -2747,7 +2743,7 @@ func (d *Daemon) handleAuthPair(w http.ResponseWriter, r *http.Request) {
 	defer pcancel()
 	code, err := cli.PairPhone(pctx, phone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
 	if err != nil {
-		d.setState("logged_out", "Gagal minta kode: "+err.Error())
+		d.setState("logged_out", "Failed to request code: "+err.Error())
 		writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

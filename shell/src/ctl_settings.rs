@@ -448,11 +448,30 @@ fn night_label(st: &State) -> String {
 // ---------- Lock screen ----------
 
 pub fn lock_type(st: &State) -> i32 {
-    st.store.data.prefs.get("lock_type").and_then(|v| v.parse().ok()).filter(|t| (0..=2).contains(t)).unwrap_or(0)
+    st.store.data.prefs.get("lock_type").and_then(|v| v.parse().ok()).filter(|t| (0..=3).contains(t)).unwrap_or(0)
 }
 
 fn lock_label(st: &State) -> &'static str {
-    ["Swipe", "PIN", "Pattern"][lock_type(st) as usize]
+    ["Swipe", "PIN", "Pattern", "PIN+"][lock_type(st) as usize]
+}
+
+/// Verify a typed unlock code against stored lock_hash.
+/// For lock_type == 3 (PIN+): 4-digit base PIN + 2-digit 10-second bucket (00/10/20/30/40/50).
+pub fn verify_lock_code(st: &State, code: &str) -> bool {
+    let Some(stored) = st.store.data.prefs.get("lock_hash") else {
+        return false;
+    };
+    if lock_type(st) == 3 {
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        use chrono::Timelike;
+        let bucket = (chrono::Local::now().second() / 10) * 10;
+        let expected_suffix = format!("{bucket:02}");
+        &code[4..6] == expected_suffix && *stored == lock_hash(&code[..4])
+    } else {
+        *stored == lock_hash(code)
+    }
 }
 
 /// The PIN or pattern is never kept as typed: a salted hash of it
@@ -478,7 +497,15 @@ pub fn lock_hash(code: &str) -> String {
 /// Lock screen choices to the UI (at start and after every change)
 pub fn apply_lock(ui: &AppWindow, st: &State) {
     let s = ui.global::<Sys>();
-    s.set_lock_type(lock_type(st));
+    let lt = lock_type(st);
+    s.set_lock_type(lt);
+    s.set_lock_wa(pb(st, "lock_wa", true));
+    s.set_lock_tg(pb(st, "lock_tg", true));
+    s.set_lock_stay_unlocked(pb(st, "lock_stay_unlocked", false));
+    if lt == 0 {
+        s.set_wa_unlocked(true);
+        s.set_tg_unlocked(true);
+    }
     let l = shortcut_target(ui, &opt(st, "lock_left"));
     let r = shortcut_target(ui, &opt(st, "lock_right"));
     s.set_lock_left_glyph(shortcut_glyph(ui, &l));
@@ -628,6 +655,10 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
         "security" => ("Security & privacy".into(), vec![
             h("Device unlock"),
             nav("nav:lockscreen", "Lock screen", lock_label(st), i.get_lock_f()),
+            h("App Lock"),
+            sw("p:lock_wa", "Lock WhatsApp", if lock_type(st) != 0 { "Require passcode to open WhatsApp" } else { "Set a screen lock first" }, pb(st, "lock_wa", true)),
+            sw("p:lock_tg", "Lock Telegram", if lock_type(st) != 0 { "Require passcode to open Telegram" } else { "Set a screen lock first" }, pb(st, "lock_tg", true)),
+            sw("p:lock_stay_unlocked", "Unlock once until screen locks", "Keep WhatsApp & Telegram unlocked until the screen turns off", pb(st, "lock_stay_unlocked", false)),
             h("Privacy"),
             note("No account, no ads, no tracking: nothing about you leaves the phone"),
         ]),
@@ -635,7 +666,12 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
             h("Screen lock"),
             radio("lock:0", "Swipe", lock_type(st) == 0),
             radio("lock:1", "PIN", lock_type(st) == 1),
+            radio("lock:3", "PIN+", lock_type(st) == 3),
             radio("lock:2", "Pattern", lock_type(st) == 2),
+            h("App Lock"),
+            sw("p:lock_wa", "Lock WhatsApp", "Require passcode to open WhatsApp", pb(st, "lock_wa", true)),
+            sw("p:lock_tg", "Lock Telegram", "Require passcode to open Telegram", pb(st, "lock_tg", true)),
+            sw("p:lock_stay_unlocked", "Unlock once until screen locks", "Keep WhatsApp & Telegram unlocked until the screen turns off", pb(st, "lock_stay_unlocked", false)),
             h("Shortcuts"),
             val("opt:lock_left", "Left shortcut", &opt(st, "lock_left")),
             val("opt:lock_right", "Right shortcut", &opt(st, "lock_right")),
@@ -694,7 +730,7 @@ fn build(ui: &AppWindow, st: &State, page: &str) -> (String, Vec<SRow>) {
                     } else {
                         pb(st, "deepsleep", true)
                     };
-                    sw("x:deepsleep", "Deep sleep", "Tidur hemat baterai saat layar mati (1 core CPU + suspend otomatis)", ds_on)
+                    sw("x:deepsleep", "Deep sleep", "Save battery when screen is off (1 CPU core + auto suspend)", ds_on)
                 } else {
                     off("Deep sleep", "Not supported on this kernel")
                 },
@@ -967,7 +1003,7 @@ const CUSTOM_INDEX: [(&str, &str, &str); 10] = [
     ("storage", "Storage", "disk space files memory free"),
     ("android", "Android apps", "waydroid android apk"),
     ("update", "System update", "ota version update upgrade"),
-    ("style", "Wallpaper & home", "labels names widget home theme dark light colors colour icons wallpaper grid background"),
+    ("style", "Wallpaper & home", "labels names widget home theme classic 2008 basic interface dark light colors colour icons wallpaper grid background"),
     ("display", "Display & touch", "brightness adaptive screen timeout navigation buttons gestures sleep rotate rotation night frame rate fps refresh hz smooth"),
     ("datetime", "Date & time", "clock time zone date hour"),
     ("keyboard", "Keyboard", "typing vibration popup keys input"),
@@ -1038,7 +1074,21 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     ui.global::<Sys>().on_lock_check(|code| {
         let Some(st) = shared() else { return false };
         let Ok(st) = st.try_borrow() else { return false };
-        st.store.data.prefs.get("lock_hash").map(|h| *h == lock_hash(code.as_str())).unwrap_or(false)
+        verify_lock_code(&st, code.as_str())
+    });
+    let w_hms = ui.as_weak();
+    ui.global::<Sys>().on_sync_hms(move || {
+        if let Some(ui) = w_hms.upgrade() {
+            use chrono::Timelike;
+            let now = chrono::Local::now();
+            ui.global::<Sys>()
+                .set_time_hms(format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second()).into());
+        }
+    });
+    ui.global::<Sys>().on_pop_char(|s| {
+        let mut chars: Vec<char> = s.chars().collect();
+        chars.pop();
+        chars.into_iter().collect::<String>().into()
     });
     s.on_lock_verified(with!(ui, st, |ui, s| {
         let kind = LOCK_NEXT.with(|n| n.get());
@@ -1050,7 +1100,18 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         s.store.data.prefs.insert("lock_hash".into(), lock_hash(code.as_str()));
         s.store.save();
         apply_lock(&ui, &s);
-        toast(&ui, if kind == 1 { "PIN set" } else { "Pattern set" });
+        ui.global::<Sys>().set_wa_unlocked(false);
+        ui.global::<Sys>().set_tg_unlocked(false);
+        toast(
+            &ui,
+            if kind == 3 {
+                "PIN+ set"
+            } else if kind == 1 {
+                "PIN set"
+            } else {
+                "Pattern set"
+            },
+        );
         show(&ui, &s);
     }));
     s.on_search(with!(ui, st, |ui, s, q| {
@@ -1185,9 +1246,9 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
             show(&ui, &s);
         } else if let Some(k) = key.strip_prefix("lock:") {
             let kind: i32 = k.parse().unwrap_or(0);
-            if kind != lock_type(&s) {
+            if kind != lock_type(&s) || kind != 0 {
                 if lock_type(&s) != 0 {
-                    // changing it asks for the current PIN or pattern first
+                    // changing it asks for the current PIN, PIN+, or pattern first
                     LOCK_NEXT.with(|n| n.set(kind));
                     ui.global::<Settings>().set_lock_verify(true);
                 } else {
@@ -1245,7 +1306,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         } else if key == "act:resetprefs" {
             // the screen lock and developer options are not preferences:
             // clearing them would drop the PIN without asking for it
-            let keep: Vec<(String, String)> = ["dev", "lock_type", "lock_hash"]
+            let keep: Vec<(String, String)> = ["dev", "lock_type", "lock_hash", "lock_wa", "lock_tg"]
                 .iter()
                 .filter_map(|k| s.store.data.prefs.get(*k).map(|v| (k.to_string(), v.clone())))
                 .collect();
@@ -1321,7 +1382,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 if live {
                     busy_while("x:deepsleep", move || { crate::system::helper(&["deepsleep", if on { "on" } else { "off" }]); });
                 }
-                toast(&ui, if on { "Deep sleep aktif saat layar mati" } else { "Deep sleep dimatikan" });
+                toast(&ui, if on { "Deep sleep enabled when screen is off" } else { "Deep sleep disabled" });
             }
         } else if key == "x:gpuoc" {
             // Graphics overclock: in the device tree, used from the next
@@ -1388,6 +1449,15 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 }
                 if k == "labels" {
                     ui.global::<Style>().set_labels(on);
+                }
+                if k == "lock_wa" || k == "lock_tg" || k == "lock_stay_unlocked" {
+                    apply_lock(&ui, &s);
+                    if k == "lock_wa" && on {
+                        ui.global::<Sys>().set_wa_unlocked(false);
+                    }
+                    if k == "lock_tg" && on {
+                        ui.global::<Sys>().set_tg_unlocked(false);
+                    }
                 }
                 if k == "nightlight" {
                     crate::controller::push_toggles(&ui, &s);

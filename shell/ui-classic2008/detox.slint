@@ -1,0 +1,475 @@
+// Detox: the phone made quiet. A huge clock in one of eight styles, two or
+// three chosen apps, nothing else. At night only the clock stays, dim, on
+// black, moving a little every minute so no pixel burns in (AMOLED: black
+// pixels are off and cost nothing)
+import { Theme } from "theme.slint";
+import { DetoxG, DetoxItem, Sys, Clock } from "data.slint";
+import { Icon, Icons, Shapes, StatusBar, Switch, AppGear, BottomSheet, IosNavBar, IosNavBtn } from "components.slint";
+
+// One clock, every style. `u` is the design unit: the clock is drawn on a
+// 300 x 330 grid and scales with the width (big on the home, small in the picker)
+export component DetoxClock inherits Rectangle {
+    in property <int> style: DetoxG.style;
+    in property <bool> dim: false;
+    property <length> u: root.width / 300;
+    height: root.u * 330;
+    property <float> h: Sys.hours.to-float();
+    property <float> m: Sys.minutes.to-float();
+    // the chosen colour (or the theme's); dim at night, still in colour
+    property <color> acc: DetoxG.color == 0 ? Theme.primary : DetoxG.colors[DetoxG.color];
+    property <color> acc2: DetoxG.color == 0 ? Theme.tertiary : DetoxG.colors[DetoxG.color].mix(#ffffff, 0.6);
+    property <color> c1: root.dim ? root.acc.mix(#000000, 0.45) : root.acc;
+    property <color> c2: root.dim ? root.acc2.mix(#000000, 0.4) : root.acc2;
+    // containers in the chosen colour too (Shapes, Analog...): every style
+    // follows the colour picked in Detox
+    property <color> cont1: DetoxG.color == 0 ? Theme.primary-container : root.acc.mix(#000000, 0.55);
+    property <color> oncont1: DetoxG.color == 0 ? Theme.on-primary-container : root.acc.mix(#ffffff, 0.7);
+    property <color> cont2: DetoxG.color == 0 ? Theme.tertiary-container : root.acc2.mix(#000000, 0.7);
+    property <color> oncont2: DetoxG.color == 0 ? Theme.on-tertiary-container : root.acc2.mix(#ffffff, 0.6);
+    property <color> c3: root.dim ? #5a5a5a : (DetoxG.color == 0 ? Theme.on-surface : #f2f2f2);
+
+    // 0 Stack: hours over minutes, two tones (Pixel lock screen)
+    if root.style == 0: Rectangle {
+        Text { y: root.u * 8; width: root.width; text: Sys.hours; color: root.c1; font-family: Theme.display; font-weight: 500; font-size: root.u * 150; horizontal-alignment: center; }
+        Text { y: root.u * 160; width: root.width; text: Sys.minutes; color: root.dim ? root.c2 : root.c2; font-family: Theme.display; font-weight: 500; font-size: root.u * 150; horizontal-alignment: center; }
+    }
+    // 1 Bold: one heavy line, the colon in color
+    if root.style == 1: HorizontalLayout {
+        alignment: center;
+        Text { text: Sys.hours; color: root.c3; font-family: Theme.display; font-weight: 700; font-size: root.u * 112; vertical-alignment: center; }
+        Text { text: ":"; color: root.c1; font-family: Theme.display; font-weight: 700; font-size: root.u * 112; vertical-alignment: center; }
+        Text { text: Sys.minutes; color: root.c3; font-family: Theme.display; font-weight: 700; font-size: root.u * 112; vertical-alignment: center; }
+    }
+    // 2 Slim: light and wide apart, quiet
+    if root.style == 2: Rectangle {
+        Text { width: root.width; text: Sys.hours + ":" + Sys.minutes; color: root.c3; font-family: Theme.body; font-weight: 300; font-size: root.u * 104; letter-spacing: root.u * -2; horizontal-alignment: center; vertical-alignment: center; }
+        Rectangle { y: root.height / 2 + root.u * 70; x: (root.width - self.width) / 2; width: root.u * 40; height: root.u * 4; border-radius: root.u * 2; background: root.c1; }
+    }
+    // 3 Outline: stacked digits, only the edge lit (very few pixels on)
+    // (eight copies around in colour, black on top: works on every renderer)
+    if root.style == 3: Rectangle {
+        for o in [{x: -1, y: 0}, {x: 1, y: 0}, {x: 0, y: -1}, {x: 0, y: 1}, {x: -0.7, y: -0.7}, {x: 0.7, y: -0.7}, {x: -0.7, y: 0.7}, {x: 0.7, y: 0.7}]: Rectangle {
+            Text { x: root.u * 2.6 * o.x; y: root.u * (4 + 2.6 * o.y); width: root.width; text: Sys.hours; color: root.c1; font-family: Theme.display; font-weight: 700; font-size: root.u * 156; horizontal-alignment: center; }
+            Text { x: root.u * 2.6 * o.x; y: root.u * (160 + 2.6 * o.y); width: root.width; text: Sys.minutes; color: root.c2; font-family: Theme.display; font-weight: 700; font-size: root.u * 156; horizontal-alignment: center; }
+        }
+        Text { y: root.u * 4; width: root.width; text: Sys.hours; color: #000000; font-family: Theme.display; font-weight: 700; font-size: root.u * 156; horizontal-alignment: center; }
+        Text { y: root.u * 160; width: root.width; text: Sys.minutes; color: #000000; font-family: Theme.display; font-weight: 700; font-size: root.u * 156; horizontal-alignment: center; }
+    }
+    // 4 Shapes: hours in a cookie, minutes in a clover (Material Expressive)
+    if root.style == 4: Rectangle {
+        Path { x: root.u * 6; y: root.u * 6; width: root.u * 190; height: root.u * 190; commands: Shapes.cookie; viewbox-width: 100; viewbox-height: 100; fill: root.dim ? #1c1c1c : root.cont1; }
+        Text { x: root.u * 6; y: root.u * 6; width: root.u * 190; height: root.u * 190; text: Sys.hours; color: root.dim ? root.c3 : root.oncont1; font-family: Theme.display; font-weight: 700; font-size: root.u * 96; horizontal-alignment: center; vertical-alignment: center; }
+        Path { x: root.u * 118; y: root.u * 140; width: root.u * 176; height: root.u * 176; commands: Shapes.clover; viewbox-width: 100; viewbox-height: 100; fill: root.dim ? #161616 : root.cont2; }
+        Text { x: root.u * 118; y: root.u * 140; width: root.u * 176; height: root.u * 176; text: Sys.minutes; color: root.dim ? root.c3 : root.oncont2; font-family: Theme.display; font-weight: 700; font-size: root.u * 84; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    // 5 Analog: twelve dots, two rounded hands
+    if root.style == 5: an := Rectangle {
+        property <length> r: root.u * 140;
+        property <length> cx: root.width / 2;
+        property <length> cy: root.height / 2;
+        for i in 12: Rectangle {
+            property <angle> a: i * 30deg;
+            property <length> d: mod(i, 3) == 0 ? root.u * 14 : root.u * 7;
+            x: parent.cx + sin(self.a) * parent.r * 0.92 - self.d / 2;
+            y: parent.cy - cos(self.a) * parent.r * 0.92 - self.d / 2;
+            width: self.d; height: self.d; border-radius: self.d / 2;
+            background: mod(i, 3) == 0 ? root.c1 : root.c3.with-alpha(0.5);
+        }
+        property <angle> ha: (mod(root.h, 12) + root.m / 60) * 30deg;
+        property <angle> ma: root.m * 6deg;
+        Path {
+            width: root.width; height: root.height; viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+            stroke: root.c1; stroke-width: root.u * 16; stroke-line-cap: round;
+            MoveTo { x: an.cx / 1px; y: an.cy / 1px; }
+            LineTo { x: (an.cx + sin(an.ha) * an.r * 0.5) / 1px; y: (an.cy - cos(an.ha) * an.r * 0.5) / 1px; }
+        }
+        Path {
+            width: root.width; height: root.height; viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+            stroke: root.c2; stroke-width: root.u * 9; stroke-line-cap: round;
+            MoveTo { x: an.cx / 1px; y: an.cy / 1px; }
+            LineTo { x: (an.cx + sin(an.ma) * an.r * 0.78) / 1px; y: (an.cy - cos(an.ma) * an.r * 0.78) / 1px; }
+        }
+        Rectangle { x: parent.cx - root.u * 10; y: parent.cy - root.u * 10; width: root.u * 20; height: root.u * 20; border-radius: root.u * 10; background: root.dim ? #333 : root.oncont1; }
+    }
+    // 6 Orbit: the hour inside, the minutes as an arc around it
+    if root.style == 6: orb := Rectangle {
+        property <length> r: root.u * 132;
+        property <length> cx: root.width / 2;
+        property <length> cy: root.height / 2;
+        property <angle> ma: max(root.m, 0.5) * 6deg;
+        Path {
+            width: root.width; height: root.height; viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+            stroke: root.dim ? #161616 : Theme.container-high; stroke-width: root.u * 14;
+            MoveTo { x: orb.cx / 1px; y: (orb.cy - orb.r) / 1px; }
+            ArcTo { x: orb.cx / 1px; y: (orb.cy + orb.r) / 1px; radius-x: orb.r / 1px; radius-y: orb.r / 1px; sweep: true; }
+            ArcTo { x: orb.cx / 1px; y: (orb.cy - orb.r) / 1px; radius-x: orb.r / 1px; radius-y: orb.r / 1px; sweep: true; }
+        }
+        Path {
+            width: root.width; height: root.height; viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+            stroke: root.c1; stroke-width: root.u * 14; stroke-line-cap: round;
+            MoveTo { x: orb.cx / 1px; y: (orb.cy - orb.r) / 1px; }
+            ArcTo {
+                x: (orb.cx + sin(orb.ma) * orb.r) / 1px; y: (orb.cy - cos(orb.ma) * orb.r) / 1px;
+                radius-x: orb.r / 1px; radius-y: orb.r / 1px; sweep: true; large-arc: root.m > 30;
+            }
+        }
+        Rectangle {
+            x: parent.cx + sin(parent.ma) * parent.r - root.u * 14; y: parent.cy - cos(parent.ma) * parent.r - root.u * 14;
+            width: root.u * 28; height: root.u * 28; border-radius: root.u * 14; background: root.c1;
+        }
+        Text { y: parent.cy - root.u * 82; width: root.width; text: Sys.hours; color: root.c3; font-family: Theme.display; font-weight: 500; font-size: root.u * 120; horizontal-alignment: center; }
+        Text { y: parent.cy + root.u * 54; width: root.width; text: Sys.minutes; color: root.dim ? root.c2 : Theme.on-surface-variant; font-family: Theme.body; font-weight: 500; font-size: root.u * 30; horizontal-alignment: center; letter-spacing: root.u * 4; }
+    }
+    // 8 Neon: one line, the digits drawn as glowing tubes
+    if root.style == 8: Rectangle {
+        for g[k] in [{ w: 16, a: 0.08 }, { w: 9, a: 0.18 }, { w: 4, a: 0.55 }, { w: 1.6, a: 1 }]: Text {
+            width: root.width; height: root.height;
+            text: Sys.hours + ":" + Sys.minutes; color: k == 3 ? root.acc.mix(#ffffff, 0.7) : transparent;
+            stroke: root.c1.with-alpha(g.a); stroke-width: root.u * g.w; stroke-style: center;
+            font-family: Theme.display; font-weight: 500; font-size: root.u * 100;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    // 9 Split: the hour huge, the minutes small beside it
+    if root.style == 9: Rectangle {
+        Text { x: 0; width: root.u * 196; height: root.height; text: Sys.hours; color: root.c3; font-family: Theme.display; font-weight: 700; font-size: root.u * 170; horizontal-alignment: right; vertical-alignment: center; }
+        Rectangle { x: root.u * 206; y: root.height / 2 - root.u * 70; width: root.u * 6; height: root.u * 140; border-radius: root.u * 3; background: root.c1; }
+        Text { x: root.u * 222; width: root.u * 78; height: root.height; text: Sys.minutes; color: root.c1; font-family: Theme.display; font-weight: 500; font-size: root.u * 62; horizontal-alignment: left; vertical-alignment: center; }
+    }
+    // 10 Ring: sixty dots, lit up to this minute, the hour inside
+    if root.style == 10: rg := Rectangle {
+        property <length> r: root.u * 134;
+        property <length> cx: root.width / 2;
+        property <length> cy: root.height / 2;
+        for i in 60: Rectangle {
+            property <angle> a: i * 6deg;
+            property <length> d: mod(i, 5) == 0 ? root.u * 11 : root.u * 6;
+            x: rg.cx + sin(self.a) * rg.r - self.d / 2;
+            y: rg.cy - cos(self.a) * rg.r - self.d / 2;
+            width: self.d; height: self.d; border-radius: self.d / 2;
+            background: i <= root.m ? root.c1 : root.c3.with-alpha(0.18);
+        }
+        Text { width: root.width; height: root.height; text: Sys.hours; color: root.c3; font-family: Theme.display; font-weight: 600; font-size: root.u * 130; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    // 11 Mono: thin stacked digits with a coloured rule between
+    if root.style == 11: Rectangle {
+        Text { y: root.u * 16; width: root.width; text: Sys.hours; color: root.c3; font-family: Theme.body; font-weight: 200; font-size: root.u * 136; letter-spacing: root.u * 10; horizontal-alignment: center; }
+        Rectangle { y: root.u * 163; x: root.u * 70; width: root.u * 160; height: root.u * 3; background: root.c1; }
+        Text { y: root.u * 170; width: root.width; text: Sys.minutes; color: root.c3; font-family: Theme.body; font-weight: 200; font-size: root.u * 136; letter-spacing: root.u * 10; horizontal-alignment: center; }
+    }
+    // 7 Words: the time in words, the hour in color
+    if root.style == 7: VerticalLayout {
+        alignment: center; spacing: root.u * 2;
+        Text { text: DetoxG.words-a; color: root.dim ? root.c3 : Theme.on-surface-variant; font-family: Theme.body; font-weight: 400; font-size: root.u * 52; wrap: word-wrap; horizontal-alignment: left; }
+        Text { text: DetoxG.words-b; color: root.c1; font-family: Theme.display; font-weight: 700; font-size: root.u * 78; wrap: word-wrap; horizontal-alignment: left; }
+    }
+}
+
+// The Detox app: pick a clock, the apps, start
+export component DetoxApp inherits Rectangle {
+    background: #101318;
+    init => { DetoxG.refresh(); }
+    for i in 44: Rectangle { x: i * 12px; y: 0; width: 5px; height: parent.height; background: #161a21; }
+    StatusBar { y: 0; width: parent.width; }
+    IosNavBar {
+        y: 28px; width: parent.width; style: 1;
+        title: "Detox";
+        AppGear { x: parent.width - 42px; y: 7px; app: "detox"; tint: #ffffff; }
+    }
+    property <bool> land: root.width > root.height && root.height < 600px;
+    property <length> lw: root.land ? min(320px, floor(root.width * 0.42 / 1px) * 1px) : 0px;
+    if root.land: Rectangle {
+        x: 16px; y: 80px; width: root.lw - 16px; height: root.height - 80px - 80px;
+        border-radius: 12px; background: #000000;
+        border-width: 1px; border-color: #3a414d;
+        property <length> cw: min(self.width * 0.62, (self.height - 32px) / 1.1);
+        DetoxClock { x: (parent.width - parent.cw) / 2; y: (parent.height - self.height) / 2; width: parent.cw; }
+    }
+    Flickable {
+        x: root.lw; width: root.width - root.lw;
+        y: 72px; height: root.land ? root.height - 72px - 16px : root.height - 72px - 76px;
+        content-height: col.preferred-height + 24px;
+        col := VerticalLayout {
+            x: 14px; width: parent.width - 28px; spacing: 0px;
+            Rectangle { height: 12px; }
+            Text { text: "A quiet phone: one big clock, up to 3 apps, plus calls and messages."; color: #b4c0cf; font-family: Theme.body; font-size: 13.5px; wrap: word-wrap; }
+            Rectangle { height: 14px; }
+            if !root.land: Rectangle {
+                property <length> cw: min(self.width * 0.68, 240px, root.height * 0.36);
+                height: self.cw * 1.1 + 40px;
+                border-radius: 12px; background: #000000;
+                border-width: 1px; border-color: #3a414d;
+                DetoxClock { x: (parent.width - parent.cw) / 2; y: 20px; width: parent.cw; }
+            }
+            Rectangle { height: 16px; }
+            Text { text: "CLOCK STYLE"; color: #7bc0ff; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+            Rectangle { height: 8px; }
+            Flickable {
+                height: 138px;
+                content-width: DetoxG.styles.length * 108px;
+                for name[i] in DetoxG.styles: Rectangle {
+                    x: i * 108px; width: 98px; height: 138px;
+                    Rectangle {
+                        width: 98px; height: 110px; y: 0;
+                        border-radius: 10px;
+                        background: #000000;
+                        border-width: DetoxG.style == i ? 2.5px : 1px;
+                        border-color: DetoxG.style == i ? #4db8ff : #3a414d;
+                        DetoxClock { x: 8px; y: (parent.height - self.height) / 2; width: 82px; style: i; }
+                    }
+                    Text { y: 116px; width: 98px; text: name; color: DetoxG.style == i ? #4db8ff : #9aa7b8; font-family: Theme.body; font-size: 12px; font-weight: DetoxG.style == i ? 700 : 400; horizontal-alignment: center; }
+                    TouchArea { clicked => { DetoxG.set-style(i); } }
+                }
+            }
+            Rectangle { height: 12px; }
+            HorizontalLayout {
+                Text { text: "ALLOWED APPS"; color: #7bc0ff; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+                Text { text: root.count + " of 3"; color: #9aa7b8; font-family: Theme.body; font-size: 12px; font-weight: 600; horizontal-alignment: right; }
+            }
+            Rectangle { height: 8px; }
+            HorizontalLayout {
+                height: 82px; spacing: 8px;
+                for k in 3: slot := Rectangle {
+                    property <bool> has: k < DetoxG.chosen.length;
+                    border-radius: 10px;
+                    background: self.has ? #1f2b3d : #191d24;
+                    border-width: 1px; border-color: self.has ? #4db8ff : #3a414d;
+                    if slot.has: Rectangle {
+                        Rectangle {
+                            x: (parent.width - 36px) / 2; y: 10px; width: 36px; height: 36px; border-radius: 8px; background: #256be0;
+                            Icon { d: DetoxG.chosen[k].glyph != "" ? DetoxG.chosen[k].glyph : Icons.android-f; size: 20px; tint: #ffffff; }
+                        }
+                        Text { x: 4px; y: 52px; width: parent.width - 8px; text: DetoxG.chosen[k].name; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+                    }
+                    if !slot.has: Icon { d: Icons.plus; size: 22px; tint: #7c8796; }
+                    TouchArea { clicked => { DetoxG.picking = true; } }
+                }
+            }
+            Rectangle { height: 10px; }
+            Rectangle {
+                height: 44px; border-radius: 8px; border-width: 1px; border-color: #485260;
+                background: ch.pressed ? #2b323d : @linear-gradient(180deg, #4b525e 0%, #2c313a 100%);
+                Text { text: "Choose Apps…"; color: #ffffff; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                ch := TouchArea { clicked => { DetoxG.picking = true; } }
+            }
+            Rectangle { height: 10px; }
+            Rectangle {
+                height: 68px; border-radius: 10px; border-width: 1px; border-color: #363d48; background: #1a1f27;
+                VerticalLayout {
+                    x: 14px; width: parent.width - 96px; alignment: center; spacing: 2px;
+                    Text { text: "Night clock"; color: #ffffff; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Text { text: "Dim drifting clock after 1 min idle"; color: #9aa7b8; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                }
+                Switch { x: parent.width - 72px; on: DetoxG.night-auto; toggled(v) => { DetoxG.night-auto = v; Sys.pref("detox_night", v ? 1 : 0); } }
+            }
+            Rectangle { height: 8px; }
+            Rectangle {
+                height: 68px; border-radius: 10px; border-width: 1px; border-color: #363d48; background: #1a1f27;
+                VerticalLayout {
+                    x: 14px; width: parent.width - 96px; alignment: center; spacing: 2px;
+                    Text { text: "Bedside clock"; color: #ffffff; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                    Text { text: "Landscape night clock on charger"; color: #9aa7b8; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                }
+                Switch { x: parent.width - 72px; on: DetoxG.landscape; toggled(v) => { DetoxG.set-landscape(v); } }
+            }
+        }
+    }
+    // Glossy emerald-green Start Detox button
+    Rectangle {
+        x: 16px; y: root.height - 64px; width: root.land ? root.lw - 16px : root.width - 32px; height: 50px; border-radius: 10px;
+        border-width: 1px; border-color: #1c6b0c;
+        background: st.pressed ? @linear-gradient(180deg, #2b8f16 0%, #44b828 100%) : @linear-gradient(180deg, #7be053 0%, #44ba20 49%, #2ea30d 50%, #3bb818 100%);
+        HorizontalLayout {
+            alignment: center; spacing: 8px;
+            VerticalLayout { alignment: center; Icon { d: Icons.leaf-f; size: 20px; tint: #ffffff; } }
+            Text { text: "Start Detox"; color: #ffffff; font-family: Theme.display; font-size: 18px; font-weight: 700; vertical-alignment: center; }
+        }
+        st := TouchArea { clicked => { DetoxG.start(); } }
+    }
+    property <int> count: root.counted();
+    pure function counted() -> int {
+        // the model has at most a few dozen apps: count the chosen ones
+        return DetoxG.chosen.length;
+    }
+    // the app list: a sheet over the page, one virtualised list
+    // swipe it down or tap outside to close
+    sheet := BottomSheet {
+        width: root.width; height: root.height;
+        open: DetoxG.picking;
+        sheet-height: root.height * 0.72;
+        closed => { DetoxG.picking = false; }
+        Text { x: 24px; y: 26px; text: "Apps in Detox"; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
+        Text { x: parent.width - 24px - 80px; width: 80px; y: 32px; text: root.count + " of 3"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: right; }
+        // a plain list with room at the end: the last app was cut off by
+        // the Done button (04/12)
+        Flickable {
+            y: 72px; height: parent.height - 72px - 96px;
+            viewport-height: DetoxG.apps.length * 60px + 16px;
+            for a[i] in DetoxG.apps: Rectangle {
+                y: i * 60px; width: parent.width;
+                height: 60px;
+                opacity: a.on || root.count < 3 ? 1 : 0.4;
+                background: ra.pressed ? Theme.state-pressed : transparent;
+                Rectangle {
+                    x: 20px; width: 40px; height: 40px; border-radius: 20px;
+                    background: a.on ? Theme.primary : Theme.container-highest;
+                    Icon { d: a.glyph != "" ? a.glyph : Icons.android-f; size: 22px; tint: a.on ? Theme.on-primary : Theme.on-surface-variant; }
+                }
+                Text { x: 76px; width: parent.width - 76px - 84px; text: a.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; overflow: elide; }
+                Rectangle {
+                    x: parent.width - 52px; width: 26px; height: 26px; border-radius: 13px;
+                    background: a.on ? Theme.primary : transparent;
+                    border-width: a.on ? 0px : 2px; border-color: Theme.outline;
+                    if a.on: Icon { d: Icons.check; size: 18px; tint: Theme.on-primary; }
+                }
+                ra := TouchArea { clicked => { DetoxG.toggle-app(a.id); } }
+            }
+        }
+        Rectangle {
+            x: 20px; y: parent.height - 80px; width: parent.width - 40px; height: 52px; border-radius: 26px;
+            background: dn.pressed ? Theme.primary.darker(0.15) : Theme.primary;
+            Text { text: "Done"; color: Theme.on-primary; font-family: Theme.body; font-size: 16px; font-weight: 600; }
+            dn := TouchArea { clicked => { DetoxG.picking = false; } }
+        }
+    }
+}
+
+// Neon particles: 36 sparks, each its own angle, speed and colour, leaving
+// a glow trail; the start of Detox
+component DetoxIntro inherits Rectangle {
+    background: #000000;
+    // progress from the moment it appears, eased out
+    // driven by a timer from the moment it appears (an animation-tick
+    // read at creation can be stale on an idle screen)
+    property <float> lin: 0;
+    Timer { interval: 16ms; running: root.lin < 1; triggered => { root.lin = min(1, root.lin + 16 / 1700); } }
+    property <float> t: 1 - pow(1 - self.lin, 3);
+    opacity: self.t > 0.82 ? (1 - self.t) / 0.18 : 1;
+    property <color> acc: DetoxG.color == 0 ? Theme.primary : DetoxG.colors[DetoxG.color];
+    for i in 36: Rectangle {
+        property <angle> a: i * 10deg + mod(i * 37, 7) * 3deg;
+        property <length> reach: (root.height * 0.32 + mod(i * 53, 9) * 14px) * root.t;
+        property <color> c: mod(i, 3) == 0 ? root.acc : mod(i, 3) == 1 ? root.acc.mix(#ffffff, 0.5) : #ff4fd8;
+        property <length> d: 4px + mod(i * 7, 4) * 2px;
+        x: root.width / 2 + sin(self.a) * self.reach - 14px;
+        y: root.height / 2 - cos(self.a) * self.reach - 14px;
+        width: 28px; height: 28px;
+        Rectangle { width: 28px; height: 28px; border-radius: 14px; background: parent.c.with-alpha(0.14); }
+        Rectangle { width: 14px; height: 14px; border-radius: 7px; background: parent.c.with-alpha(0.35); }
+        Rectangle { width: parent.d; height: parent.d; border-radius: parent.d / 2; background: #ffffff; }
+    }
+    // the centre flash
+    Rectangle {
+        width: 40px + 220px * root.t; height: self.width; border-radius: self.width / 2;
+        background: root.acc.with-alpha(0.35 * (1 - root.t));
+    }
+    Text {
+        y: root.height / 2 + 120px; width: root.width;
+        text: "Detox"; color: root.acc.mix(#ffffff, 0.4); font-family: Theme.display; font-weight: 600; font-size: 30px;
+        horizontal-alignment: center; opacity: min(1, root.t * 2);
+    }
+}
+
+// The home while Detox is on
+export component DetoxHome inherits Rectangle {
+    background: #000000;
+    property <bool> night: DetoxG.night;
+    TouchArea { clicked => { if (DetoxG.night) { DetoxG.night = false; } } }
+    if !root.night: Rectangle {
+        StatusBar { y: 0; width: parent.width; }
+        Text { x: 24px; y: 40px; width: parent.width - 48px; text: DetoxG.since; color: Theme.on-surface-variant.with-alpha(0.7); font-family: Theme.body; font-size: 13px; horizontal-alignment: center; }
+        // the clock takes all the room the apps leave, never under them
+        property <length> apps-top: root.height - 150px - DetoxG.chosen.length * 60px;
+        property <length> room: self.apps-top - 70px - 44px;
+        property <length> cw: min(root.width * 0.84, self.room / 1.1);
+        clock := DetoxClock { x: (root.width - self.width) / 2; y: 66px + (parent.room - self.height) / 2; width: parent.cw; }
+        Text { y: clock.y + clock.height + 2px; width: root.width; text: Sys.date; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px; horizontal-alignment: center; }
+        VerticalLayout {
+            x: 20px; width: root.width - 40px; y: parent.apps-top;
+            spacing: 8px;
+            for a in DetoxG.chosen: Rectangle {
+                // big quiet words, no cards: a list you read, not a launcher
+                height: 52px; border-radius: 26px;
+                background: at.pressed ? #161616 : transparent;
+                animate background { duration: Theme.fast; }
+                Icon { x: 10px; d: a.glyph != "" ? a.glyph : Icons.android-f; size: 24px; tint: Theme.primary; }
+                Text { x: 52px; width: parent.width - 64px; text: a.name; color: Theme.on-surface; font-family: Theme.display; font-size: 26px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+                at := TouchArea { clicked => { DetoxG.open(a.id); } }
+            }
+        }
+        // one moon, centred: tap for the night clock, hold to leave Detox
+        // (a ring fills around it). The hint blinks for five seconds, then goes
+        property <bool> hint: true;
+        Timer { interval: 5s; running: parent.hint; triggered => { parent.hint = false; } }
+        Text {
+            y: root.height - 132px; width: root.width;
+            text: mn.pressed ? "Keep holding to leave" : "Tap for the night clock, hold to leave";
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center;
+            opacity: mn.pressed ? 1 : parent.hint ? 0.35 + 0.65 * abs(sin(animation-tick() / 1s * 180deg)) : 0;
+            animate opacity { duration: 120ms; }
+        }
+        moon := Rectangle {
+            x: (root.width - 72px) / 2; y: root.height - 100px; width: 72px; height: 72px;
+            property <float> hold: mn.pressed ? 1 : 0;
+            animate hold { duration: mn.pressed ? 1600ms : 200ms; easing: linear; }
+            changed hold => { if (self.hold >= 0.999) { DetoxG.stop(); } }
+            // ring: 24 segments that light up in turn
+            for i in 24: Rectangle {
+                property <angle> a: i * 15deg;
+                x: 36px + sin(self.a) * 33px - 2.5px; y: 36px - cos(self.a) * 33px - 2.5px;
+                width: 5px; height: 5px; border-radius: 2.5px;
+                background: moon.hold * 24 > i ? Theme.primary : #262626;
+            }
+            Rectangle {
+                x: 8px; y: 8px; width: 56px; height: 56px; border-radius: 28px;
+                background: mn.pressed ? Theme.primary-container : #121212;
+                transform-scale: mn.pressed ? 0.92 : 1;
+                animate transform-scale { duration: 160ms; }
+                Icon { d: Icons.bedtime-f; size: 26px; tint: mn.pressed ? Theme.on-primary-container : Theme.on-surface-variant; }
+            }
+            mn := TouchArea { clicked => { if (moon.hold < 0.3) { DetoxG.night = true; } } }
+        }
+    }
+    // Night: only the clock (with the date and the next alarm), dim, a
+    // little somewhere else every minute; sideways for the bedside
+    if root.night && !DetoxG.landscape: Rectangle {
+        property <length> cw: root.width * 0.62;
+        property <length> bh: self.cw * 1.1 + 64px;
+        Rectangle {
+            width: parent.cw; height: parent.bh;
+            x: (root.width - self.width) * DetoxG.drift-x;
+            y: (root.height - self.height) * DetoxG.drift-y;
+            animate x, y { duration: 4s; easing: ease-in-out; }
+            nclock := DetoxClock { dim: true; style: DetoxG.style == 4 || DetoxG.style == 7 ? 2 : DetoxG.style; width: parent.width; }
+            Text { y: nclock.height + 4px; width: parent.width; text: Sys.date; color: #6a6a6a; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
+            if Clock.next-alarm != "": HorizontalLayout {
+                y: nclock.height + 28px; height: 20px; alignment: center; spacing: 6px;
+                Icon { d: Icons.alarm-f; size: 15px; tint: #5a5a5a; y: 3px; }
+                Text { text: Clock.next-alarm; color: #5a5a5a; font-family: Theme.body; font-size: 14px; vertical-alignment: center; }
+            }
+        }
+    }
+    // Bedside: the phone lies on its side, the clock reads across the long
+    // edge (each text turned a quarter), still drifting against burn-in
+    if root.night && DetoxG.landscape: bed := Rectangle {
+        property <color> acc: DetoxG.color == 0 ? Theme.primary : DetoxG.colors[DetoxG.color];
+        property <length> cx: root.width * (0.38 + 0.24 * DetoxG.drift-x);
+        property <length> cy: root.height * (0.35 + 0.3 * DetoxG.drift-y);
+        animate cx, cy { duration: 4s; easing: ease-in-out; }
+        Text {
+            width: 420px; height: 150px; x: bed.cx - self.width / 2 + 34px; y: bed.cy - self.height / 2;
+            text: Sys.hours + ":" + Sys.minutes; color: bed.acc.mix(#000000, 0.45);
+            font-family: Theme.display; font-weight: 500; font-size: 132px; horizontal-alignment: center; vertical-alignment: center;
+            transform-rotation: 90deg;
+        }
+        Text {
+            width: 420px; height: 30px; x: bed.cx - self.width / 2 - 72px; y: bed.cy - self.height / 2;
+            text: Sys.date + (Clock.next-alarm != "" ? "    ⏰ " + Clock.next-alarm : ""); color: #5a5a5a;
+            font-family: Theme.body; font-size: 18px; horizontal-alignment: center; vertical-alignment: center;
+            transform-rotation: 90deg;
+        }
+    }
+    // Neon start: sparks of light fly out from the centre, then the clock
+    if DetoxG.intro: DetoxIntro { width: root.width; height: root.height; }
+    Timer { interval: 1900ms; running: DetoxG.intro; triggered => { DetoxG.intro = false; } }
+}

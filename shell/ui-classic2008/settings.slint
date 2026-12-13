@@ -1,0 +1,1073 @@
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Kbd } from "keyboard.slint";
+import { Sys, Settings, Phone, Shell, Style, SRow, Swatch, Setup, StorageRow } from "data.slint";
+import { Icon, Icons, Shapes, StatusBar, RoundButton, PillButton, Card, Title, ListRow, Field, Switch, Slider, Segmented, AppIcon, CheipLoader, PinstripeBg, IosNavBar } from "components.slint";
+import { LockAuth } from "screens.slint";
+
+// Iconic 2008 iPhone OS 2 Grouped Table Cell (white card, 10px corners on ends, 1px gray bevel border)
+component GroupItem inherits Rectangle {
+    in property <bool> first;
+    in property <bool> last;
+    in property <bool> pressed;
+    border-top-left-radius: root.first ? 10px : 0px;
+    border-top-right-radius: root.first ? 10px : 0px;
+    border-bottom-left-radius: root.last ? 10px : 0px;
+    border-bottom-right-radius: root.last ? 10px : 0px;
+    border-width: 1px;
+    border-color: Theme.ios-card-border;
+    background: root.pressed
+        ? @linear-gradient(180deg, #4b91f7 0%, #1c60d6 100%)
+        : #ffffff;
+    if !root.last: Rectangle {
+        x: 1px; y: parent.height - 1px; width: parent.width - 2px; height: 1px;
+        background: Theme.ios-divider;
+    }
+}
+
+// Main Settings Row with classic 2008 glossy mini square icon & disclosure chevron
+component MainRow inherits GroupItem {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> detail;
+    in property <int> hue;
+    callback clicked();
+    height: 54px;
+    pressed: ta.pressed;
+    Rectangle {
+        x: 11px; width: 32px; height: 32px; border-radius: 7px;
+        border-width: 1px; border-color: #00000038;
+        property <color> c: mod(root.hue, 3) == 0 ? #2a78e5 : mod(root.hue, 3) == 1 ? #5f6c7d : #47b528;
+        background: @linear-gradient(180deg, self.c.brighter(0.24) 0%, self.c 52%, self.c.darker(0.26) 100%);
+        clip: true;
+        Rectangle { x: 0; y: 0; width: parent.width; height: parent.height * 0.46; background: @linear-gradient(180deg, #ffffff48 0%, #ffffff10 100%); }
+        Icon { d: root.icon; size: 18px; tint: #ffffff; }
+    }
+    VerticalLayout {
+        x: 52px; width: parent.width - 78px; alignment: center; spacing: 1px;
+        Text { text: root.label; color: root.pressed ? #ffffff : #191d22; font-family: Theme.body; font-size: 15.5px; font-weight: 700; overflow: elide; }
+        if root.detail != "": Text { text: root.detail; color: root.pressed ? #dbeaff : #5f6975; font-family: Theme.body; font-size: 12px; overflow: elide; }
+    }
+    Icon { x: parent.width - 24px; d: Icons.chevron; size: 19px; tint: root.pressed ? #ffffff : #9aa3ae; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Header inherits Text {
+    height: 34px;
+    color: #465263; font-family: Theme.body; font-size: 13.5px; font-weight: 700;
+    vertical-alignment: bottom;
+}
+
+// Generic Settings Row (switches, sliders, links, notes)
+component GenRow inherits GroupItem {
+    in property <SRow> item;
+    callback picked();
+    property <bool> has-sub: root.item.subtitle != "";
+    height: root.item.kind == 8 ? nt.preferred-height + 20px : root.item.kind == 4 ? 86px : max(root.has-sub ? 64px : 50px, gl.preferred-height + 18px);
+    pressed: ta.pressed && root.item.kind != 4 && root.item.kind != 2;
+    border-width: root.item.kind == 8 ? 0px : 1px;
+    background: root.item.kind == 8 ? transparent
+        : root.pressed ? @linear-gradient(180deg, #4b91f7 0%, #1c60d6 100%)
+        : #ffffff;
+    nt := Text {
+        x: 12px; y: 8px; width: parent.width - 24px;
+        visible: root.item.kind == 8;
+        text: root.item.kind == 8 ? root.item.title : "";
+        color: #4a5565; font-family: Theme.body; font-size: 12.5px; wrap: word-wrap;
+    }
+    if root.item.glyph != "": Icon { x: 14px; d: root.item.glyph; size: 21px; tint: root.pressed ? #ffffff : (root.item.kind == 7 ? Theme.error : #5a6675); y: root.item.kind == 4 ? 14px : (parent.height - 21px) / 2; }
+    property <length> tx: root.item.glyph != "" ? 46px : 14px;
+    gl := VerticalLayout {
+        visible: root.item.kind != 8;
+        x: root.tx; y: root.item.kind == 4 ? 10px : 0px; height: root.item.kind == 4 ? 28px : parent.height;
+        width: parent.width - root.tx - (root.item.kind == 2 || root.item.kind == 5 || root.item.kind == 9 ? 82px : 26px);
+        alignment: center; spacing: 1px;
+        Text {
+            text: root.item.title;
+            color: root.pressed ? #ffffff : (root.item.kind == 7 ? Theme.error : root.item.kind == 9 ? #8a929c : #191d22);
+            font-family: Theme.body; font-size: 15.5px; font-weight: 600; wrap: root.item.kind == 4 ? no-wrap : word-wrap; overflow: elide;
+        }
+        if root.has-sub && root.item.kind != 4: Text {
+            text: root.item.subtitle;
+            color: root.pressed ? #dbeaff : (root.item.kind == 9 ? #9aa2ac : #5e6875);
+            font-family: Theme.body; font-size: 12.5px; wrap: word-wrap;
+        }
+    }
+    if root.item.key != "" && root.item.key == Settings.busy-key: Rectangle {
+        x: parent.width - (root.item.kind == 2 ? 106px : 40px); y: root.item.kind == 4 ? 12px : (parent.height - 24px) / 2;
+        width: 24px; height: 24px;
+        CheipLoader { size: 20px; }
+    }
+    if root.item.kind == 2: Switch {
+        x: parent.width - 72px; on: root.item.on;
+        toggled(v) => { Settings.row-toggled(root.item.key, v); }
+    }
+    if root.item.kind == 9: Switch { x: parent.width - 72px; on: false; enabled: false; opacity: 0.38; }
+    if root.item.kind == 5: Icon {
+        visible: root.item.on;
+        x: parent.width - 34px; d: Icons.check; size: 22px; tint: root.pressed ? #ffffff : Theme.primary;
+    }
+    if root.item.kind != 2 && root.item.kind != 4 && root.item.kind != 5 && root.item.kind != 8 && root.item.kind != 9 && root.item.kind != 7: Icon {
+        x: parent.width - 24px; d: Icons.chevron; size: 18px; tint: root.pressed ? #ffffff : #9aa3ae;
+    }
+    if root.item.kind == 4: Slider {
+        x: 12px; y: 40px; width: parent.width - 24px;
+        value: root.item.value;
+        changed(v) => { Settings.row-slid(root.item.key, v); }
+    }
+    ta := TouchArea {
+        enabled: root.item.kind != 4 && root.item.kind != 8 && root.item.kind != 9;
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down && root.item.kind == 2) { Shell.haptic(); } }
+        clicked => {
+            if root.item.kind == 2 {
+                Settings.row-toggled(root.item.key, !root.item.on);
+            } else {
+                root.picked();
+            }
+        }
+    }
+}
+
+component Page inherits Rectangle {
+    in property <string> title;
+    in property <bool> pane: false;
+    background: Theme.ios-pinstripe-a;
+    PinstripeBg { width: parent.width; height: parent.height; }
+    TouchArea { }
+    StatusBar { y: 0; width: parent.width; }
+    IosNavBar {
+        y: 28px; width: parent.width;
+        title: root.title;
+        back: !root.pane;
+        back-label: "Settings";
+        go-back => { Settings.back(); }
+    }
+    Flickable {
+        x: 10px; y: 80px; width: parent.width - 20px; height: parent.height - 92px;
+        content-height: body.preferred-height + 24px;
+        body := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            spacing: 0px;
+            @children
+        }
+    }
+}
+
+component RadioRow inherits GroupItem {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    height: 50px;
+    pressed: ta.pressed;
+    Text { x: 14px; width: parent.width - 54px; height: parent.height; text: root.label; color: root.pressed ? #ffffff : #191d22; font-family: Theme.body; font-size: 15.5px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+    if root.on: Icon { x: parent.width - 34px; d: Icons.check; size: 22px; tint: root.pressed ? #ffffff : Theme.primary; }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component SwitchItem inherits GroupItem {
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    height: max(root.detail != "" ? 64px : 50px, sl.preferred-height + 18px);
+    sl := VerticalLayout {
+        x: 14px; width: parent.width - 96px; alignment: center; spacing: 1px;
+        Text { text: root.label; color: root.enabled ? #191d22 : #8e96a0; font-family: Theme.body; font-size: 15.5px; font-weight: 600; wrap: word-wrap; }
+        if root.detail != "": Text { text: root.detail; color: #5e6875; font-family: Theme.body; font-size: 12.5px; wrap: word-wrap; }
+    }
+    Switch { x: parent.width - 72px; on: root.enabled && root.on; enabled: root.enabled; opacity: root.enabled ? 1 : 0.38; toggled(v) => { root.toggled(v); } }
+}
+
+component ChoiceItem inherits GroupItem {
+    in property <string> label;
+    in property <string> value;
+    callback clicked();
+    height: 60px;
+    pressed: cta.pressed;
+    VerticalLayout {
+        x: 14px; width: parent.width - 42px; alignment: center; spacing: 1px;
+        Text { text: root.label; color: root.pressed ? #ffffff : #191d22; font-family: Theme.body; font-size: 15.5px; font-weight: 600; overflow: elide; }
+        Text { text: root.value; color: root.pressed ? #dbeaff : #5e6875; font-family: Theme.body; font-size: 12.5px; overflow: elide; }
+    }
+    Icon { x: parent.width - 24px; d: Icons.chevron; size: 18px; tint: root.pressed ? #ffffff : #9aa3ae; }
+    cta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component InfoItem inherits GroupItem {
+    in property <string> label;
+    in property <string> value;
+    height: max(58px, il.preferred-height + 18px);
+    il := VerticalLayout {
+        x: 14px; width: parent.width - 28px; alignment: center; spacing: 1px;
+        Text { text: root.label; color: #191d22; font-family: Theme.body; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+        Text { text: root.value; color: #5e6875; font-family: Theme.body; font-size: 12.5px; wrap: word-wrap; }
+    }
+}
+
+// Colors of the kinds of data in Settings > Storage
+global StoragePalette {
+    public pure function tint(h: int) -> color {
+        if (h == 0) { return Theme.primary; }
+        if (h == 1) { return Theme.tertiary; }
+        if (h == 2) { return Theme.secondary; }
+        if (h == 3) { return Theme.primary.mix(Theme.tertiary, 0.5); }
+        if (h == 4) { return Theme.tertiary.mix(Theme.secondary, 0.5); }
+        if (h == 5) { return Theme.error; }
+        if (h == 6) { return Theme.primary.darker(0.35); }
+        return Theme.outline;
+    }
+}
+
+// One kind of data: icon, name, size, a bar against the biggest, what it is
+component StorageItem inherits GroupItem {
+    in property <StorageRow> item;
+    in property <float> max-frac: 1;
+    height: max(92px, dl.preferred-height + 70px);
+    Rectangle {
+        x: 16px; y: 16px; width: 40px; height: 40px; border-radius: 20px;
+        background: StoragePalette.tint(root.item.hue).with-alpha(0.18);
+        Icon { d: root.item.icon; size: 22px; tint: StoragePalette.tint(root.item.hue); }
+    }
+    sz := Text {
+        x: root.width - self.width - 20px; y: 16px; height: 22px; vertical-alignment: center;
+        text: root.item.size; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
+    }
+    Text {
+        x: 72px; y: 16px; height: 22px; width: root.width - 72px - sz.width - 32px; vertical-alignment: center; overflow: elide;
+        text: root.item.label; color: Theme.on-surface; font-family: Theme.body; font-size: 17px;
+    }
+    Rectangle {
+        x: 72px; y: 46px; width: root.width - 92px; height: 8px; border-radius: 4px; background: Theme.secondary-container; clip: true;
+        Rectangle {
+            x: 0; border-radius: 4px; background: StoragePalette.tint(root.item.hue);
+            width: root.item.frac <= 0 ? 0px : max(8px, parent.width * min(1, root.item.frac / root.max-frac));
+            animate width { duration: 500ms; easing: Theme.ease; }
+        }
+    }
+    dl := Text {
+        x: 72px; y: 62px; width: root.width - 92px; wrap: word-wrap;
+        text: root.item.detail; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+    }
+}
+
+export component SettingsApp inherits Rectangle {
+    property <string> kept-label: Sys.standby-kept;
+    background: Theme.ios-pinstripe-a;
+    PinstripeBg { width: parent.width; height: parent.height; }
+    property <string> pw-ssid;
+    property <string> pw;
+    property <bool> main: Settings.page == "";
+    property <bool> wide: root.width >= 540px && root.width > root.height * 1.05;
+    property <length> lw: min(400px, root.width * 0.46);
+    property <length> pane-x: root.wide ? root.lw : 0px;
+    property <length> pane-w: root.wide ? root.width - root.lw : root.width;
+
+    if root.wide && root.main: Rectangle {
+        x: root.lw; width: root.pane-w;
+        Icon { y: parent.height / 2 - 60px; d: Icons.gear-f; size: 56px; tint: #8b96a6; }
+        Text { y: parent.height / 2 + 10px; width: parent.width; text: "Pick a setting on the left"; color: #4a5565; font-family: Theme.body; font-size: 15px; horizontal-alignment: center; }
+    }
+    if root.wide: Rectangle { x: root.lw - 1px; width: 1px; background: #9aa3ae; }
+
+    // Main Settings Pinstripe List with classic glossy blue-steel NavBar
+    Rectangle {
+        width: root.wide ? root.lw : root.width;
+        x: root.main || root.wide ? 0px : -root.width * 0.2;
+        opacity: root.main || root.wide ? 1 : 0;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        animate opacity { duration: 220ms; }
+        StatusBar { y: 0; width: parent.width; }
+        IosNavBar { y: 28px; width: parent.width; title: "Settings"; }
+        Flickable {
+            y: 72px; height: parent.height - 72px;
+            content-height: list.preferred-height + 24px;
+            list := VerticalLayout {
+                padding-top: 10px; padding-left: 10px; padding-right: 10px; alignment: start; spacing: 0px;
+                // Classic recessed white iOS 2 search bar
+                Rectangle {
+                    height: 38px; border-radius: 19px; background: #ffffff;
+                    border-width: 1px; border-color: #9ba3ae;
+                    Icon { x: 12px; d: Icons.search; size: 18px; tint: #6e7885; }
+                    sf := Field {
+                        x: 32px; width: parent.width - 32px - (Settings.query != "" ? 40px : 8px); height: parent.height;
+                        background: transparent; border-width: 0px;
+                        placeholder: "Search Settings";
+                        text <=> Settings.query;
+                        changed text => { Settings.search(self.text); }
+                    }
+                    if Settings.query != "": Rectangle {
+                        x: parent.width - 38px; width: 34px; height: 34px; border-radius: 17px;
+                        background: cta.pressed ? #00000014 : transparent;
+                        Icon { d: Icons.close; size: 17px; tint: #6e7885; }
+                        cta := TouchArea { clicked => { Settings.query = ""; Settings.search(""); } }
+                    }
+                }
+                if Settings.query != "": VerticalLayout {
+                    spacing: 0px; padding-top: 12px;
+                    for r[i] in Settings.hits: GenRow {
+                        item: r; first: i == 0; last: i == Settings.hits.length - 1;
+                        picked => { Settings.row-clicked(r.key); }
+                    }
+                    if Settings.hits.length == 0: Text {
+                        height: 120px; text: "No settings match \"" + Settings.query + "\"";
+                        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 16px;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+                if Settings.query == "": VerticalLayout {
+                    spacing: 0px;
+                    Rectangle { height: 12px; }
+                    MainRow { first: true; icon: Icons.wifi-f; hue: 0; label: "Network & internet"; detail: !Sys.has-wifi ? "No Wi-Fi hardware found" : (Sys.wifi-on ? "Wi-Fi, mobile data" : "Wi-Fi off"); clicked => { Settings.open-page("network"); } }
+                    MainRow { last: true; icon: Icons.devices; hue: 0; label: "Connected devices"; detail: "Bluetooth, USB file transfer"; clicked => { Settings.open-page("devices"); } }
+                    Rectangle { height: 14px; }
+                    MainRow { first: true; icon: Icons.apps; hue: 1; label: "Apps"; detail: "Recent apps, all apps, Android"; clicked => { Settings.open-page("apps"); } }
+                    MainRow { icon: Icons.bell-f; hue: 1; label: "Notifications"; detail: "Do Not Disturb"; clicked => { Settings.open-page("notifications"); } }
+                    MainRow { icon: Icons.battery-f; hue: 1; label: "Battery"; detail: !Sys.has-battery ? "Level not available" : Sys.battery + "%" + (Sys.charging ? " · Charging" : ""); clicked => { Settings.open-page("battery"); } }
+                    MainRow { last: true; icon: Icons.storage; hue: 1; label: "Storage"; detail: Settings.storage-used + " used of " + Settings.storage-total; clicked => { Settings.open-page("storage"); } }
+                    Rectangle { height: 14px; }
+                    MainRow { first: true; icon: Sys.ringer == 0 ? Icons.speaker-f : (Sys.ringer == 1 ? Icons.vibrate-f : Icons.bell-off-f); hue: 2; label: "Sound & vibration"; detail: (Sys.ringer == 0 ? "Ring" : (Sys.ringer == 1 ? "Vibrate" : "Silent")) + " · Volume " + round(Sys.volume * 100) + "%"; clicked => { Settings.open-page("sound"); } }
+                    MainRow { icon: Icons.brightness; hue: 2; label: "Display & touch"; detail: "Brightness, navigation, screen timeout"; clicked => { Settings.open-page("display"); } }
+                    MainRow { icon: Icons.palette-f; hue: 2; label: "Wallpaper & home"; detail: "Style, app names, widget, icons"; clicked => { Settings.open-page("style"); } }
+                    MainRow { last: true; icon: Icons.a11y; hue: 2; label: "Accessibility"; detail: "Remove animations"; clicked => { Settings.open-page("a11y"); } }
+                    Rectangle { height: 14px; }
+                    MainRow { first: true; icon: Icons.lock-f; hue: 0; label: "Security & lock screen"; detail: "PIN, pattern, lock screen shortcuts"; clicked => { Settings.open-page("security"); } }
+                    MainRow { last: true; icon: Icons.location-f; hue: 0; label: "Location"; detail: "GPS"; clicked => { Settings.open-page("location"); } }
+                    Rectangle { height: 14px; }
+                    MainRow { first: true; icon: Icons.android-f; hue: 1; label: "Android apps"; detail: Sys.android-phase == "download" ? "Downloading" : Sys.android-phase == "setup" ? "Setting up" : Sys.android-phase == "starting" ? "Starting" : Sys.android-running ? "Running" : Sys.android-ready ? "Suspended" : "Not set up"; clicked => { Settings.open-page("android"); } }
+                    MainRow { icon: Icons.phone-device; hue: 1; label: "System"; detail: "Languages, time, reset"; clicked => { Settings.open-page("system"); } }
+                    MainRow { icon: Icons.update-f; hue: 1; label: "System update"; detail: Sys.update-available ? "Update available: " + Sys.update-version : "Cheip OS " + Sys.version; clicked => { Settings.open-page("update"); } }
+                    MainRow { last: true; icon: Icons.info-f; hue: 1; label: "About phone"; detail: Sys.model; clicked => { Settings.open-page("about"); } }
+                }
+                if Sys.demo && Settings.query == "": Header { text: "   Try it (demo only)"; }
+                if Sys.demo && Settings.query == "": MainRow { first: true; icon: Icons.phone-f; hue: 2; label: "Simulate incoming call"; detail: "Rings in 2 seconds"; clicked => { Shell.demo-call(); } }
+                if Sys.demo && Settings.query == "": MainRow { icon: Icons.message-f; hue: 2; label: "Simulate new message"; detail: "Arrives in 2 seconds"; clicked => { Shell.demo-message(); } }
+                if Sys.demo && Settings.query == "": MainRow { last: true; icon: Icons.speaker-f; hue: 2; label: "Show volume panel"; detail: "Like pressing a volume key"; clicked => { Shell.volume-step(1); } }
+            }
+        }
+    }
+
+    // Pagina generica: elenco calcolato da Rust
+    Page {
+        x: Settings.page == "gen" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: Settings.title;
+        for r[i] in Settings.rows: Rectangle {
+            height: r.kind == 0 ? 48px : g.height;
+            property <bool> first: i == 0 || Settings.rows[i - 1].kind == 0 || Settings.rows[i - 1].kind == 8;
+            property <bool> last: i == Settings.rows.length - 1 || Settings.rows[i + 1].kind == 0 || Settings.rows[i + 1].kind == 8;
+            if r.kind == 0: Header { x: 20px; width: parent.width - 20px; height: 48px; text: r.title; }
+            g := GenRow {
+                visible: r.kind != 0;
+                item: r; first: parent.first; last: parent.last;
+                picked => { Settings.row-clicked(r.key); }
+            }
+        }
+    }
+
+    Page {
+        x: Settings.page == "wifi" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Internet";
+        Rectangle {
+            height: 72px; border-radius: 36px; background: Sys.wifi-on ? Theme.primary-container : Theme.container-high;
+            animate background { duration: 240ms; }
+            Text { x: 24px; height: parent.height; text: "Use Wi-Fi"; color: Sys.wifi-on ? Theme.on-primary-container : Theme.on-surface; font-family: Theme.body; font-size: 19px; font-weight: 500; vertical-alignment: center; }
+            Switch { x: parent.width - 76px; on: Sys.wifi-on; toggled(v) => { Sys.toggle("wifi"); if (v) { Settings.wifi-scan(); } } }
+        }
+        HorizontalLayout {
+            height: 48px; spacing: 8px; padding-left: 8px;
+            // Busy: the Cheip star turning, and the message (Connecting to …)
+            if Sys.wifi-on && Settings.wifi-busy: CheipLoader { size: 22px; y: 13px; }
+            Text {
+                text: !Sys.wifi-on ? "Wi-Fi is off" : Settings.wifi-busy ? (Settings.wifi-msg != "" ? Settings.wifi-msg : "Looking for networks")
+                    : (Settings.wifi-msg != "" ? Settings.wifi-msg : "Available networks");
+                color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 600; vertical-alignment: center;
+                horizontal-stretch: 1; overflow: elide;
+            }
+            if Sys.wifi-on: RoundButton { icon: Icons.refresh; clicked => { Settings.wifi-scan(); } }
+        }
+        for n[i] in Settings.networks: GroupItem {
+            first: i == 0; last: i == Settings.networks.length - 1;
+            height: !Sys.wifi-on ? 0px : root.pw-ssid == n.ssid ? 184px : 68px;
+            opacity: Sys.wifi-on ? 1 : 0;
+            animate height { duration: 420ms; easing: spring(0.3); }
+            animate opacity { duration: 200ms; }
+            clip: true;
+            Rectangle {
+                x: 14px; y: 12px; width: 44px; height: 44px; border-radius: 22px;
+                background: n.active ? Theme.primary : Theme.secondary-container;
+                Icon { d: Icons.wifi-f; size: 22px; tint: n.active ? Theme.on-primary : Theme.on-secondary-container; opacity: n.signal > 50 ? 1 : 0.6; }
+            }
+            VerticalLayout {
+                x: 72px; y: 0; width: parent.width - 120px; height: 68px; alignment: center; spacing: 2px;
+                Text { text: n.ssid; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; overflow: elide; }
+                if n.active: Text { text: "Connected"; color: Theme.primary; font-family: Theme.body; font-size: 14px; }
+            }
+            if n.secure: Icon { x: parent.width - 40px; y: 24px; d: Icons.lock-f; size: 20px; tint: Theme.on-surface-variant; }
+            TouchArea {
+                height: 68px; y: 0;
+                clicked => {
+                    if (n.active) { return; }
+                    if (n.secure) { root.pw-ssid = root.pw-ssid == n.ssid ? "" : n.ssid; root.pw = ""; }
+                    else { Settings.wifi-connect(n.ssid, ""); }
+                }
+            }
+            if root.pw-ssid == n.ssid: VerticalLayout {
+                x: 14px; y: 72px; width: parent.width - 28px; height: 104px; spacing: 10px;
+                Field { placeholder: "Password"; kind: InputType.password; text <=> root.pw; }
+                HorizontalLayout {
+                    alignment: end;
+                    PillButton { label: "Connect"; solid: true; clicked => { Settings.wifi-connect(n.ssid, root.pw); root.pw-ssid = ""; } }
+                }
+            }
+        }
+    }
+
+    Page {
+        x: Settings.page == "sound" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Sound & vibration";
+        // ring mode: the same three as the volume panel, with their icons,
+        // always showing what is on (no copy of the state inside)
+        HorizontalLayout {
+            height: 84px; spacing: 8px; padding-left: 16px; padding-right: 16px; padding-bottom: 8px;
+            for m[i] in [{ t: "Ring", ic: Icons.bell-f }, { t: "Vibrate", ic: Icons.vibrate-f }, { t: "Silent", ic: Icons.bell-off-f }]: Rectangle {
+                horizontal-stretch: 1; min-width: 80px;
+                property <bool> on: Sys.ringer == i;
+                border-radius: self.on ? 24px : (rm.pressed ? 14px : 18px);
+                background: self.on ? Theme.primary : Theme.container-high;
+                animate border-radius { duration: 360ms; easing: spring(0.3); }
+                animate background { duration: 200ms; }
+                // icon and label centred in the tile, whatever its width
+                Icon { x: (parent.width - 24px) / 2; y: parent.height / 2 - 26px; d: m.ic; size: 24px; tint: Sys.ringer == i ? Theme.on-primary : Theme.on-surface-variant; }
+                Text { x: 4px; y: parent.height / 2 + 4px; width: parent.width - 8px; text: m.t; horizontal-alignment: center; overflow: elide; color: Sys.ringer == i ? Theme.on-primary : Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+                rm := TouchArea {
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                    clicked => { Sys.set-ringer(i); }
+                }
+            }
+        }
+        Header { text: "   Volume"; }
+        GroupItem {
+            first: true; height: 112px;
+            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: "Ring and notifications"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+            Text { x: parent.width - 120px; y: 14px; width: 100px; horizontal-alignment: right; text: Sys.ringer == 0 ? round(Sys.volume * 100) + "%" : (Sys.ringer == 1 ? "Vibrate" : "Silent"); color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+            Slider { x: 16px; y: 44px; width: parent.width - 32px; track: 48px; icon: Sys.ringer == 0 ? Icons.bell-f : (Sys.ringer == 1 ? Icons.vibrate-f : Icons.bell-off-f); value <=> Sys.volume; changed(v) => { Sys.volume-changed(v); } }
+        }
+        GroupItem {
+            height: 112px;
+            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: "Music, videos and apps"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+            Text { x: parent.width - 100px; y: 14px; width: 80px; horizontal-alignment: right; text: round(Sys.media-volume * 100) + "%"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+            Slider { x: 16px; y: 44px; width: parent.width - 32px; track: 48px; icon: Icons.music-f; value <=> Sys.media-volume; changed(v) => { Sys.media-volume-changed(v); } }
+        }
+        GroupItem {
+            last: true; height: 112px;
+            Text { x: 20px; y: 14px; width: parent.width - 150px; overflow: elide; text: "Alarms and timers"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; }
+            Text { x: parent.width - 100px; y: 14px; width: 80px; horizontal-alignment: right; text: round(Sys.alarm-volume * 100) + "%"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; }
+            Slider { x: 16px; y: 44px; width: parent.width - 32px; track: 48px; icon: Icons.alarm-f; value <=> Sys.alarm-volume; changed(v) => { Sys.pref("alarm_vol", round(v * 100)); } }
+        }
+        Header { text: "   Alarm sound"; }
+        for r[i] in ["Sunrise", "Bells", "Wake up"]: RadioRow {
+            first: i == 0; last: i == 2;
+            label: r; on: Sys.alarm-tone == i;
+            clicked => { Sys.alarm-tone = i; Sys.pref("alarm_tone", i); Sys.preview-alarm(i); }
+        }
+        Header { text: "   Phone ringtone"; }
+        for r[i] in ["Lakeside", "Overtake", "Lumen"]: RadioRow {
+            first: i == 0; last: i == 2;
+            label: r; on: Sys.ringtone == i;
+            clicked => { Sys.set-ringtone(i); }
+        }
+        Header { text: "   Notification sound"; }
+        for r[i] in ["Pop", "Chime", "Drop"]: RadioRow {
+            first: i == 0; last: i == 2;
+            label: r; on: Sys.notif-tone == i;
+            clicked => { Sys.pref("notif_tone", i); Sys.preview-tone(i); }
+        }
+        Rectangle { height: 14px; }
+        SwitchItem { first: true; label: "Vibrate when ringing"; detail: "Also vibrate for calls"; on: Sys.vibrate-on-ring; toggled(v) => { Sys.vibrate-on-ring = v; Sys.pref("vibrate_ring", v ? 1 : 0); } }
+        SwitchItem { label: "Charging sound"; detail: "When you plug in the charger"; on: Sys.snd-charge; toggled(v) => { Sys.pref("snd_charge", v ? 1 : 0); } }
+        SwitchItem { label: "Low battery alert"; detail: "A sound with the low battery warning"; on: Sys.snd-lowbat; toggled(v) => { Sys.pref("snd_lowbat", v ? 1 : 0); } }
+        SwitchItem { label: "Screen lock sound"; detail: "Power key on and off"; on: Sys.snd-lock; toggled(v) => { Sys.pref("snd_lock", v ? 1 : 0); } }
+        SwitchItem { last: true; label: "Touch vibration"; detail: "A light buzz on buttons and switches"; on: Sys.touch-vib; toggled(v) => { Sys.touch-vib = v; Sys.pref("touchvib", v ? 1 : 0); } }
+    }
+
+    Page {
+        x: Settings.page == "keyboard" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Keyboard";
+        Header { text: "   Typing"; }
+        SwitchItem { first: true; label: "Vibrate on keypress"; detail: "A light tick on every key"; on: Sys.kbd-vibrate; toggled(v) => { Sys.pref("kbd_vibrate", v ? 1 : 0); } }
+        SwitchItem { last: true; label: "Popup on keypress"; detail: "Show the letter above your finger"; on: Kbd.preview; toggled(v) => { Sys.pref("kbd_preview", v ? 1 : 0); } }
+    }
+
+    Page {
+        x: Settings.page == "display" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Display & touch";
+        Header { text: "   Brightness"; }
+        GroupItem {
+            first: true; height: 84px;
+            Slider { x: 16px; width: parent.width - 32px; track: 52px; icon: Icons.brightness; value <=> Sys.brightness; changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); } }
+        }
+        SwitchItem { last: true; label: "Adaptive brightness"; detail: Sys.has-light ? "Follows the light around you" : "Bright by day, dim at night"; on: Sys.auto-bright; toggled(v) => { Settings.row-toggled("x:autobright", v); } }
+        Header { text: "   Rotation"; }
+        SwitchItem {
+            first: true; last: true; label: "Auto-rotate screen";
+            enabled: Sys.has-accel;
+            detail: Sys.has-accel ? "Apps turn with the phone, the home stays upright" : "Needs a sensor driver";
+            on: Sys.auto-rotate; toggled(v) => { Settings.row-toggled("x:autorotate", v); }
+        }
+        Header { text: "   Night Light"; }
+        SwitchItem { first: true; label: "Night Light"; detail: "Tints the screen amber, easier on the eyes"; on: Sys.night-alpha > 0.001; toggled(v) => { Settings.row-toggled("p:nightlight", v); } }
+        MainRow { last: true; icon: Icons.nightlight-f; hue: 1; label: "Night Light settings"; detail: "Intensity and schedule"; clicked => { Settings.row-clicked("nav:nightlight"); } }
+        Header { text: "   System navigation"; }
+        RadioRow { first: true; label: "3-button navigation"; on: Sys.nav-buttons; clicked => { Sys.pref("nav_buttons", 1); } }
+        RadioRow { label: "Gesture navigation"; on: !Sys.nav-buttons; clicked => { Sys.pref("nav_buttons", 0); } }
+        MainRow { last: true; icon: Icons.gesture-f; hue: 3; label: "Gestures"; detail: "What pressing power twice opens"; clicked => { Settings.row-clicked("nav:gestures"); } }
+        Header { text: "   Screen timeout"; }
+        for r[i] in ["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "Never"]: RadioRow {
+            first: i == 0; last: i == 5;
+            label: r; on: Sys.screen-timeout == i;
+            clicked => { Sys.set-screen-timeout(i); }
+        }
+        Header { text: "   Frame rate"; }
+        // Dynamic: the panel's full rate while touched, 30 fps when idle
+        for r[i] in Settings.fps-choices: RadioRow {
+            first: i == 0; last: i == Settings.fps-choices.length - 1;
+            label: r; on: Settings.fps-cur == i;
+            clicked => { Settings.row-clicked("fps:" + i); }
+        }
+    }
+
+    Page {
+        x: Settings.page == "battery" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Battery";
+        GroupItem {
+            first: true; last: true; height: 206px;
+            Text { x: 24px; y: 14px; text: Sys.has-battery ? Sys.battery + "%" : "--"; color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 64px; }
+            if Sys.charging: Rectangle {
+                x: parent.width - 72px; y: 26px; width: 48px; height: 48px; border-radius: 24px; background: Theme.primary-container;
+                Icon { d: Icons.bolt-f; size: 26px; tint: Theme.on-primary-container; }
+            }
+            if !Sys.charging && Sys.eco-on: Rectangle {
+                x: parent.width - 72px; y: 26px; width: 48px; height: 48px; border-radius: 24px; background: Theme.tertiary-container;
+                Icon { d: Icons.leaf-f; size: 26px; tint: Theme.on-tertiary-container; }
+            }
+            Text { x: 26px; y: 92px; width: parent.width - 52px; text: Sys.bat-time; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; font-weight: 500; overflow: elide; }
+            Text {
+                x: 26px; y: 118px; width: parent.width - 52px;
+                text: (Sys.charging ? "Charging" : Sys.eco-on ? "Battery Saver on" : "On battery") + (Sys.bat-current != "" ? "  ·  " + Sys.bat-current : "");
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
+            }
+            Rectangle {
+                x: 24px; y: 160px; width: parent.width - 48px; height: 16px; border-radius: 8px; background: Theme.secondary-container; clip: true;
+                Rectangle {
+                    x: 0; width: parent.width * max(0, Sys.battery) / 100; border-radius: 8px;
+                    background: Sys.charging ? Theme.primary : Sys.battery <= Sys.low-warn ? Theme.error : Sys.eco-on ? Theme.tertiary : Theme.primary;
+                    animate width { duration: 600ms; easing: Theme.ease; }
+                }
+            }
+        }
+        Header { text: "   Since last charge"; }
+        GroupItem {
+            first: true; last: true; height: 84px + max(1, Sys.bat-apps.length) * 52px;
+            Text { x: 20px; y: 14px; width: parent.width - 40px; height: 48px; opacity: Sys.bat-ready ? 1 : 0; animate opacity { duration: 260ms; } text: Sys.screen-on-time; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; wrap: word-wrap; vertical-alignment: top; }
+            // loading: a turning wheel, then the list fades in
+            if !Sys.bat-ready: Rectangle {
+                x: (parent.width - 32px) / 2; y: 90px; width: 32px; height: 32px;
+                CheipLoader { size: 28px; }
+            }
+            if Sys.bat-ready && Sys.bat-apps.length == 0: Text { x: 20px; y: 70px; width: parent.width - 40px; text: "Use the phone on battery for a while to see the apps here"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
+            for b[i] in Sys.bat-apps: Rectangle {
+                opacity: Sys.bat-ready ? 1 : 0;
+                animate opacity { duration: 300ms; delay: i * 40ms; }
+                x: 16px; y: 74px + i * 52px; width: parent.width - 32px; height: 46px;
+                Rectangle {
+                    x: 0; width: 36px; height: 36px; y: 5px; border-radius: 18px; background: Theme.primary-container;
+                    Icon { d: b.glyph; size: 20px; tint: Theme.on-primary-container; }
+                }
+                Text { x: 48px; y: 4px; width: parent.width - 110px; text: b.name; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; overflow: elide; }
+                Text { x: parent.width - 54px; y: 4px; width: 54px; text: b.detail; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: right; }
+                Rectangle {
+                    x: 48px; y: 28px; width: parent.width - 48px; height: 6px; border-radius: 3px; background: Theme.secondary-container; clip: true;
+                    Rectangle { x: 0; width: max(6px, parent.width * b.share); border-radius: 3px; background: Theme.primary; }
+                }
+            }
+        }
+        Header { text: "   Battery Saver"; }
+        SwitchItem {
+            first: true; label: "Battery Saver";
+            detail: "2 cores, a lower top speed, slower graphics";
+            on: Sys.eco-on; toggled => { Sys.toggle("eco"); }
+        }
+        GroupItem {
+            last: true; height: 112px;
+            Text { x: 20px; y: 16px; text: "Turn on automatically"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
+            Text {
+                x: 20px; y: 40px; width: parent.width - 40px;
+                text: Sys.saver-auto == 0 ? "Never" : "At " + Sys.saver-auto + "%, off again on the charger";
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
+            }
+            Slider {
+                x: 16px; y: 64px; width: parent.width - 32px; track: 16px;
+                value: Sys.saver-auto / 50;
+                changed(v) => { Sys.pref("saver_auto", round(v * 10) * 5); }
+            }
+        }
+        Header { text: "   Alerts"; }
+        GroupItem {
+            first: true; last: true; height: 112px;
+            Text { x: 20px; y: 16px; text: "Low battery warning"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
+            Text {
+                x: 20px; y: 40px; width: parent.width - 40px;
+                text: "A notification at " + Sys.low-warn + "%";
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
+            }
+            Slider {
+                x: 16px; y: 64px; width: parent.width - 32px; track: 16px;
+                value: (Sys.low-warn - 5) / 45;
+                changed(v) => { Sys.pref("low_warn", 5 + round(v * 9) * 5); }
+            }
+        }
+        Header { text: "   Standby"; }
+        SwitchItem {
+            first: true; last: !Sys.standby-clean; label: "Close apps in standby";
+            detail: "A minute after the screen goes off";
+            on: Sys.standby-clean; toggled(v) => { Sys.pref("standby_clean", v ? 1 : 0); }
+        }
+        if Sys.standby-clean: GroupItem {
+            last: true; height: 76px;
+            Text { x: 20px; y: 14px; text: "Keep running"; color: Theme.on-surface; font-family: Theme.body; font-size: 17px; }
+            Text {
+                x: 20px; y: 40px; width: parent.width - 70px;
+                text: root.kept-label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide;
+            }
+            Icon { x: parent.width - 44px; d: Icons.expand-more; size: 24px; tint: Theme.on-surface-variant; }
+            TouchArea { clicked => { Sys.standby-sheet = true; } }
+        }
+        Header { text: "   Battery health"; }
+        InfoItem { first: true; last: Sys.bat-cycles == ""; label: "Health"; value: Sys.bat-health; }
+        if Sys.bat-cycles != "": InfoItem { last: true; label: "Charge cycles"; value: Sys.bat-cycles; }
+    }
+
+    Page {
+        x: Settings.page == "storage" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Storage";
+        // the used space as one bar, split by kind of data
+        sg := GroupItem {
+            first: true; last: true; height: 152px;
+            Text {
+                x: 24px; y: 18px; width: sg.width - 48px - 52px; overflow: elide;
+                text: Settings.storage-used; color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 44px;
+            }
+            Text {
+                x: 26px; y: 74px; width: sg.width - 52px; overflow: elide;
+                text: "used of " + Settings.storage-total + (Settings.storage-free != "" ? "  ·  " + Settings.storage-free : "");
+                color: Theme.on-surface-variant; font-family: Theme.body; font-size: 15px;
+            }
+            if !Settings.storage-busy: RoundButton {
+                x: sg.width - 56px; y: 16px; icon: Icons.refresh;
+                clicked => { Settings.storage-scan(); }
+            }
+            if Settings.storage-busy: CheipLoader { x: sg.width - 52px; y: 20px; size: 36px; }
+            Rectangle {
+                x: 24px; y: 108px; width: sg.width - 48px; height: 16px; border-radius: 8px; background: Theme.secondary-container; clip: true;
+                if Settings.storage-rows.length == 0: Rectangle { x: 0; width: parent.width * Settings.storage-ratio; border-radius: 8px; background: Theme.primary; }
+                for r in Settings.storage-rows: Rectangle {
+                    x: (sg.width - 48px) * r.start; width: max(0px, (sg.width - 48px) * r.frac - 1px);
+                    background: StoragePalette.tint(r.hue);
+                }
+            }
+        }
+        Header { text: "   What uses the space"; }
+        if Settings.storage-busy && Settings.storage-rows.length == 0: GroupItem {
+            first: true; last: true; height: 120px;
+            CheipLoader { y: 18px; size: 48px; }
+            Text {
+                x: 20px; y: 80px; width: parent.width - 40px; horizontal-alignment: center; overflow: elide;
+                text: "Measuring apps and files"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px;
+            }
+        }
+        for r[i] in Settings.storage-rows: StorageItem {
+            item: r; first: i == 0; last: i == Settings.storage-rows.length - 1;
+            max-frac: Settings.storage-rows.length > 0 ? max(0.0001, Settings.storage-top) : 1;
+        }
+        Header { text: "   Memory"; }
+        InfoItem { first: true; label: "Memory (RAM)"; value: Sys.mem-used + " of " + Sys.mem-total + " MB in use"; }
+        InfoItem { last: true; label: "Android apps"; value: Sys.mem-android + " MB"; }
+    }
+
+    ap := Page {
+        x: Settings.page == "android" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Android apps";
+        property <string> ph: Sys.android-phase;
+        property <bool> busy: self.ph == "download" || self.ph == "setup" || self.ph == "starting" || self.ph == "stopping";
+        GroupItem {
+            first: true; last: true; height: ap.busy ? 214px : 190px;
+            Rectangle {
+                x: 20px; y: 20px; width: 56px; height: 56px; border-radius: 28px;
+                background: ap.ph == "running" ? Theme.primary-container : ap.ph == "failed" ? Theme.error-container : Theme.tertiary-container;
+                Icon { d: Icons.android-f; size: 30px; tint: ap.ph == "running" ? Theme.on-primary-container : ap.ph == "failed" ? Theme.on-error-container : Theme.on-tertiary-container; }
+            }
+            Text {
+                x: 92px; y: 22px; width: parent.width - 110px;
+                text: ap.ph == "download" ? "Downloading" : ap.ph == "setup" ? "Setting up" : ap.ph == "starting" ? "Starting" : ap.ph == "stopping" ? "Suspending" : ap.ph == "running" ? "Running" : ap.ph == "suspended" ? "Suspended" : ap.ph == "failed" ? "Set up failed" : "Not set up";
+                color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500;
+            }
+            Text { x: 92px; y: 54px; width: parent.width - 110px; height: 44px; text: Sys.android-state; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; overflow: elide; }
+            if ap.busy: Rectangle {
+                x: 20px; y: 112px; width: parent.width - 40px; height: 8px; border-radius: 4px; background: Theme.secondary-container; clip: true;
+                if Sys.android-progress >= 0: Rectangle {
+                    x: 0; width: parent.width * Sys.android-progress; border-radius: 4px; background: Theme.primary;
+                    animate width { duration: 600ms; easing: Theme.ease; }
+                }
+                if Sys.android-progress < 0: Rectangle {
+                    width: parent.width * 0.3; border-radius: 4px; background: Theme.primary;
+                    x: (mod(animation-tick() / 1ms, 1600) / 1600) * (parent.width * 1.3) - parent.width * 0.3;
+                }
+            }
+            PillButton {
+                x: 20px; y: ap.busy ? 140px : 116px;
+                label: ap.busy ? "Please wait…" : ap.ph == "none" || ap.ph == "failed" ? "Set up" : ap.ph == "running" ? "Suspend" : "Start";
+                solid: !ap.busy; active: ap.busy;
+                clicked => { Sys.android-toggle(); }
+            }
+        }
+        Rectangle { height: 12px; }
+        SwitchItem {
+            first: true; last: true;
+            label: "Ready at start";
+            detail: "Android starts by itself after the phone turns on, then sleeps. The first Android app opens in seconds instead of about a minute, but Android keeps memory busy";
+            on: Sys.android-warm;
+            toggled(v) => { Sys.android-warm-set(v); }
+        }
+    }
+
+    Page {
+        x: Settings.page == "update" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "System update";
+        GroupItem {
+            // grows with the release notes, the button always below them
+            first: true; last: true; height: max(190px, notes.y + notes.height + 84px);
+            Path {
+                x: 20px; y: 20px; width: 64px; height: 64px;
+                commands: Shapes.cookie; viewbox-width: 100; viewbox-height: 100;
+                fill: Sys.update-available ? Theme.primary : Theme.secondary-container;
+            }
+            Icon { x: 36px; y: 36px; d: Icons.update-f; size: 32px; tint: Sys.update-available ? Theme.on-primary : Theme.on-secondary-container; }
+            Text { x: 100px; y: 26px; text: "Cheip OS " + (Sys.update-available ? Sys.update-version : Sys.version); color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
+            notes := Text { x: 100px; y: 58px; width: parent.width - 120px; height: self.preferred-height; text: Sys.update-state; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; wrap: word-wrap; }
+            // checking: the Cheip star turns where the button was
+            if Sys.update-progress < 0 && Sys.update-state == "Checking…": CheipLoader { x: parent.width - 56px; y: parent.height - 60px; size: 36px; }
+            if Sys.update-progress < 0 && Sys.update-state != "Checking…": PillButton {
+                x: parent.width - self.width - 20px; y: parent.height - 64px;
+                label: Sys.update-ready ? "Restart now" : Sys.update-available ? "Download and install" : "Check for update";
+                solid: true;
+                clicked => {
+                    if (Sys.update-ready) { Sys.reboot-now(); }
+                    else if (Sys.update-available) { Sys.install-update(); } else { Sys.check-update(); }
+                }
+            }
+            if Sys.update-progress >= 0: Rectangle {
+                x: 20px; y: parent.height - 50px; width: parent.width - 40px; height: 8px; border-radius: 4px;
+                background: Theme.primary.with-alpha(0.2);
+                Rectangle {
+                    x: 0; width: parent.width * max(0.03, Sys.update-progress); border-radius: 4px; background: Theme.primary;
+                    animate width { duration: 250ms; }
+                }
+            }
+        }
+    }
+
+    Page {
+        x: Settings.page == "appinfo" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "App info";
+        Rectangle {
+            height: 170px;
+            Path {
+                x: (parent.width - 88px) / 2; y: 8px; width: 88px; height: 88px;
+                commands: Shapes.cookie; viewbox-width: 100; viewbox-height: 100;
+                fill: Theme.primary-container;
+            }
+            if Settings.info-glyph != "": Icon { x: (parent.width - 44px) / 2; y: 30px; d: Settings.info-glyph; size: 44px; tint: Theme.on-primary-container; }
+            Text { y: 108px; width: parent.width; text: Settings.info-name; color: Theme.on-surface; font-family: Theme.display; font-weight: 500; font-size: 26px; horizontal-alignment: center; }
+            Text { y: 142px; width: parent.width; text: Settings.info-kind; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; }
+        }
+        HorizontalLayout {
+            alignment: center; spacing: 10px; height: 64px; padding-bottom: 14px;
+            PillButton { label: "Open"; icon: Icons.play-f; solid: true; clicked => { Shell.open-app(Settings.info-id, root.width / 2 - 28px, 300px, 56px); } }
+            if Settings.info-android || Settings.info-kind == "Linux app": PillButton { label: "Uninstall"; icon: Icons.trash; active: true; clicked => { Shell.uninstall(Settings.info-id); } }
+        }
+        InfoItem { first: true; label: "Storage"; value: Settings.info-android ? "Managed by Android" : Settings.info-kind == "Linux app" ? "Installed from the Linux repositories" : "Part of Cheip OS"; }
+        InfoItem { last: true; label: "Version"; value: Settings.info-android ? "From Android" : Settings.info-kind == "Linux app" ? "Updated with the system" : Sys.version; }
+    }
+
+    // Sfondo e stile, come sui Pixel
+    Page {
+        x: Settings.page == "style" ? root.pane-x : root.width;
+
+        width: root.pane-w; pane: root.wide;
+        visible: self.x < root.width;
+        animate x { duration: Theme.spatial; easing: Theme.ease; }
+        title: "Wallpaper & home";
+        // Anteprima: blocco e home affiancati
+        HorizontalLayout {
+            height: 280px; spacing: 12px; alignment: center;
+            for k[i] in 2: Rectangle {
+                width: 138px; border-radius: 22px; clip: true;
+                border-width: 1px; border-color: Theme.outline-variant;
+                Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
+                if i == 0: Text { y: 40px; width: parent.width; text: Sys.hours + "\n" + Sys.minutes; color: Style.wp-accent; font-family: Theme.display; font-size: 50px; font-weight: 500; horizontal-alignment: center; }
+                if i == 0: Text { y: 160px; width: parent.width; text: Sys.date; color: Style.wp-ink; font-family: Theme.body; font-size: 11px; horizontal-alignment: center; }
+                if i == 0: Icon { y: parent.height - 34px; d: Icons.lock-f; size: 16px; tint: Style.wp-ink; }
+                // the real home in miniature: your apps, icon shape and pack,
+                // names, the dock pill as it is
+                if i == 1: mh := Rectangle {
+                    Text { x: 10px; y: 22px; text: Sys.date; color: Style.wp-ink; font-family: Theme.display; font-size: 12px; font-weight: 500; }
+                    for a[k] in Shell.apps: Rectangle {
+                        visible: k < 12;
+                        x: 8px + mod(k, 4) * 31px; y: 52px + floor(k / 4) * (Style.labels ? 40px : 34px);
+                        width: 29px; height: 38px;
+                        AppIcon { x: 2px; y: 0; app: a; size: 25px; interactive: false; }
+                        if Style.labels: Text { y: 27px; width: 29px; text: a.name; color: Style.wp-ink; font-family: Theme.body; font-size: 6px; horizontal-alignment: center; overflow: elide; }
+                    }
+                    property <int> dn: Shell.dock.length;
+                    if self.dn > 0: mdock := Rectangle {
+                        property <length> cw: 30px;
+                        width: mh.dn <= 2 ? mh.dn * self.cw + 14px : mh.width - 16px;
+                        x: (parent.width - self.width) / 2; y: parent.height - 50px; height: 36px;
+                        border-radius: 18px;
+                        background: Theme.dark ? Theme.surface.with-alpha(0.55) : Theme.surface-bright.with-alpha(0.6);
+                        for a[k] in Shell.dock: Rectangle {
+                            property <length> step: mdock.width / max(1, mh.dn);
+                            x: mh.dn <= 2 ? 7px + k * mdock.cw + 2px : k * self.step + (self.step - 25px) / 2;
+                            y: 5px; width: 25px; height: 25px;
+                            AppIcon { app: a; size: 25px; interactive: false; }
+                        }
+                    }
+                }
+            }
+        }
+        Header { text: "   Interface theme"; }
+        RadioRow {
+            first: true;
+            label: "Cheip OS Basic";
+            on: Style.ui-theme == 0;
+            clicked => { Style.set-ui-theme(0); }
+        }
+        RadioRow {
+            last: true;
+            label: "Classic 2008 (experimental)";
+            on: Style.ui-theme == 1;
+            clicked => { Style.set-ui-theme(1); }
+        }
+        Header { text: "   Home screen"; }
+        SwitchItem { first: true; label: "App names"; detail: "Show the name under each app"; on: Style.labels; toggled(v) => { Settings.row-toggled("p:labels", v); } }
+        SwitchItem { label: "Home widgets"; detail: "Hold an empty spot on the home to add or move them"; on: Sys.w-show; toggled(v) => { Sys.pref("w_show", v ? 1 : 0); } }
+        ChoiceItem { label: "Home grid"; value: Style.grid-rows > 0 ? Style.grid-cols + " x " + Style.grid-rows + " (columns x rows)" : Style.grid-cols + " columns"; clicked => { Settings.row-clicked("opt:gridcols"); } }
+        ChoiceItem { last: true; label: "Icon size"; value: Style.icon-size == 0 ? "Small" : Style.icon-size == 2 ? "Large" : "Normal"; clicked => { Settings.row-clicked("opt:iconsize"); } }
+        Header { text: "   Wallpaper"; }
+        Flickable {
+            height: 132px; content-width: Style.wallpapers.length * 92px + 8px;
+            for w[i] in Style.wallpapers: Rectangle {
+                x: 4px + i * 92px; y: 4px; width: 84px; height: 124px;
+                border-radius: i == Style.wallpaper ? 28px : 16px; clip: true;
+                border-width: i == Style.wallpaper ? 3px : 0px; border-color: Theme.primary;
+                animate border-radius { duration: 380ms; easing: spring(0.3); }
+                Image { width: parent.width; height: parent.height; source: w; image-fit: cover; }
+                TouchArea { clicked => { Style.set-wallpaper(i); } }
+            }
+        }
+        Header { text: "   Color palette"; }
+        Flickable {
+            height: 84px; content-width: Style.swatches.length * 76px + 8px;
+            for s[i] in Style.swatches: Rectangle {
+                x: 4px + i * 76px; y: 4px; width: 68px; height: 68px;
+                border-radius: s.selected ? 22px : 34px;
+                background: Theme.container-high;
+                animate border-radius { duration: 380ms; easing: spring(0.3); }
+                Rectangle {
+                    width: 52px; height: 52px; border-radius: 26px; clip: true;
+                    Rectangle { x: 0; y: 0; width: 52px; height: 26px; background: s.primary; }
+                    Rectangle { x: 0; y: 26px; width: 26px; height: 26px; background: s.secondary; }
+                    Rectangle { x: 26px; y: 26px; width: 26px; height: 26px; background: s.tertiary; }
+                }
+                if s.selected: Rectangle {
+                    x: 44px; y: 44px; width: 22px; height: 22px; border-radius: 11px; background: Theme.primary;
+                    Icon { d: Icons.check; size: 16px; tint: Theme.on-primary; }
+                }
+                TouchArea { clicked => { Style.set-palette(s.id); } }
+            }
+        }
+        Header { text: "   Color style"; }
+        Segmented { items: ["Tonal", "Vibrant", "Expressive", "Neutral", "Mono"]; selected: Style.scheme; height: 48px; picked(i) => { Style.set-scheme(i); } }
+        Rectangle { height: 8px; }
+        // AMOLED: black everywhere (wallpaper too), the Lumia colours above
+        SwitchItem {
+            first: true; last: true;
+            label: "AMOLED black"; detail: "Black everywhere, wallpaper included, with Lumia colours";
+            on: Style.scheme == 5;
+            toggled(v) => { Style.set-palette(0); Style.set-scheme(v ? 5 : 0); }
+        }
+        Header { text: "   Theme"; }
+        Segmented { items: ["Dark", "Light", "Auto"]; selected: Style.theme-mode; height: 48px; picked(i) => { Style.set-theme(i); } }
+        Header { text: "   Icon shape"; }
+        HorizontalLayout {
+            height: 72px; spacing: 8px;
+            for sh[i] in [Shapes.circle, Shapes.squircle, Shapes.cookie, Shapes.clover, Shapes.sunny]: Rectangle {
+                border-radius: 20px;
+                background: Style.icon-shape == i ? Theme.secondary-container : Theme.container-high;
+                animate background { duration: 200ms; }
+                Path {
+                    width: 40px; height: 40px; commands: sh; viewbox-width: 100; viewbox-height: 100;
+                    fill: Style.icon-shape == i ? Theme.primary : Theme.on-surface-variant;
+                    transform-rotation: Style.icon-shape == i ? 0deg : -30deg;
+                    animate transform-rotation { duration: 500ms; easing: spring(0.4); }
+                }
+                TouchArea { clicked => { Style.set-icon-shape(i); } }
+            }
+        }
+        Header { text: "   Icon pack"; }
+        for p[i] in [{ l: "Themed", d: "Icons follow your wallpaper colors" }, { l: "Colorful", d: "Each app with its own color" }, { l: "Monochrome", d: "Neutral icons, no color" }, { l: "Outline", d: "Thin outline, transparent" }]: RadioRow {
+            first: i == 0; last: i == 3;
+            label: p.l; on: Style.icon-pack == i;
+            clicked => { Style.set-icon-pack(i); }
+        }
+    }
+    // Lock screen: the current PIN or pattern first, then the new one twice
+    LockAuth {
+        width: root.width; height: root.height;
+        kind: Sys.lock-type; set-mode: false;
+        shown <=> Settings.lock-verify;
+        done(code) => { Settings.lock-verify = false; Settings.lock-verified(); }
+    }
+    LockAuth {
+        width: root.width; height: root.height;
+        kind: Settings.lock-setup; set-mode: true;
+        shown <=> Settings.lock-setup-open;
+        done(code) => { Settings.lock-set(self.kind, code); Settings.lock-setup-open = false; }
+    }
+    // Standby keep list: every app, check the ones to leave running.
+    // Phone and Messages always stay (calls and messages arrive)
+    Rectangle {
+        background: #000000.with-alpha(Sys.standby-sheet ? 0.5 : 0);
+        animate background { duration: 200ms; }
+        visible: Sys.standby-sheet || self.background.alpha > 0.01;
+        TouchArea { clicked => { Sys.standby-sheet = false; } }
+    }
+    Rectangle {
+        property <length> sh: min(root.height * 0.8, 150px + Sys.standby-apps.length * 56px);
+        y: Sys.standby-sheet ? root.height - self.sh : root.height + 8px;
+        animate y { duration: 340ms; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
+        visible: self.y < root.height;
+        height: self.sh; width: root.width;
+        border-top-left-radius: 28px; border-top-right-radius: 28px;
+        background: Theme.container-low;
+        TouchArea { }
+        Rectangle { y: 10px; x: (parent.width - 36px) / 2; width: 36px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
+        Text { x: 24px; y: 28px; width: parent.width - 48px; text: "Keep running in standby"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; overflow: elide; }
+        Text { x: 24px; y: 60px; width: parent.width - 48px; text: "The others close a minute after the screen goes off"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; overflow: elide; }
+        ListView {
+            y: 92px; height: parent.height - 160px;
+            for a[i] in Sys.standby-apps: Rectangle {
+                property <bool> fixed: a.id == "phone" || a.id == "messages";
+                height: 56px;
+                background: sa.pressed && !self.fixed ? Theme.state-pressed : transparent;
+                Rectangle {
+                    x: 24px; width: 36px; height: 36px; border-radius: 18px; background: Theme.primary-container;
+                    Icon { d: a.glyph != "" ? a.glyph : Icons.android-f; size: 20px; tint: Theme.on-primary-container; }
+                }
+                Text {
+                    x: 74px; width: parent.width - 140px;
+                    text: a.name + (parent.fixed ? "  ·  always" : "");
+                    color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; overflow: elide;
+                }
+                Rectangle {
+                    x: parent.width - 50px; width: 24px; height: 24px; border-radius: 6px;
+                    border-width: a.on ? 0px : 2px; border-color: Theme.outline;
+                    background: a.on ? (parent.fixed ? Theme.outline : Theme.primary) : transparent;
+                    animate background { duration: Theme.fast; }
+                    if a.on: Icon { d: Icons.check; size: 18px; tint: Theme.on-primary; }
+                }
+                sa := TouchArea { enabled: !parent.fixed; clicked => { Sys.standby-pick(a.id); } }
+            }
+        }
+        Rectangle {
+            x: parent.width - 120px; y: parent.height - 60px; width: 96px; height: 44px; border-radius: 22px;
+            background: sd.pressed ? Theme.primary.darker(0.1) : Theme.primary;
+            Text { text: "Done"; color: Theme.on-primary; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+            sd := TouchArea { clicked => { Sys.standby-sheet = false; } }
+        }
+    }
+    // Choice sheet: the options of a list row, the current one marked
+    Rectangle {
+        background: #000000.with-alpha(Settings.choice-open ? 0.5 : 0);
+        animate background { duration: 200ms; }
+        visible: Settings.choice-open || self.background.alpha > 0.01;
+        TouchArea { clicked => { Settings.choice-open = false; } }
+    }
+    Rectangle {
+        property <length> sh: min(root.height * 0.75, 96px + Settings.choice-items.length * 56px);
+        y: Settings.choice-open ? root.height - self.sh : root.height + 8px;
+        animate y { duration: 340ms; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
+        visible: self.y < root.height;
+        height: self.sh; width: root.width;
+        border-top-left-radius: 28px; border-top-right-radius: 28px;
+        background: Theme.container-low;
+        TouchArea { }
+        Rectangle { y: 10px; x: (parent.width - 36px) / 2; width: 36px; height: 4px; border-radius: 2px; background: Theme.outline-variant; }
+        Text { x: 24px; y: 28px; width: parent.width - 48px; text: Settings.choice-title; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; overflow: elide; }
+        ListView {
+            y: 72px; height: parent.height - 84px;
+            for it[i] in Settings.choice-items: Rectangle {
+                height: 56px;
+                background: ct.pressed ? Theme.state-pressed : transparent;
+                Rectangle {
+                    x: 24px; width: 22px; height: 22px; border-radius: 11px;
+                    border-width: 2px; border-color: Settings.choice-cur == i ? Theme.primary : Theme.outline;
+                    if Settings.choice-cur == i: Rectangle { width: 11px; height: 11px; border-radius: 5.5px; background: Theme.primary; }
+                }
+                Text { x: 64px; width: parent.width - 88px; text: it; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; overflow: elide; }
+                ct := TouchArea { clicked => { Settings.choice-picked(Settings.choice-key, i); } }
+            }
+        }
+    }
+}

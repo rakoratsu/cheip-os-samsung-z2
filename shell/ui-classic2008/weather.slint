@@ -1,0 +1,226 @@
+// Weather: Iconic 2008 iPhone OS 2 Floating Yahoo-Style Blue Sky Card on Dark Pinstripe
+import { Theme } from "theme.slint";
+import { Weather, WxHour, WxDay, WxPlace } from "data.slint";
+import { Icon, Icons, StatusBar, Field, AppGear, CheipLoader, IosNavBar, IosNavBtn } from "components.slint";
+
+component WxHeroCard inherits Rectangle {
+    in property <float> span: 1;
+    border-radius: 14px;
+    border-width: 1.5px;
+    border-color: Weather.day ? #8ec2ff : #4c628a;
+    background: Weather.day
+        ? @linear-gradient(180deg, #62a5f2 0%, #3d80d4 45%, #235aa6 100%)
+        : @linear-gradient(180deg, #32446e 0%, #1c2a4a 48%, #101930 100%);
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000099;
+    drop-shadow-offset-y: 5px;
+    clip: true;
+
+    // Subtle upper glass sheen across the sky card
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: 100px;
+        background: @linear-gradient(180deg, #ffffff2c 0%, #ffffff00 100%);
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        // City + Updated + Loader
+        Rectangle {
+            height: 44px;
+            Text {
+                x: 0; y: 0; width: parent.width - 28px;
+                text: Weather.place == "" ? "Weather" : Weather.place;
+                color: #ffffff; font-family: Theme.display; font-size: 22px; font-weight: 700; overflow: elide;
+            }
+            Text {
+                x: 0; y: 26px; width: parent.width - 28px;
+                text: Weather.updated; color: #dbeaff; font-family: Theme.body; font-size: 11.5px; overflow: elide;
+            }
+            if Weather.loading: CheipLoader { x: parent.width - 22px; y: 10px; size: 20px; tint: #ffffff; }
+        }
+
+        // Big Temperature + Sun/Moon Sky Icon + Description
+        Rectangle {
+            height: 116px;
+            Text {
+                x: 0; y: -4px;
+                text: Weather.temp == "" ? "--" : Weather.temp;
+                color: #ffffff; font-family: Theme.display; font-size: 82px; font-weight: 300;
+            }
+            if Weather.glyph != "": Icon {
+                x: parent.width - 96px; y: 2px;
+                d: Weather.glyph; size: 88px;
+                tint: Weather.day ? #ffe169 : #c8dbff;
+            }
+            Text {
+                x: 0; y: 84px; width: parent.width;
+                text: Weather.desc + (Weather.feels != "" ? "  ·  " + Weather.feels : "");
+                color: #eaf3ff; font-family: Theme.body; font-size: 13px; font-weight: 600; overflow: elide;
+            }
+        }
+
+        // Translucent 3-stat strip (Humidity, Wind, Sun)
+        HorizontalLayout {
+            height: 52px; spacing: 8px;
+            for k[i] in [Weather.humidity, Weather.wind, Weather.sun]: Rectangle {
+                horizontal-stretch: 1; border-radius: 8px;
+                border-width: 1px; border-color: #ffffff30;
+                background: #00000026;
+                Text { y: 6px; width: parent.width; text: i == 0 ? "Humidity" : i == 1 ? "Wind" : "Sun"; color: #c7ddff; font-family: Theme.body; font-size: 10.5px; font-weight: 600; horizontal-alignment: center; }
+                Text { y: 24px; width: parent.width; text: k == "" ? "--" : k; color: #ffffff; font-family: Theme.display; font-size: 14.5px; font-weight: 700; horizontal-alignment: center; overflow: elide; }
+            }
+        }
+
+        // Hourly strip inside the card
+        if Weather.hours.length > 0: Rectangle {
+            height: 104px; border-radius: 8px;
+            border-width: 1px; border-color: #ffffff28;
+            background: #00000024; clip: true;
+            Flickable {
+                x: 4px; y: 6px; width: parent.width - 8px; height: 92px;
+                content-width: Weather.hours.length * 56px + 8px;
+                for h[i] in Weather.hours: Rectangle {
+                    x: i * 56px; width: 54px; height: 92px;
+                    Text { y: 2px; width: parent.width; text: h.time; color: #d5e6ff; font-family: Theme.body; font-size: 11px; font-weight: 600; horizontal-alignment: center; }
+                    Icon { x: 15px; y: 22px; d: h.glyph; size: 24px; tint: #ffffff; }
+                    Text { y: 52px; width: parent.width; text: h.temp; color: #ffffff; font-family: Theme.display; font-size: 15px; font-weight: 700; horizontal-alignment: center; }
+                    Text { y: 72px; width: parent.width; text: h.rain; color: #9cd1ff; font-family: Theme.body; font-size: 10.5px; horizontal-alignment: center; }
+                }
+            }
+        }
+
+        // Iconic 2008 Ruled 6-Day Forecast Table inside the blue card!
+        if Weather.days.length > 0: Rectangle {
+            height: Weather.days.length * 42px + 4px;
+            border-radius: 8px;
+            border-width: 1px; border-color: #ffffff28;
+            background: #00000020; clip: true;
+            for d[i] in Weather.days: Rectangle {
+                y: i * 42px; height: 42px; width: parent.width;
+                if i > 0: Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff24; }
+                Text { x: 12px; width: 64px; height: parent.height; text: d.day; color: #ffffff; font-family: Theme.body; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                Icon { x: 80px; d: d.glyph; size: 22px; tint: #ffe169; }
+                Text { x: 108px; width: 34px; height: parent.height; text: d.rain; color: #a8d5ff; font-family: Theme.body; font-size: 11px; vertical-alignment: center; }
+                // Temp bar
+                property <length> bw: max(36px, parent.width - 230px);
+                Text { x: 142px; width: 34px; height: parent.height; text: d.lo + "°"; color: #bdd9ff; font-family: Theme.body; font-size: 14px; horizontal-alignment: right; vertical-alignment: center; }
+                Rectangle {
+                    x: 182px; y: 18px; width: parent.bw; height: 6px; border-radius: 3px; background: #00000038;
+                    Rectangle {
+                        x: parent.width * (d.lo - Weather.lo-all) / root.span;
+                        width: max(8px, parent.width * (d.hi - d.lo) / root.span);
+                        border-radius: 3px;
+                        background: @linear-gradient(90deg, #9ad4ff 0%, #ffe169 100%);
+                    }
+                }
+                Text { x: parent.width - 44px; width: 34px; height: parent.height; text: d.hi + "°"; color: #ffffff; font-family: Theme.body; font-size: 14.5px; font-weight: 700; horizontal-alignment: right; vertical-alignment: center; }
+            }
+        }
+    }
+}
+
+export component WeatherApp inherits Rectangle {
+    background: #14171c;
+    property <float> span: max(1, Weather.hi-all - Weather.lo-all);
+    init => { Weather.opened(); }
+
+    // Dark 2008 pinstripe backdrop behind the floating weather card
+    for i in 44: Rectangle { x: i * 12px; y: 0; width: 5px; height: parent.height; background: #1c2028; }
+
+    StatusBar { y: 0; width: parent.width; }
+
+    Flickable {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px - 44px;
+        content-height: col.preferred-height + 24px;
+        col := VerticalLayout {
+            padding: 14px; spacing: 10px;
+            if Weather.error != "": Rectangle {
+                height: 48px; border-radius: 8px; border-width: 1px; border-color: #a82222;
+                background: #6b1616;
+                Text { x: 12px; width: parent.width - 24px; height: parent.height; text: Weather.error; color: #ffffff; font-family: Theme.body; font-size: 13px; wrap: word-wrap; vertical-alignment: center; }
+            }
+            // Place switcher pills if more than 1 city
+            if Weather.places.length > 1: Flickable {
+                height: 36px; content-width: Weather.places.length * 116px + 4px;
+                for p[i] in Weather.places: Rectangle {
+                    x: i * 116px; y: 2px; width: 110px; height: 32px; border-radius: 6px;
+                    border-width: 1px; border-color: p.cur ? #5ba0f8 : #3a414d;
+                    background: p.cur ? @linear-gradient(180deg, #5ba0f8 0%, #2464d1 100%) : @linear-gradient(180deg, #353b45 0%, #22262d 100%);
+                    Text { x: 8px; width: parent.width - 16px; text: p.name; color: #ffffff; font-family: Theme.body; font-size: 12.5px; font-weight: 700; overflow: elide; horizontal-alignment: center; vertical-alignment: center; }
+                    TouchArea { clicked => { Weather.select(i); } }
+                }
+            }
+            WxHeroCard { span: root.span; }
+        }
+    }
+
+    // Classic 2008 dark bottom bar with attribution, refresh, cities (+) and gear
+    Rectangle {
+        x: 0; y: parent.height - 44px; width: parent.width; height: 44px;
+        background: @linear-gradient(180deg, #32363c 0%, #181b20 50%, #101216 100%);
+        Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff28; }
+        IosNavBtn { x: 8px; y: 7px; bar-style: 1; icon: Icons.refresh; clicked => { Weather.refresh(); } }
+        Text {
+            x: 54px; width: parent.width - 144px; height: parent.height;
+            text: "open-meteo.com"; color: #8c96a6; font-family: Theme.body; font-size: 12px; font-weight: 600;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        AppGear { x: parent.width - 82px; y: 7px; app: "weather"; tint: #cfd6e0; }
+        IosNavBtn { x: parent.width - 44px; y: 7px; bar-style: 1; icon: Icons.plus; clicked => { Weather.adding = true; } }
+    }
+
+    // Add / Manage Cities Overlay
+    if Weather.adding: Rectangle {
+        background: #ffffff;
+        TouchArea { }
+        StatusBar { y: 0; width: parent.width; }
+        IosNavBar {
+            y: 28px; width: parent.width; style: 1;
+            title: "Weather Cities";
+            back: true; back-label: "Done";
+            go-back => { Weather.adding = false; }
+        }
+        Rectangle {
+            x: 0; y: 72px; width: parent.width; height: 52px;
+            background: @linear-gradient(180deg, #e0e5ec 0%, #c1c9d4 100%);
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #98a2b0; }
+            f := Field {
+                x: 10px; y: 6px; width: parent.width - 20px; height: 40px;
+                placeholder: "Search city or town…";
+                edited(t) => { Weather.search(t); }
+                accepted(t) => { Weather.search(t); }
+                init => { self.focus-it(); }
+            }
+        }
+        if Weather.results.length == 0 && Weather.places.length > 0: VerticalLayout {
+            y: 124px; width: parent.width;
+            Rectangle {
+                height: 24px; background: @linear-gradient(180deg, #a7b4c4 0%, #8696ab 100%);
+                Text { x: 14px; height: parent.height; vertical-alignment: center; text: "Saved Cities"; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+            }
+            for p[i] in Weather.places: Rectangle {
+                height: 56px; background: #ffffff;
+                Text { x: 14px; y: 9px; width: parent.width - 74px; text: p.name; color: #11151b; font-family: Theme.body; font-size: 15.5px; font-weight: 700; overflow: elide; }
+                Text { x: 14px; y: 30px; width: parent.width - 74px; text: p.sub; color: #5b6778; font-family: Theme.body; font-size: 12.5px; overflow: elide; }
+                TouchArea { clicked => { Weather.select(i); Weather.adding = false; } }
+                if Weather.places.length > 1: Rectangle {
+                    x: parent.width - 46px; y: 12px; width: 32px; height: 32px; border-radius: 6px;
+                    background: dl.pressed ? #9c1a1a : #d42222;
+                    Icon { d: Icons.trash; size: 16px; tint: #ffffff; }
+                    dl := TouchArea { clicked => { Weather.remove(i); } }
+                }
+                Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            }
+        }
+        for r[i] in Weather.results: Rectangle {
+            y: 124px + i * 58px; height: 58px; width: parent.width;
+            background: rt.pressed ? #256be0 : #ffffff;
+            Icon { x: 14px; d: Icons.location-f; size: 20px; tint: rt.pressed ? #ffffff : #256be0; }
+            Text { x: 44px; y: 9px; width: parent.width - 58px; text: r.name; color: rt.pressed ? #ffffff : #11151b; font-family: Theme.body; font-size: 15px; font-weight: 700; overflow: elide; }
+            Text { x: 44px; y: 30px; width: parent.width - 58px; text: r.sub; color: rt.pressed ? #dbeaff : #5b6778; font-family: Theme.body; font-size: 12.5px; overflow: elide; }
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            rt := TouchArea { clicked => { Weather.add(i); Weather.adding = false; } }
+        }
+    }
+}

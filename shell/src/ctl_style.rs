@@ -27,6 +27,7 @@ pub fn apply_from(ui: &AppWindow, st: &State) {
     g.set_scheme(c.scheme);
     g.set_icon_shape(c.icon_shape);
     g.set_icon_pack(c.icon_pack);
+    g.set_ui_theme(if crate::style::IS_CLASSIC_2008 { 1 } else { 0 });
 }
 
 fn sync_dark_toggle(ui: &AppWindow, st: &mut State) {
@@ -66,4 +67,27 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     setter!(on_set_scheme, scheme, false);
     setter!(on_set_icon_shape, icon_shape, false);
     setter!(on_set_icon_pack, icon_pack, true);
+    g.on_set_ui_theme(with!(ui, st, |ui, s, v| {
+        let target = if v == 1 { 1 } else { 0 };
+        let cur = if crate::style::IS_CLASSIC_2008 { 1 } else { 0 };
+        if target == cur {
+            return;
+        }
+        let name = if target == 1 { "classic2008" } else { "basic" };
+        let bin = if target == 1 { "/usr/bin/cheip-shell-classic2008" } else { "/usr/bin/cheip-shell-basic" };
+        if s.live && !std::path::Path::new(bin).exists() {
+            crate::controller::toast(&ui, "Selected theme binary is not installed");
+            return;
+        }
+        ui.global::<Style>().set_ui_theme(target);
+        crate::controller::toast(
+            &ui,
+            if target == 1 { "Switching to Classic 2008…" } else { "Switching to Cheip OS Basic…" },
+        );
+        if s.live {
+            std::thread::spawn(move || {
+                crate::system::helper(&["set-theme", name]);
+            });
+        }
+    }));
 }

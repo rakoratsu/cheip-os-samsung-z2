@@ -1,0 +1,670 @@
+import { Theme } from "theme.slint";
+import { Clock, Sys, AlarmRow, CityRow, LapRow } from "data.slint";
+import { Icon, Icons, StatusBar, RoundButton, PillButton, Switch, Fab, NavBar, Field, AppGear, PinstripeBg, IosNavBar, IosNavBtn } from "components.slint";
+
+// Progress arc starting from 12 o'clock clockwise. Viewbox 0..100.
+component Arc inherits Path {
+    in property <float> progress;
+    in property <float> r: 44;
+    property <float> p: clamp(root.progress, 0.0001, 0.9999);
+    property <angle> a: root.p * 360deg;
+    viewbox-width: 100; viewbox-height: 100;
+    fill: transparent;
+    stroke-line-cap: round;
+    commands: "M 50 " + (50 - root.r) + " A " + root.r + " " + root.r + " 0 " + (root.p > 0.5 ? "1" : "0") + " 1 " + (50 + root.r * sin(root.a)) + " " + (50 - root.r * cos(root.a));
+}
+
+// ---------- Alarms (Classic 2008 Grouped White Card + Blue ON|OFF Switch) ----------
+component AlarmCard inherits Rectangle {
+    in property <AlarmRow> alarm;
+    property <bool> open: false;
+    height: root.open ? 168px : 104px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.ios-card-border;
+    background: #ffffff;
+    animate height { duration: 280ms; easing: ease-out; }
+    clip: true;
+    TouchArea { clicked => { root.open = !root.open; } }
+    Text {
+        x: 16px; y: 10px;
+        text: root.alarm.time;
+        color: root.alarm.on ? #11151b : #8892a0;
+        font-family: Theme.display; font-weight: 700; font-size: 42px;
+        animate color { duration: 180ms; }
+    }
+    Text {
+        x: 16px; y: 60px; width: parent.width - 104px; overflow: elide;
+        text: (root.alarm.label != "" ? root.alarm.label + " · " : "") + (root.alarm.on ? root.alarm.next : root.alarm.days);
+        color: #5a6575; font-family: Theme.body; font-size: 13px; font-weight: 500;
+    }
+    Switch {
+        x: parent.width - 74px; y: 36px; on: root.alarm.on;
+        toggled(v) => { Clock.alarm-toggle(root.alarm.id, v); }
+    }
+    // Hairline divider when expanded
+    if root.open: Rectangle { x: 14px; y: 102px; width: parent.width - 28px; height: 1px; background: #e1e5eb; }
+    // Repeat days + delete
+    HorizontalLayout {
+        x: 14px; y: 114px; width: parent.width - 28px; height: 40px; spacing: 5px;
+        for d[i] in ["M", "T", "W", "T", "F", "S", "S"]: Rectangle {
+            property <bool> sel: mod(floor(root.alarm.mask / pow(2, i)), 2) == 1;
+            width: 34px; height: 34px; border-radius: 6px;
+            border-width: 1px;
+            border-color: sel ? #18428c : #b6bec9;
+            background: sel
+                ? @linear-gradient(180deg, #5e9cf7 0%, #2a6ee0 49%, #1e5ec9 50%, #296cd9 100%)
+                : @linear-gradient(180deg, #f8f9fb 0%, #e1e5ec 100%);
+            Text { text: d; color: sel ? #ffffff : #26303d; font-family: Theme.body; font-size: 13px; font-weight: 700; }
+            TouchArea { clicked => { Clock.alarm-day(root.alarm.id, i); } }
+        }
+        Rectangle { }
+        Rectangle {
+            width: 36px; height: 34px; border-radius: 6px;
+            border-width: 1px; border-color: #962222;
+            background: dta.pressed ? @linear-gradient(180deg, #9c1a1a 0%, #c92626 100%) : @linear-gradient(180deg, #ea5a5a 0%, #d42b2b 49%, #bd1c1c 50%, #cc2424 100%);
+            Icon { d: Icons.trash; size: 18px; tint: #ffffff; }
+            dta := TouchArea { clicked => { Clock.alarm-delete(root.alarm.id); } }
+        }
+    }
+}
+
+// Classic 2008 metallic framed TimePicker (API preserved for Clock, Calendar & Setup)
+export component TimePicker inherits Rectangle {
+    in-out property <int> hour: 7;
+    in-out property <int> minute: 0;
+    in-out property <bool> picking-min: false;
+    in property <bool> show-buttons: true;
+    callback done();
+    callback cancel();
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: #5b6675;
+    background: #eef1f5;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: #00000077;
+    clip: true;
+    property <bool> land: root.width > root.height * 1.15;
+    property <length> dial: root.land ? min(root.height - 32px, 250px, root.width - 250px) : min(root.width - 48px, 248px);
+    property <length> left-w: root.land ? root.width - root.dial - 32px : root.width;
+
+    // Glossy steel header strip
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: 36px;
+        background: @linear-gradient(180deg, #8aa0bc 0%, #607898 49%, #516a8c 50%, #5b7597 100%);
+        Text {
+            x: 16px; height: parent.height; vertical-alignment: center;
+            text: "Set Time"; color: #ffffff; font-family: Theme.display; font-size: 15px; font-weight: 700;
+        }
+    }
+    HorizontalLayout {
+        x: 0; width: root.left-w;
+        y: root.land ? (root.height - 70px) / 2 : 46px; height: 70px; alignment: center; spacing: 8px;
+        for f[i] in [root.hour, root.minute]: Rectangle {
+            property <bool> sel: (i == 1) == root.picking-min;
+            width: 96px; border-radius: 8px;
+            border-width: 1px;
+            border-color: sel ? #1c4c9c : #aeb6c2;
+            background: sel
+                ? @linear-gradient(180deg, #5e9cf7 0%, #2a6ee0 49%, #1f5fc9 50%, #296cd9 100%)
+                : @linear-gradient(180deg, #ffffff 0%, #e4e8ee 100%);
+            Text {
+                text: (f < 10 ? "0" : "") + f;
+                color: sel ? #ffffff : #1b222c;
+                font-family: Theme.display; font-size: 46px; font-weight: 700;
+            }
+            TouchArea { clicked => { root.picking-min = i == 1; } }
+        }
+    }
+    dial := Rectangle {
+        x: root.land ? root.width - root.dial - 16px : (root.width - root.dial) / 2;
+        y: root.land ? 42px + (root.height - 42px - root.dial) / 2 : 128px; width: root.dial; height: root.dial;
+        border-radius: root.dial / 2;
+        border-width: 3px; border-color: #9ba5b3;
+        background: #ffffff;
+        property <length> c: root.dial / 2;
+        property <float> sel-pos: root.picking-min ? root.minute / 5 : mod(root.hour, 12);
+        property <bool> inner: !root.picking-min && (root.hour == 0 || root.hour > 12);
+        property <length> rr: self.inner ? root.dial * 0.25 : root.dial * 0.38;
+        Path {
+            width: root.dial; height: root.dial;
+            viewbox-width: root.dial / 1px; viewbox-height: root.dial / 1px;
+            stroke: #256be0; stroke-width: 2.5px;
+            commands: "M " + dial.c / 1px + " " + dial.c / 1px + " L " + (dial.c + dial.rr * sin(dial.sel-pos * 30deg)) / 1px + " " + (dial.c - dial.rr * cos(dial.sel-pos * 30deg)) / 1px;
+        }
+        Rectangle { x: dial.c - 4px; y: dial.c - 4px; width: 8px; height: 8px; border-radius: 4px; background: #256be0; }
+        Rectangle {
+            x: dial.c + dial.rr * sin(dial.sel-pos * 30deg) - 20px; y: dial.c - dial.rr * cos(dial.sel-pos * 30deg) - 20px;
+            width: 40px; height: 40px; border-radius: 20px;
+            background: @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%);
+            animate x, y { duration: 240ms; easing: ease-out; }
+        }
+        for k[i] in 12: Rectangle {
+            property <int> v: root.picking-min ? i * 5 : (i == 0 ? 12 : i);
+            property <bool> on: root.picking-min ? root.minute == i * 5 : (!dial.inner && mod(root.hour, 12) == i);
+            x: dial.c + root.dial * 0.38 * sin(i * 30deg) - 20px; y: dial.c - root.dial * 0.38 * cos(i * 30deg) - 20px;
+            width: 40px; height: 40px;
+            Text { text: root.picking-min ? ((v < 10 ? "0" : "") + v) : v; color: on ? #ffffff : #1a2028; font-family: Theme.body; font-size: 15px; font-weight: 700; }
+        }
+        if !root.picking-min: Rectangle {
+            for k[i] in 12: Rectangle {
+                property <int> v: i == 0 ? 0 : i + 12;
+                property <bool> on: dial.inner && mod(root.hour, 12) == i;
+                x: dial.c + root.dial * 0.25 * sin(i * 30deg) - 16px; y: dial.c - root.dial * 0.25 * cos(i * 30deg) - 16px;
+                width: 32px; height: 32px;
+                Text { text: v == 0 ? "00" : v; color: on ? #ffffff : #5d6878; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+            }
+        }
+    }
+    TouchArea {
+        x: dial.x; y: dial.y; width: dial.width; height: dial.height;
+        function pick(px: length, py: length) {
+            let dx = px - dial.c;
+            let dy = py - dial.c;
+            let deg = mod(atan2(dx / 1px, -dy / 1px) / 1deg + 360, 360);
+            if (root.picking-min) {
+                root.minute = mod(round(deg / 6), 60);
+            } else {
+                let h = mod(round(deg / 30), 12);
+                let inner = sqrt(dx * dx / 1px / 1px + dy * dy / 1px / 1px) < root.dial / 1px * 0.315;
+                root.hour = inner ? (h == 0 ? 0 : h + 12) : (h == 0 ? 12 : h);
+            }
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) { self.pick(self.mouse-x, self.mouse-y); }
+            if (ev.kind == PointerEventKind.up && !root.picking-min) { root.picking-min = true; }
+        }
+        moved => { self.pick(self.mouse-x, self.mouse-y); }
+    }
+    if root.show-buttons: HorizontalLayout {
+        x: 0; width: root.left-w;
+        y: root.height - 56px; height: 42px; padding-right: 16px; spacing: 10px; alignment: end;
+        PillButton { label: "Cancel"; clicked => { root.cancel(); } }
+        PillButton { label: "Save"; solid: true; clicked => { root.done(); } }
+    }
+}
+
+component AlarmsTab inherits Rectangle {
+    property <bool> picking: false;
+    PinstripeBg { width: parent.width; height: parent.height; }
+    Flickable {
+        y: 0; height: parent.height;
+        content-height: lst.preferred-height + 96px;
+        lst := VerticalLayout {
+            padding-top: 12px;
+            padding-left: 12px; padding-right: root.width > root.height ? 96px : 12px;
+            spacing: 10px; alignment: start;
+            if Clock.alarms.length == 0: Text {
+                height: 200px; text: "No Alarms"; color: #4f5c6e; font-family: Theme.display; font-size: 18px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+            for a in Clock.alarms: AlarmCard { alarm: a; }
+        }
+    }
+    Fab {
+        x: parent.width > parent.height ? parent.width - self.width - 20px : (parent.width - self.width) / 2;
+        y: parent.height - 76px;
+        icon: Icons.plus;
+        label: "Add Alarm";
+        clicked => { root.picking = true; tp.picking-min = false; }
+    }
+    if root.picking: Rectangle {
+        background: #00000088;
+        TouchArea { clicked => { root.picking = false; } }
+    }
+    tp := TimePicker {
+        width: min(parent.width - 28px, parent.width > parent.height ? 600px : 440px);
+        x: (parent.width - self.width) / 2;
+        height: min(454px, parent.height - 20px);
+        y: root.picking ? (parent.height - self.height) / 2 : parent.height + 24px;
+        animate y { duration: 320ms; easing: ease-out; }
+        cancel => { root.picking = false; }
+        done => { root.picking = false; Clock.alarm-add(self.hour, self.minute, ""); }
+    }
+}
+
+// ---------- World Clock (Classic Circular 2008 Analog Dial + Crisp White Table) ----------
+component ClockTab inherits Rectangle {
+    PinstripeBg { width: parent.width; height: parent.height; }
+    property <bool> land: root.width > root.height && root.height < 600px;
+    property <length> fw: root.land ? root.width * 0.42 : root.width;
+    property <length> d: root.land ? min(root.fw - 54px, root.height - 120px, 174px) : min(root.width - 150px, 174px);
+    property <length> fy: root.land ? max(8px, (root.height - root.d - 84px) / 2) : 12px;
+
+    // Iconic 2008 circular analog clock: silver rim, pure white dial, ticks, black hands, red seconds hand
+    face := Rectangle {
+        x: (root.fw - root.d) / 2; y: root.fy; width: root.d; height: root.d;
+        border-radius: root.d / 2;
+        border-width: 4px; border-color: #7c8796;
+        background: @linear-gradient(180deg, #ffffff 0%, #f1f4f8 100%);
+        drop-shadow-blur: 8px; drop-shadow-color: #00000044; drop-shadow-offset-y: 3px;
+        clip: true;
+        // Subtle top glass sheen
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height * 0.45;
+            background: @linear-gradient(180deg, #ffffffaa 0%, #ffffff18 100%);
+        }
+        property <angle> mins: Sys.minutes.to-float() * 6deg;
+        property <angle> hrs: mod(Sys.hours.to-float(), 12) * 30deg + Sys.minutes.to-float() * 0.5deg;
+        property <int> sec: 0;
+        Timer { interval: 1s; running: true; triggered => { face.sec = mod(face.sec + 1, 60); } }
+        property <angle> secs: face.sec * 6deg;
+        property <length> c: root.d / 2;
+        // 12 crisp hour markers
+        for i in 12: Rectangle {
+            property <angle> a: i * 30deg;
+            property <bool> major: mod(i, 3) == 0;
+            x: face.c + sin(self.a) * (root.d * 0.40) - (self.major ? 2px : 1.5px);
+            y: face.c - cos(self.a) * (root.d * 0.40) - (self.major ? 6px : 4px);
+            width: self.major ? 4px : 3px;
+            height: self.major ? 12px : 8px;
+            border-radius: 1.5px;
+            background: self.major ? #11151b : #687382;
+            transform-rotation: self.a;
+        }
+        // Hour hand
+        Path {
+            width: root.d; height: root.d;
+            viewbox-width: root.d / 1px; viewbox-height: root.d / 1px;
+            stroke: #11151b; stroke-width: 5.5px; stroke-line-cap: round;
+            commands: "M " + face.c / 1px + " " + face.c / 1px + " L " + (face.c + root.d * 0.25 * sin(face.hrs)) / 1px + " " + (face.c - root.d * 0.25 * cos(face.hrs)) / 1px;
+        }
+        // Minute hand
+        Path {
+            width: root.d; height: root.d;
+            viewbox-width: root.d / 1px; viewbox-height: root.d / 1px;
+            stroke: #11151b; stroke-width: 3.5px; stroke-line-cap: round;
+            commands: "M " + face.c / 1px + " " + face.c / 1px + " L " + (face.c + root.d * 0.36 * sin(face.mins)) / 1px + " " + (face.c - root.d * 0.36 * cos(face.mins)) / 1px;
+        }
+        // Classic crimson red seconds hand
+        Path {
+            width: root.d; height: root.d;
+            viewbox-width: root.d / 1px; viewbox-height: root.d / 1px;
+            stroke: #d42020; stroke-width: 1.8px; stroke-line-cap: round;
+            commands: "M " + (face.c - root.d * 0.08 * sin(face.secs)) / 1px + " " + (face.c + root.d * 0.08 * cos(face.secs)) / 1px + " L " + (face.c + root.d * 0.39 * sin(face.secs)) / 1px + " " + (face.c - root.d * 0.39 * cos(face.secs)) / 1px;
+        }
+        // Center red cap
+        Rectangle { x: face.c - 4.5px; y: face.c - 4.5px; width: 9px; height: 9px; border-radius: 4.5px; background: #d42020; border-width: 1.5px; border-color: #11151b; }
+    }
+    Text {
+        x: 0; y: root.fy + root.d + 8px; width: root.fw;
+        text: Sys.time; color: #191f28; font-family: Theme.display; font-size: 32px; font-weight: 700; horizontal-alignment: center;
+    }
+    Text {
+        x: 12px; y: root.fy + root.d + 46px; width: root.fw - 24px;
+        text: Sys.date + " · " + Clock.local-city; overflow: elide;
+        color: #465366; font-family: Theme.body; font-size: 13px; font-weight: 600; horizontal-alignment: center;
+        TouchArea { clicked => { Clock.city-mode = 1; Clock.city-search(""); Clock.city-picking = true; } }
+    }
+
+    list := Flickable {
+        x: root.land ? root.fw : 0px; width: root.land ? root.width - root.fw : root.width;
+        y: root.land ? 8px : root.fy + root.d + 74px; height: parent.height - self.y;
+        content-height: cl.preferred-height + 16px;
+        cl := VerticalLayout {
+            padding-left: 12px; padding-right: 12px; spacing: 8px; alignment: start;
+            for c[i] in Clock.cities: card := Rectangle {
+                height: 68px; border-radius: 10px;
+                border-width: 1px; border-color: Theme.ios-card-border;
+                background: #ffffff;
+                property <length> right: c.home ? 16px : 52px;
+                // Day/Night icon badge
+                Rectangle {
+                    x: 12px; y: 18px; width: 32px; height: 32px; border-radius: 16px;
+                    background: c.night ? #1f2b3d : #f7b731;
+                    border-width: 1px; border-color: c.night ? #0e141f : #d18f0a;
+                    Icon { d: c.night ? Icons.moon-f : Icons.sun-f; size: 17px; tint: #ffffff; }
+                }
+                VerticalLayout {
+                    x: 54px; width: card.width - 54px - card.right - 96px; alignment: center; spacing: 1px;
+                    Text { text: c.city; overflow: elide; color: #11151b; font-family: Theme.body; font-size: 16px; font-weight: 700; }
+                    Text { text: c.diff; overflow: elide; color: #5b6778; font-family: Theme.body; font-size: 12px; }
+                }
+                Text {
+                    x: parent.width - self.width - parent.right; height: parent.height; vertical-alignment: center;
+                    text: c.time; color: #11151b; font-family: Theme.display; font-size: 26px; font-weight: 700;
+                }
+                if !c.home: Rectangle {
+                    x: parent.width - 42px; y: 17px; width: 32px; height: 32px; border-radius: 16px;
+                    background: rm.pressed ? #c82222 : #dc3333;
+                    Icon { d: Icons.close; size: 16px; tint: #ffffff; }
+                    rm := TouchArea { clicked => { Clock.city-remove(c.city); } }
+                }
+            }
+            Rectangle {
+                height: 44px; border-radius: 10px;
+                border-width: 1px; border-color: Theme.ios-card-border;
+                background: ad.pressed ? #dfe6f0 : #ffffff;
+                HorizontalLayout {
+                    alignment: center; spacing: 8px;
+                    Icon { d: Icons.plus; size: 19px; tint: #256be0; y: 12.5px; }
+                    Text { text: "Add City"; color: #256be0; font-family: Theme.body; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                }
+                ad := TouchArea { clicked => { Clock.city-add(); } }
+            }
+        }
+    }
+}
+
+// ---------- Timer (Classic 2008 Beveled Metallic Keys + Glossy Emerald Start Button) ----------
+component Key inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> tonal;
+    callback hit();
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ta.pressed ? #1a4796 : (root.tonal ? #697382 : #8d97a6);
+    background: ta.pressed
+        ? @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%)
+        : root.tonal
+            ? @linear-gradient(180deg, #c2cad4 0%, #9fa9b8 100%)
+            : @linear-gradient(180deg, #ffffff 0%, #e4e8ee 100%);
+    if root.glyph == "": Text { text: root.label; color: ta.pressed ? #ffffff : #1a2028; font-family: Theme.display; font-size: 26px; font-weight: 700; }
+    if root.glyph != "": Icon { d: root.glyph; size: 22px; tint: ta.pressed ? #ffffff : #1a2028; }
+    ta := TouchArea { clicked => { root.hit(); } }
+}
+
+component TimerTab inherits Rectangle {
+    PinstripeBg { width: parent.width; height: parent.height; }
+    property <bool> land: root.width > root.height * 1.15;
+    property <length> half: root.land ? root.width / 2 : root.width;
+    property <length> ring: root.land ? min(root.height - 24px, root.half - 32px, 260px) : min(root.width - 72px, 256px);
+
+    if Clock.timer-state == 0: Rectangle {
+        // Metallic recessed LCD readout box
+        Rectangle {
+            x: 16px; y: root.land ? (root.height - 76px) / 2 - (Clock.timer-input != "" ? 36px : 0px) : 16px;
+            width: root.half - 32px; height: 74px; border-radius: 10px;
+            border-width: 1px; border-color: #7c8796;
+            background: @linear-gradient(180deg, #e2e8f0 0%, #ffffff 35%, #f5f7fa 100%);
+            HorizontalLayout {
+                alignment: center; spacing: 8px;
+                for part[i] in ["h", "m", "s"]: HorizontalLayout {
+                    spacing: 2px;
+                    Text {
+                        property <int> v: i == 0 ? floor(Clock.timer-input.to-float() / 10000) : (i == 1 ? mod(floor(Clock.timer-input.to-float() / 100), 100) : mod(Clock.timer-input.to-float(), 100));
+                        text: (v < 10 ? "0" : "") + v;
+                        color: Clock.timer-input == "" ? #7a8594 : #11151b;
+                        font-family: Theme.display; font-size: 48px; font-weight: 700; vertical-alignment: center;
+                    }
+                    Text { text: part; color: #5b6778; font-family: Theme.body; font-size: 16px; font-weight: 700; vertical-alignment: bottom; height: 54px; }
+                }
+            }
+        }
+        GridLayout {
+            x: root.land ? root.half + 8px : 24px; y: root.land ? 10px : 104px;
+            width: root.land ? root.half - 28px : parent.width - 48px;
+            height: root.land ? root.height - 20px : min(parent.height - 200px, 290px);
+            spacing: 8px;
+            Row { Key { label: "1"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "1"; } } } Key { label: "2"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "2"; } } } Key { label: "3"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "3"; } } } }
+            Row { Key { label: "4"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "4"; } } } Key { label: "5"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "5"; } } } Key { label: "6"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "6"; } } } }
+            Row { Key { label: "7"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "7"; } } } Key { label: "8"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "8"; } } } Key { label: "9"; hit => { if (Clock.timer-input.character-count < 6) { Clock.timer-input += "9"; } } } }
+            Row { Key { label: "00"; hit => { if (Clock.timer-input != "" && Clock.timer-input.character-count < 5) { Clock.timer-input += "00"; } } } Key { label: "0"; hit => { if (Clock.timer-input != "" && Clock.timer-input.character-count < 6) { Clock.timer-input += "0"; } } } Key { glyph: Icons.backspace; tonal: true; hit => { Clock.timer-input = ""; } } }
+        }
+        // Iconic 2008 Glossy Green Start Button
+        if Clock.timer-input != "": Rectangle {
+            x: root.land ? 24px : 24px;
+            y: root.land ? root.height / 2 + 24px : parent.height - 74px;
+            width: root.half - 48px; height: 52px; border-radius: 10px;
+            border-width: 1px; border-color: #1c6b0c;
+            background: sta.pressed
+                ? @linear-gradient(180deg, #2b8f16 0%, #44b828 100%)
+                : @linear-gradient(180deg, #7be053 0%, #44ba20 49%, #2ea30d 50%, #3bb818 100%);
+            Text { text: "Start"; color: #ffffff; font-family: Theme.display; font-size: 20px; font-weight: 700; }
+            sta := TouchArea { clicked => { Clock.timer-start(); } }
+        }
+    }
+
+    // Running Timer
+    if Clock.timer-state > 0: Rectangle {
+        Rectangle {
+            x: (root.half - root.ring) / 2; y: root.land ? (root.height - root.ring) / 2 : 24px;
+            width: root.ring; height: root.ring;
+            Rectangle {
+                border-radius: root.ring / 2;
+                border-width: 12px; border-color: #cfd6e0;
+                background: #ffffff;
+            }
+            Arc {
+                width: root.ring; height: root.ring; r: 45;
+                progress: Clock.timer-progress;
+                stroke: Clock.timer-state == 3 ? #d42222 : #256be0; stroke-width: 12px;
+            }
+            Text {
+                text: Clock.timer-label; color: Clock.timer-state == 3 ? #d42222 : #11151b;
+                font-family: Theme.display; font-size: 50px; font-weight: 700;
+                opacity: Clock.timer-state == 2 ? (mod(animation-tick() / 1ms, 1000) < 500 ? 1 : 0.4) : 1;
+            }
+            PillButton { x: (parent.width - self.width) / 2; y: parent.height * 0.68; label: "+1:00"; active: true; clicked => { Clock.timer-plus(); } }
+        }
+        HorizontalLayout {
+            x: root.land ? root.half + 12px : 20px; width: root.half - (root.land ? 24px : 40px);
+            y: root.land ? (root.height - 54px) / 2 : parent.height - 84px; height: 54px; spacing: 14px;
+            // Cancel (Brushed metallic silver)
+            Rectangle {
+                horizontal-stretch: 1; border-radius: 10px; border-width: 1px; border-color: #7c8796;
+                background: rta.pressed
+                    ? @linear-gradient(180deg, #b8c1cd 0%, #d8dee6 100%)
+                    : @linear-gradient(180deg, #ffffff 0%, #e0e5ec 49%, #cfd6e0 50%, #dce1e8 100%);
+                Text { text: "Cancel"; color: #1a2028; font-family: Theme.display; font-size: 18px; font-weight: 700; }
+                rta := TouchArea { clicked => { Clock.timer-reset(); } }
+            }
+            // Pause (Red) / Resume (Green)
+            Rectangle {
+                horizontal-stretch: 1; border-radius: 10px; border-width: 1px;
+                border-color: Clock.timer-state == 1 ? #7c1414 : #1c6b0c;
+                background: Clock.timer-state == 1
+                    ? (pta.pressed ? @linear-gradient(180deg, #9c1a1a 0%, #c92626 100%) : @linear-gradient(180deg, #f26161 0%, #d42b2b 49%, #bd1c1c 50%, #cc2424 100%))
+                    : (pta.pressed ? @linear-gradient(180deg, #2b8f16 0%, #44b828 100%) : @linear-gradient(180deg, #7be053 0%, #44ba20 49%, #2ea30d 50%, #3bb818 100%));
+                Text { text: Clock.timer-state == 1 ? "Pause" : Clock.timer-state == 2 ? "Resume" : "Done"; color: #ffffff; font-family: Theme.display; font-size: 18px; font-weight: 700; }
+                pta := TouchArea { clicked => { if (Clock.timer-state == 1) { Clock.timer-pause(); } else if (Clock.timer-state == 2) { Clock.timer-resume(); } else { Clock.timer-reset(); } } }
+            }
+        }
+    }
+}
+
+// ---------- Stopwatch (Iconic 2008 Brushed-Silver LCD Header + Green Start / Red Stop + White Lap Table) ----------
+component StopwatchTab inherits Rectangle {
+    background: #ffffff;
+    property <bool> land: root.width > root.height * 1.15;
+    property <length> top-h: root.land ? 112px : 148px;
+
+    // Classic 2008 brushed-aluminum readout deck
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: root.top-h;
+        background: @linear-gradient(180deg, #eef2f6 0%, #d7dde5 48%, #c7cfd9 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #9aa4b2; }
+        Text {
+            x: 16px; y: 0; width: parent.width - 32px; height: parent.height;
+            text: Clock.sw-label;
+            color: #11151b; font-family: Theme.display; font-size: root.land ? 52px : 62px; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+
+    // Glossy green Start / red Stop + metallic Lap / Reset strip
+    Rectangle {
+        x: 0; y: root.top-h; width: parent.width; height: 74px;
+        background: @linear-gradient(180deg, #c7cfd9 0%, #aeb8c4 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #8994a3; }
+        HorizontalLayout {
+            x: 16px; y: 11px; width: parent.width - 32px; height: 52px; spacing: 14px;
+            // Start (Green) / Stop (Red)
+            Rectangle {
+                horizontal-stretch: 1; border-radius: 10px; border-width: 1px;
+                border-color: Clock.sw-running ? #7c1414 : #1c6b0c;
+                background: Clock.sw-running
+                    ? (b.pressed ? @linear-gradient(180deg, #9c1a1a 0%, #c92626 100%) : @linear-gradient(180deg, #f26161 0%, #d42b2b 49%, #bd1c1c 50%, #cc2424 100%))
+                    : (b.pressed ? @linear-gradient(180deg, #2b8f16 0%, #44b828 100%) : @linear-gradient(180deg, #7be053 0%, #44ba20 49%, #2ea30d 50%, #3bb818 100%));
+                Text { text: Clock.sw-running ? "Stop" : "Start"; color: #ffffff; font-family: Theme.display; font-size: 19px; font-weight: 700; }
+                b := TouchArea { clicked => { Clock.sw-toggle(); } }
+            }
+            // Lap / Reset (Metallic silver)
+            Rectangle {
+                horizontal-stretch: 1; border-radius: 10px; border-width: 1px; border-color: #7a8594;
+                background: a.pressed
+                    ? @linear-gradient(180deg, #b8c1cd 0%, #d8dee6 100%)
+                    : @linear-gradient(180deg, #ffffff 0%, #e0e5ec 49%, #cfd6e0 50%, #dce1e8 100%);
+                Text { text: Clock.sw-running ? "Lap" : "Reset"; color: #1a2028; font-family: Theme.display; font-size: 19px; font-weight: 700; }
+                a := TouchArea { clicked => { if (Clock.sw-running) { Clock.sw-lap(); } else { Clock.sw-reset(); } } }
+            }
+        }
+    }
+
+    // Crisp white ruled Lap table
+    Flickable {
+        x: 0; y: root.top-h + 74px; width: parent.width; height: parent.height - self.y;
+        content-height: laps.preferred-height + 16px;
+        laps := VerticalLayout {
+            alignment: start;
+            for l in Clock.laps: Rectangle {
+                height: 44px; background: #ffffff;
+                Text { x: 18px; height: parent.height; vertical-alignment: center; text: "Lap " + l.n; color: #5b6778; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+                Text { x: 96px; height: parent.height; vertical-alignment: center; text: l.lap; color: #11151b; font-family: Theme.display; font-size: 17px; font-weight: 700; }
+                Text { x: parent.width - self.width - 18px; height: parent.height; vertical-alignment: center; text: l.total; color: #4f5c6e; font-family: Theme.body; font-size: 15px; }
+                Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            }
+        }
+    }
+}
+
+// ---------- City Picker (Glossy Black Bar + Crisp White Table) ----------
+export component CityPicker inherits Rectangle {
+    background: #ffffff;
+    TouchArea { }
+    StatusBar { y: 0; width: parent.width; }
+    IosNavBar {
+        y: 28px; width: parent.width; style: 1;
+        title: Clock.city-mode >= 1 ? "Time Zone" : "World Clock";
+        back: true; back-label: "Cancel";
+        go-back => { Clock.city-picking = false; }
+    }
+    // Silver search strip
+    Rectangle {
+        x: 0; y: 72px; width: parent.width; height: 52px;
+        background: @linear-gradient(180deg, #dde2e8 0%, #bfc7d1 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #8f99a8; }
+        q := Field {
+            x: 10px; y: 6px; width: parent.width - 20px; height: 40px;
+            placeholder: Clock.city-mode >= 1 ? "Search a city or zone" : "Search cities";
+            changed text => { Clock.city-search(self.text); }
+        }
+    }
+    Flickable {
+        x: 0; y: 124px; width: parent.width; height: parent.height - 124px;
+        content-height: ol.preferred-height + 24px;
+        ol := VerticalLayout {
+            alignment: start;
+            for c[i] in Clock.city-options: Rectangle {
+                height: 56px;
+                background: ca.pressed ? #256be0 : #ffffff;
+                VerticalLayout {
+                    x: 16px; width: parent.width - 104px; alignment: center; spacing: 1px;
+                    Text { text: c.city; color: ca.pressed ? #ffffff : #11151b; font-family: Theme.body; font-size: 16px; font-weight: 700; overflow: elide; }
+                    Text { text: c.diff; color: ca.pressed ? #dceaff : #5b6778; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                }
+                Text { x: parent.width - self.width - 16px; height: parent.height; vertical-alignment: center; text: c.time; color: ca.pressed ? #ffffff : #11151b; font-family: Theme.display; font-size: 19px; font-weight: 700; }
+                Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+                ca := TouchArea { clicked => { Clock.city-choose(c.city); } }
+            }
+            if Clock.city-options.length == 0: Text {
+                height: 120px; text: "No city with that name"; color: #5b6778;
+                font-family: Theme.body; font-size: 15px; horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component ClockApp inherits Rectangle {
+    background: #14161a;
+    property <bool> land: root.width > root.height;
+    property <length> cx: root.land ? 80px : 0px;
+    property <length> top: 72px;
+    StatusBar { y: 0; width: parent.width; }
+    IosNavBar {
+        x: root.cx; y: 28px; width: parent.width - root.cx; style: 1;
+        title: Clock.tab == 0 ? "Alarm" : Clock.tab == 1 ? "World Clock" : Clock.tab == 2 ? "Timer" : "Stopwatch";
+        AppGear { x: parent.width - 42px; y: 7px; app: "clock"; tint: #ffffff; }
+    }
+    Rectangle {
+        x: root.cx; width: parent.width - root.cx;
+        y: root.top; height: parent.height - root.top - (root.land ? 0px : 54px);
+        clip: true;
+        if Clock.tab == 0: AlarmsTab { }
+        if Clock.tab == 1: ClockTab { }
+        if Clock.tab == 2: TimerTab { }
+        if Clock.tab == 3: StopwatchTab { }
+    }
+    if Clock.city-picking && Clock.city-mode != 2: CityPicker { }
+    NavBar {
+        visible: !Clock.city-picking;
+        rail: root.land;
+        x: 0;
+        y: root.land ? 28px : parent.height - 54px;
+        height: root.land ? parent.height - 28px : 54px;
+        width: root.land ? 80px : parent.width;
+        selected <=> Clock.tab;
+        items: [
+            { label: "Alarm", icon: Icons.alarm, icon-f: Icons.alarm-f },
+            { label: "World Clock", icon: Icons.clock, icon-f: Icons.clock-f },
+            { label: "Timer", icon: Icons.hourglass, icon-f: Icons.hourglass-f },
+            { label: "Stopwatch", icon: Icons.timer, icon-f: Icons.timer-f },
+        ];
+    }
+}
+
+// ---------- Ringing Alarm / Timer (Classic Dark Glossy 2008 Alert Screen) ----------
+export component AlarmOverlay inherits Rectangle {
+    background: #101318;
+    property <bool> land: root.width > root.height && root.height < 600px;
+    property <length> lw: root.land ? root.width * 0.5 : root.width;
+    property <length> rx: root.land ? root.lw : 0px;
+    property <length> rw: root.width - root.rx;
+    property <float> pulse: Clock.ringing ? mod(animation-tick() / 1ms, 1400) / 1400 : 0;
+
+    // Dark pinstripe texture
+    for i in 44: Rectangle { x: i * 12px; y: 0; width: 5px; height: parent.height; background: #161a21; }
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // Glossy translucent black top banner
+    Rectangle {
+        x: 0; y: 28px; width: root.lw; height: root.land ? root.height - 28px : 176px;
+        background: @linear-gradient(180deg, #2d3138e0 0%, #14171ce8 50%, #090b0ef0 51%, #12151ae8 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #ffffff30; }
+        Icon { x: (parent.width - 34px) / 2; y: root.land ? (parent.height - 160px) / 2 : 16px; d: Clock.ring-kind == "timer" ? Icons.hourglass-f : Icons.alarm-f; size: 34px; tint: #4db8ff; }
+        Text { x: 16px; y: root.land ? (parent.height - 160px) / 2 + 40px : 56px; width: parent.width - 32px; text: Clock.ring-label; color: #c8d2df; font-family: Theme.body; font-size: 16px; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+        Text { x: 0; y: root.land ? (parent.height - 160px) / 2 + 68px : 82px; width: parent.width; text: Clock.ring-time; color: #ffffff; font-family: Theme.display; font-size: root.land ? 72px : 78px; font-weight: 300; horizontal-alignment: center; }
+    }
+
+    // Pulsing subtle beacon
+    Rectangle {
+        x: root.rx + (root.rw - 120px) / 2; y: root.land ? 60px : 264px;
+        width: 120px; height: 120px; border-radius: 60px;
+        border-width: 3px; border-color: #ef4444.with-alpha(0.8 * (1 - root.pulse));
+        transform-scale: 0.7 + 0.7 * root.pulse;
+    }
+
+    // Glossy Crimson Stop + Metallic Silver Snooze buttons
+    Rectangle {
+        x: root.rx + 28px; y: root.height - 178px; width: root.rw - 56px; height: 60px; border-radius: 12px;
+        border-width: 1px; border-color: #6b0f0f;
+        background: st.pressed
+            ? @linear-gradient(180deg, #9c1a1a 0%, #c92626 100%)
+            : @linear-gradient(180deg, #f26161 0%, #d42b2b 49%, #bd1c1c 50%, #cc2424 100%);
+        Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 1px; background: #ffffff55; }
+        Text { text: "Stop"; color: #ffffff; font-family: Theme.display; font-size: 22px; font-weight: 700; }
+        st := TouchArea { clicked => { Clock.ring-stop(); } }
+    }
+    Rectangle {
+        x: root.rx + 28px; y: root.height - 102px; width: root.rw - 56px; height: 54px; border-radius: 12px;
+        border-width: 1px; border-color: #48505c;
+        background: sn.pressed
+            ? @linear-gradient(180deg, #2b3038 0%, #3d434e 100%)
+            : @linear-gradient(180deg, #626a75 0%, #3b4048 49%, #2c3037 50%, #373c44 100%);
+        Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 1px; background: #ffffff44; }
+        Text { text: Clock.ring-kind == "timer" ? "+1:00" : "Snooze"; color: #ffffff; font-family: Theme.display; font-size: 19px; font-weight: 700; }
+        sn := TouchArea { clicked => { Clock.ring-snooze(); } }
+    }
+}

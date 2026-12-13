@@ -1,0 +1,113 @@
+// Iconic 2008 iPhone OS 2 Skeuomorphic Calculator:
+// Brushed dark graphite body, backlit sage-yellow LCD display, 3D beveled charcoal/silver/orange keys.
+import { Theme } from "theme.slint";
+import { Calc, Shell } from "data.slint";
+import { StatusBar, AppGear } from "components.slint";
+
+component CKey inherits Rectangle {
+    in property <string> label;
+    in property <int> kind; // 0=number, 1=operator, 2=function, 3=equals
+    background: transparent;
+
+    // 3D drop bevel plate
+    Rectangle {
+        x: 0; y: 2px; width: parent.width; height: parent.height;
+        border-radius: 8px;
+        background: #08090a;
+    }
+    // Glossy 3D key cap
+    Rectangle {
+        x: 0; y: ta.pressed ? 1px : 0px; width: parent.width; height: parent.height;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.kind == 3 ? #8c3f04
+            : root.kind == 1 ? #783a08
+            : root.kind == 2 ? #3b3e45
+            : #1b1d22;
+        background: ta.pressed
+            ? (root.kind == 3 ? @linear-gradient(180deg, #b85404 0%, #e67b14 100%)
+                : root.kind == 1 ? @linear-gradient(180deg, #944808 0%, #c76b14 100%)
+                : root.kind == 2 ? @linear-gradient(180deg, #4b5059 0%, #6c727d 100%)
+                : @linear-gradient(180deg, #1b1d22 0%, #373b42 100%))
+            : (root.kind == 3 ? @linear-gradient(180deg, #ffae42 0%, #ed7c0e 49%, #d96904 50%, #f0881a 100%)
+                : root.kind == 1 ? @linear-gradient(180deg, #e89935 0%, #c46d12 49%, #b05c09 50%, #cc7618 100%)
+                : root.kind == 2 ? @linear-gradient(180deg, #989ea8 0%, #6d737d 49%, #5c626b 50%, #757b85 100%)
+                : @linear-gradient(180deg, #5c6069 0%, #33363d 49%, #25282e 50%, #373b42 100%));
+        // Upper gloss bevel highlight
+        Rectangle { x: 2px; y: 1px; width: parent.width - 4px; height: 1px; background: #ffffff55; }
+        Text {
+            text: root.label;
+            color: #ffffff;
+            font-family: Theme.display; font-weight: 700;
+            font-size: min(root.kind == 0 ? 28px : 24px, root.height * 0.56);
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { Calc.key(root.label); }
+    }
+}
+
+export component CalculatorApp inherits Rectangle {
+    background: @linear-gradient(180deg, #2b2e33 0%, #191b1f 55%, #0e1013 100%);
+    property <length> gap: root.land ? 7px : 9px;
+    property <bool> land: root.width > root.height;
+    property <length> disp-w: root.land ? (root.width - 32px) * 0.42 : root.width - 24px;
+    property <length> keys-x: root.land ? 16px + root.disp-w + 14px : 12px;
+    property <length> keys-w: root.land ? root.width - root.keys-x - 16px : root.width - 24px;
+    property <length> key-w: min(104px, (root.keys-w - 3 * root.gap) / 4);
+    property <length> key-h: min(80px, root.land ? (root.height - 44px - 16px - 4 * root.gap) / 5 : min(root.key-w * 0.84, (root.height - 196px) / 5));
+    property <length> keys-x0: root.keys-x + (root.keys-w - 4 * root.key-w - 3 * root.gap) / 2;
+    property <length> pad-top: root.land ? 44px + max(0px, (root.height - 60px - 5 * root.key-h - 4 * root.gap) / 2) : root.height - 5 * root.key-h - 4 * root.gap - 18px;
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // Classic 2008 Backlit Pale Sage-Yellow LCD Display inside Recessed Chrome Bezel
+    Rectangle {
+        x: 12px; y: 38px;
+        width: root.disp-w;
+        height: root.land ? root.height - 52px : root.pad-top - 52px;
+        border-radius: 10px;
+        border-width: 2px; border-color: #4b5059;
+        background: @linear-gradient(180deg, #b8c79b 0%, #dbe6c1 14%, #e5efd0 62%, #d2dfb5 100%);
+        clip: true;
+
+        // Inner top recessed glass shadow
+        Rectangle { x: 0; y: 0; width: parent.width; height: 4px; background: #00000024; }
+        // Subtle diagonal LCD reflection sheen
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height * 0.42;
+            background: @linear-gradient(180deg, #ffffff44 0%, #ffffff08 100%);
+        }
+        AppGear { x: 6px; y: 6px; app: "calculator"; tint: #4d593e; }
+
+        Text {
+            x: 14px; y: parent.height - 96px; width: parent.width - 28px; height: 58px;
+            text: Calc.expr != "" ? Calc.expr : "0";
+            color: #161d10; font-family: Theme.display; font-weight: 700;
+            font-size: Calc.expr.character-count > 14 ? 26px : Calc.expr.character-count > 9 ? 36px : 48px;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+        }
+        Text {
+            x: 14px; y: parent.height - 38px; width: parent.width - 28px; height: 28px;
+            text: Calc.result;
+            color: Calc.result == "Error" ? #b81a1a : #445236;
+            font-family: Theme.display; font-weight: 600; font-size: 22px;
+            horizontal-alignment: right; vertical-alignment: center; overflow: elide;
+        }
+    }
+
+    for k[i] in [
+        {l: "AC", t: 2}, {l: "⌫", t: 2}, {l: "%", t: 2}, {l: "÷", t: 1},
+        {l: "7", t: 0}, {l: "8", t: 0}, {l: "9", t: 0}, {l: "×", t: 1},
+        {l: "4", t: 0}, {l: "5", t: 0}, {l: "6", t: 0}, {l: "−", t: 1},
+        {l: "1", t: 0}, {l: "2", t: 0}, {l: "3", t: 0}, {l: "+", t: 1},
+        {l: "±", t: 0}, {l: "0", t: 0}, {l: ".", t: 0}, {l: "=", t: 3}
+    ]: CKey {
+        x: root.keys-x0 + mod(i, 4) * (root.key-w + root.gap);
+        y: root.pad-top + floor(i / 4) * (root.key-h + root.gap);
+        width: root.key-w; height: root.key-h;
+        label: k.l; kind: k.t;
+    }
+}

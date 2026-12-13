@@ -234,7 +234,7 @@ mod native_impl {
         let storage_info = files::disk_usage(root)
             .map(|(used, total)| {
                 format!(
-                    "{} bebas dari {}",
+                    "{} free of {}",
                     files::human_size(total.saturating_sub(used)),
                     files::human_size(total)
                 )
@@ -270,7 +270,7 @@ mod native_impl {
         if !rel.is_empty() {
             let parent = rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
             rows.push_str(&format!(
-                "<a class='row dir' href='/?dir={}'><span class='ic'>↩️</span><span class='nm'>.. (Kembali)</span><span class='sz'>Folder</span></a>",
+                "<a class='row dir' href='/?dir={}'><span class='ic'>↩️</span><span class='nm'>.. (Back)</span><span class='sz'>Folder</span></a>",
                 url_encode(parent)
             ));
         }
@@ -298,13 +298,13 @@ mod native_impl {
             let enc = url_encode(crel);
             let esc = html_escape(name);
             rows.push_str(&format!(
-                "<div class='row'><a class='main' href='/dl?path={enc}' target='_blank'><span class='ic'>{ic}</span><span class='nm'>{esc}</span><span class='sz'>{}</span></a><a class='act' href='/dl?path={enc}&dl=1' title='Unduh'>⬇</a><button class='act del' onclick=\"delFile('{enc}','{}')\" title='Hapus'>🗑</button></div>",
+                "<div class='row'><a class='main' href='/dl?path={enc}' target='_blank'><span class='ic'>{ic}</span><span class='nm'>{esc}</span><span class='sz'>{}</span></a><a class='act' href='/dl?path={enc}&dl=1' title='Download'>⬇</a><button class='act del' onclick=\"delFile('{enc}','{}')\" title='Delete'>🗑</button></div>",
                 files::human_size(*sz),
                 esc.replace('\'', "")
             ));
         }
         if dirs.is_empty() && regs.is_empty() {
-            rows.push_str("<div class='empty'>Folder ini masih kosong. Tarik atau pilih file di atas untuk mengunggah!</div>");
+            rows.push_str("<div class='empty'>This folder is empty. Drag and drop or select files above to upload.</div>");
         }
 
         let cur_label = if rel.is_empty() {
@@ -316,8 +316,8 @@ mod native_impl {
 
         format!(
             r#"<!doctype html>
-<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Cheip Drop · Samsung Z2</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cheip Wi-Fi Drop</title>
 <style>
 :root{{--bg:#0e1116;--card:#171c24;--line:#273040;--txt:#f2f5fa;--mut:#9aa5b6;--acc:#3b82f6;--ok:#22c55e;--err:#ef4444}}
 *{{box-sizing:border-box}}body{{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt);padding:16px}}
@@ -347,20 +347,20 @@ mod native_impl {
 <div class="hdr"><h1>📡 Cheip Wi-Fi Drop</h1><span class="stor">{}</span></div>
 <div class="chips">
   <a class="chip" href="/?dir=">🏠 Home</a>
-  <a class="chip" href="/?dir=Pictures/Camera">📷 Kamera</a>
-  <a class="chip" href="/?dir=Pictures">🖼️ Foto</a>
-  <a class="chip" href="/?dir=Videos">🎬 Video</a>
-  <a class="chip" href="/?dir=Music">🎵 Musik</a>
-  <a class="chip" href="/?dir=Downloads">📥 Unduhan</a>
-  <a class="chip" href="/?dir=Documents">📄 Dokumen</a>
+  <a class="chip" href="/?dir=Pictures/Camera">📷 Camera</a>
+  <a class="chip" href="/?dir=Pictures">🖼️ Photos</a>
+  <a class="chip" href="/?dir=Videos">🎬 Videos</a>
+  <a class="chip" href="/?dir=Music">🎵 Music</a>
+  <a class="chip" href="/?dir=Downloads">📥 Downloads</a>
+  <a class="chip" href="/?dir=Documents">📄 Documents</a>
 </div>
 <div class="drop" id="dz">
   <input type="file" id="fi" multiple style="display:none">
-  <button class="btn" onclick="document.getElementById('fi').click()">⬆ Pilih File untuk Kirim ke Z2</button>
-  <div style="margin-top:8px;font-size:12px;color:var(--mut)">atau tarik &amp; lepas file ke kotak ini (tujuan: <b>{}</b>)</div>
+  <button class="btn" onclick="document.getElementById('fi').click()">⬆ Choose Files to Upload</button>
+  <div style="margin-top:8px;font-size:12px;color:var(--mut)">or drag &amp; drop files here (destination: <b>{}</b>)</div>
   <div id="prog"></div>
 </div>
-<div class="pathbar"><span>📂 {}</span><button class="btn2" onclick="mkDir()">+ Folder Baru</button></div>
+<div class="pathbar"><span>📂 {}</span><button class="btn2" onclick="mkDir()">+ New Folder</button></div>
 <div class="list">{rows}</div>
 </div>
 <script>
@@ -371,13 +371,13 @@ async function uploadFiles(files) {{
   let ok = 0;
   for (let i = 0; i < files.length; i++) {{
     const f = files[i];
-    prog.textContent = 'Mengunggah (' + (i+1) + '/' + files.length + '): ' + f.name + '…';
+    prog.textContent = 'Uploading (' + (i+1) + '/' + files.length + '): ' + f.name + '…';
     const r = await fetch('/upload?dir=' + curDir + '&name=' + encodeURIComponent(f.name), {{
       method: 'POST', body: f
     }});
-    if (r.ok) ok++; else prog.textContent = 'Gagal unggah ' + f.name;
+    if (r.ok) ok++; else prog.textContent = 'Upload failed: ' + f.name;
   }}
-  prog.textContent = 'Selesai! ' + ok + ' file terkirim.';
+  prog.textContent = 'Done! ' + ok + ' file(s) uploaded.';
   setTimeout(() => location.reload(), 400);
 }}
 document.getElementById('fi').addEventListener('change', e => uploadFiles(e.target.files));
@@ -386,15 +386,15 @@ dz.addEventListener('dragover', e => {{ e.preventDefault(); dz.classList.add('ov
 dz.addEventListener('dragleave', () => dz.classList.remove('over'));
 dz.addEventListener('drop', e => {{ e.preventDefault(); dz.classList.remove('over'); uploadFiles(e.dataTransfer.files); }});
 async function mkDir() {{
-  const n = prompt('Nama folder baru:');
+  const n = prompt('New folder name:');
   if (!n) return;
   const r = await fetch('/mkdir?dir=' + curDir + '&name=' + encodeURIComponent(n), {{ method: 'POST' }});
-  if (r.ok) location.reload(); else alert('Gagal membuat folder');
+  if (r.ok) location.reload(); else alert('Failed to create folder');
 }}
 async function delFile(p, n) {{
-  if (!confirm('Hapus ' + n + ' dari Samsung Z2?')) return;
+  if (!confirm('Delete ' + n + ' from this device?')) return;
   const r = await fetch('/delete?path=' + p, {{ method: 'POST' }});
-  if (r.ok) location.reload(); else alert('File dilindungi atau gagal dihapus');
+  if (r.ok) location.reload(); else alert('File is protected or could not be deleted');
 }}
 </script></body></html>"#,
             html_escape(&storage_info),
@@ -613,7 +613,7 @@ async function delFile(p, n) {{
             RUNNING.store(false, Ordering::SeqCst);
             let f = ui.global::<Files>();
             f.set_drop_on(false);
-            f.set_drop_note("Port 8080 sedang dipakai".into());
+            f.set_drop_note("Port 8080 is already in use".into());
             return;
         };
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(8080);
@@ -623,7 +623,7 @@ async function delFile(p, n) {{
         let f = ui.global::<Files>();
         f.set_drop_on(true);
         f.set_drop_url(url.clone().into());
-        f.set_drop_note("Buka alamat ini di browser HP/PC (Wi-Fi sama)".into());
+        f.set_drop_note("Open this address in a browser on the same Wi-Fi".into());
         eprintln!("drop: Wi-Fi File Drop started on {url}");
 
         std::thread::spawn(move || {

@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Setup, Calc, Style, Clock, Sys, Shell, Cal, Notes, Cam, Phone, Msg, Web, Files, Settings, ScreenId, AppEntry, NotifItem, ToggleItem, RecentItem, DayCell, EventItem, NoteItem, CallRow, ContactRow, ThreadRow, Bubble, WebBlock, TabRow, LogSection, FileRow, WifiRow, CatRow, AlarmRow, CityRow, LapRow, SRow, Swatch, StoreG, DetoxG, WebG, Audio, Radio, Weather, AppOpts, Pick, SimG, MailG, TubeG, TubeRow, TubeColRow, ChatListRow, ChatMsgRow, WaG, TgG } from "data.slint";
-import { LockScreen, HomeScreen, ControlsPanel, SwitcherScreen } from "screens.slint";
+import { LockScreen, LockAuth, HomeScreen, ControlsPanel, SwitcherScreen } from "screens.slint";
 import { CalendarApp, NotesApp, CameraApp, WlView } from "apps.slint";
 import { PhoneApp, CallOverlay } from "phone.slint";
 import { MessagesApp } from "messages.slint";
@@ -122,6 +122,7 @@ export component AppWindow inherits Window {
     default-font-family: "Google Sans Flex";
 
     property <bool> unlocked: Shell.screen != ScreenId.lock;
+    property <bool> chat-locked: Sys.lock-type != 0 && ((Shell.app-id == "wa" && Sys.lock-wa && !Sys.wa-unlocked) || (Shell.app-id == "tg" && Sys.lock-tg && !Sys.tg-unlocked));
     // Screen off: nothing under the black layer is drawn or animated, so the
     // clock and battery updates cost almost nothing (0.6.0 kept redrawing
     // the whole interface behind it: battery drain while locked)
@@ -340,8 +341,23 @@ export component AppWindow inherits Window {
             if Shell.app-id == "music": MusicApp { }
             if Shell.app-id == "radio": RadioApp { }
             if Shell.app-id == "tube": TubeApp { }
-            if Shell.app-id == "wa": WhatsAppApp { }
-            if Shell.app-id == "tg": TelegramApp { }
+            if Shell.app-id == "wa" && !root.chat-locked: WhatsAppApp { }
+            if Shell.app-id == "tg" && !root.chat-locked: TelegramApp { }
+            if root.chat-locked: LockAuth {
+                width: parent.width; height: parent.height;
+                shown: root.chat-locked;
+                kind: Sys.lock-type;
+                set-mode: false;
+                heading: Shell.app-id == "wa" ? "WhatsApp" : "Telegram";
+                done(code) => {
+                    if (Shell.app-id == "wa") { Sys.wa-unlocked = true; }
+                    else if (Shell.app-id == "tg") { Sys.tg-unlocked = true; }
+                }
+                cancelled => {
+                    Shell.close-app();
+                    Shell.screen = ScreenId.home;
+                }
+            }
             if Shell.app-id == "calendar": CalendarApp { }
             if Shell.app-id == "notes": NotesApp { }
             if Shell.app-id == "camera": CameraApp { }
@@ -427,6 +443,7 @@ export component AppWindow inherits Window {
             if ((Shell.app-id == "music" || Shell.app-id == "radio" || Shell.app-id == "tube") && Audio.full) { Audio.full = false; return; }
             if (Shell.app-id == "tube" && TubeG.pick-open) { TubeG.pick-open = false; return; }
             if (Shell.app-id == "tube" && TubeG.open-col-id != "") { TubeG.close-col(); return; }
+            if (root.chat-locked) { Shell.close-app(); Shell.screen = ScreenId.home; return; }
             if (Shell.app-id == "wa" && WaG.viewer-open) { WaG.viewer-open = false; return; }
             if (Shell.app-id == "wa" && WaG.open-chat-id != "") { WaG.close-chat(); return; }
             if (Shell.app-id == "tg" && TgG.viewer-open) { TgG.viewer-open = false; return; }

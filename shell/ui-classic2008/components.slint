@@ -1,0 +1,1010 @@
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Shapes } from "shapes.slint";
+import { Sys, AppEntry, Style, Shell, AppOpts, DetoxG } from "data.slint";
+
+export { Icons, Shapes }
+
+// Icona vettoriale
+export component Icon inherits Path {
+    in property <string> d;
+    in property <color> tint: Theme.on-surface;
+    in property <length> size: 24px;
+    in property <length> weight: 0px;
+    width: self.size;
+    height: self.size;
+    commands: self.d;
+    viewbox-x: 0;
+    viewbox-y: -960;
+    viewbox-width: 960;
+    viewbox-height: 960;
+    fill: self.tint;
+    animate fill { duration: Theme.fast; }
+    cache-rendering-hint: true;
+}
+
+// ================================================================
+// Authentic iPhone OS 2 (2008) Reusable Chrome Primitives
+// ================================================================
+
+// Classic pale blue-gray vertical pinstripe background (Settings, Grouped tables)
+export component PinstripeBg inherits Rectangle {
+    background: Theme.ios-pinstripe-a;
+    clip: true;
+    for i in 48: Rectangle {
+        x: i * 12px;
+        y: 0;
+        width: 5px;
+        height: parent.height;
+        background: Theme.ios-pinstripe-b;
+    }
+}
+
+// Glossy recessed rectangular button for inside IosNavBar (e.g. Back, Done, Edit, +)
+export component IosNavBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <string> icon: "";
+    in property <bool> blue: false;
+    in property <bool> danger: false;
+    in property <bool> back: false;
+    in property <int> bar-style: 0; // 0=steel-blue, 1=black, 2=leather, 3=green
+    callback clicked();
+    height: 30px;
+    width: root.label != ""
+        ? (lbl.preferred-width + (root.back ? 24px : 18px) + (root.icon != "" ? 18px : 0px))
+        : 36px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.danger ? #6b1111
+        : root.blue ? #183d7a
+        : root.bar-style == 1 ? #08090a
+        : root.bar-style == 2 ? #24140a
+        : root.bar-style == 3 ? #134a1c
+        : #36475c;
+    background: ta.pressed
+        ? (root.danger ? @linear-gradient(180deg, #9c1a1a 0%, #c92626 100%)
+            : root.blue ? @linear-gradient(180deg, #1b4fa8 0%, #2f6fd6 100%)
+            : root.bar-style == 1 ? @linear-gradient(180deg, #181a1d 0%, #2c2f34 100%)
+            : root.bar-style == 2 ? @linear-gradient(180deg, #2d190c 0%, #4a2a15 100%)
+            : root.bar-style == 3 ? @linear-gradient(180deg, #1a5e25 0%, #2a8739 100%)
+            : @linear-gradient(180deg, #435770 0%, #5b7290 100%))
+        : (root.danger ? @linear-gradient(180deg, #ea5a5a 0%, #d42b2b 49%, #c21b1b 50%, #cf2424 100%)
+            : root.blue ? @linear-gradient(180deg, #5e9cf7 0%, #2e71e0 49%, #2263d1 50%, #2a6ee0 100%)
+            : root.bar-style == 1 ? @linear-gradient(180deg, #575b61 0%, #313438 49%, #232529 50%, #2c2f34 100%)
+            : root.bar-style == 2 ? @linear-gradient(180deg, #754b2c 0%, #52321b 49%, #422613 50%, #4d2d17 100%)
+            : root.bar-style == 3 ? @linear-gradient(180deg, #4cb85b 0%, #2b8f39 49%, #217d2e 50%, #298d37 100%)
+            : @linear-gradient(180deg, #8ba2bf 0%, #5c7596 49%, #4d678a 50%, #577194 100%));
+    // Subtle top inner glass rim
+    Rectangle {
+        x: 1px; y: 1px; width: parent.width - 2px; height: 1px;
+        background: #ffffff44;
+    }
+    if root.back: Path {
+        x: 7px; y: (parent.height - 10px) / 2;
+        width: 7px; height: 10px;
+        viewbox-width: 7; viewbox-height: 10;
+        commands: "M 6 1 L 1 5 L 6 9";
+        stroke: #ffffff; stroke-width: 2px; stroke-line-cap: round; fill: transparent;
+    }
+    if root.icon != "" && !root.back: Icon {
+        x: root.label == "" ? (parent.width - 17px) / 2 : 7px;
+        y: (parent.height - 17px) / 2;
+        d: root.icon; size: 17px; tint: #ffffff;
+    }
+    lbl := Text {
+        visible: root.label != "";
+        x: root.back ? 17px : (root.icon != "" ? 26px : 9px);
+        height: parent.height;
+        text: root.label;
+        color: #ffffff;
+        font-family: Theme.body;
+        font-size: 12.5px;
+        font-weight: 700;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+// Iconic 2008 iPhone OS 2 44px Glossy Navigation Bar (sits right under 28px StatusBar)
+export component IosNavBar inherits Rectangle {
+    in property <string> title: "";
+    in property <bool> back: false;
+    in property <string> back-label: "Back";
+    in property <int> style: 0; // 0=steel-blue, 1=glossy-black, 2=brown-leather, 3=glossy-green
+    callback go-back();
+    height: 44px;
+    background: root.style == 1
+        ? @linear-gradient(180deg, #4b4e54 0%, #242629 49%, #141517 50%, #1d1f22 100%)
+        : root.style == 2
+        ? @linear-gradient(180deg, #6b4426 0%, #4d2e17 49%, #3d2210 50%, #4a2b15 100%)
+        : root.style == 3
+        ? @linear-gradient(180deg, #4db35c 0%, #2b8c39 49%, #20782d 50%, #278836 100%)
+        : @linear-gradient(180deg, Theme.ios-nav-top 0%, Theme.ios-nav-mid1 49%, Theme.ios-nav-mid2 50%, Theme.ios-nav-bot 100%);
+    // Crisp top gloss highlight
+    Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff55; }
+    // Crisp dark bottom bevel
+    Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: root.style == 1 ? #000000 : root.style == 2 ? #241308 : Theme.ios-nav-border; }
+
+    if root.back: IosNavBtn {
+        x: 8px; y: 7px;
+        back: true;
+        bar-style: root.style;
+        label: root.back-label;
+        clicked => { root.go-back(); }
+    }
+
+    // Etched 1px top shadow + crisp centered white title
+    Text {
+        x: root.back ? 88px : 52px; y: 0px;
+        width: parent.width - (root.back ? 176px : 104px); height: parent.height - 2px;
+        text: root.title;
+        color: #00000066;
+        font-family: Theme.display; font-size: 18px; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: root.back ? 88px : 52px; y: 1px;
+        width: parent.width - (root.back ? 176px : 104px); height: parent.height - 2px;
+        text: root.title;
+        color: #ffffff;
+        font-family: Theme.display; font-size: 18px; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    @children
+}
+
+// Classic 2008 iPhone OS 2 metallic silver battery with glossy bright green fill
+export component Battery inherits Rectangle {
+    in property <int> level: Sys.battery;
+    in property <bool> charging: Sys.charging;
+    in property <bool> saver: Sys.eco-on;
+    in property <color> fg: #ffffff;
+    property <bool> low: root.level <= 20 && !root.charging;
+    property <length> body-w: 24px;
+    property <length> inner: root.body-w - 4px;
+    property <length> fill-w: max(2px, root.inner * clamp(root.level, 0, 100) / 100);
+    width: root.body-w + 3px;
+    height: 12px;
+
+    Rectangle {
+        x: 0; y: 0;
+        width: root.body-w; height: root.height;
+        border-radius: 2.5px;
+        border-width: 1px;
+        border-color: #d6dce3cc;
+        background: #14171acc;
+        clip: true;
+
+        Rectangle {
+            x: 1.5px; y: 1.5px;
+            width: root.fill-w; height: parent.height - 3px;
+            border-radius: 1px;
+            background: root.low
+                ? @linear-gradient(180deg, #ff7070 0%, #e02020 55%, #b81414 100%)
+                : root.saver
+                ? @linear-gradient(180deg, #ffe26a 0%, #e0a818 55%, #c2880a 100%)
+                : @linear-gradient(180deg, #9ef566 0%, #58cc28 50%, #3ca616 100%);
+            animate width { duration: 500ms; easing: Theme.ease; }
+        }
+        if root.charging: Path {
+            x: (parent.width - 6px) / 2; y: 1px;
+            width: 6px; height: 9px;
+            commands: "M13 2 4 14h7l-1 8 9-12h-7z";
+            viewbox-x: 4; viewbox-y: 2; viewbox-width: 15; viewbox-height: 20;
+            fill: #ffffff;
+        }
+    }
+    // Metallic battery terminal nub
+    Rectangle {
+        x: root.body-w; y: 3px;
+        width: 2.5px; height: 6px;
+        border-top-right-radius: 1.5px; border-bottom-right-radius: 1.5px;
+        background: #cfd5ddcc;
+    }
+}
+
+// Iconic iPhone OS 2 Glossy Black Translucent Status Bar:
+// Left: signal/Wi-Fi + carrier · Center: bold white clock · Right: BT/ringer + green metallic battery
+export component StatusBar inherits Rectangle {
+    in property <bool> show-time: true;
+    in property <color> fg: #ffffff;
+    in property <bool> system: false;
+    in property <bool> notifs: true;
+    in property <bool> pct: false;
+    height: 28px;
+    background: (root.system || !Shell.app-open)
+        ? (Shell.app-open
+            ? @linear-gradient(180deg, #3c3e42 0%, #1d1e20 49%, #0a0b0c 50%, #121315 100%)
+            : @linear-gradient(180deg, #2e3034c8 0%, #141518c8 49%, #050506cc 50%, #0e0f11cc 100%))
+        : transparent;
+
+    if root.system || !Shell.app-open: Rectangle {
+        width: root.width; height: root.height;
+        // Subtle bottom hairline
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #ffffff1f; }
+
+        // Left: Signal bars / Carrier + Wi-Fi icon
+        HorizontalLayout {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            padding-left: 8px; spacing: 5px; alignment: start;
+            // Classic 5 ascending signal bars
+            if Sys.has-cell: Rectangle {
+                width: 19px; height: 28px;
+                for b in 5: Rectangle {
+                    x: b * 4px; width: 2.8px; height: 3px + b * 2px; y: 20px - self.height; border-radius: 0.5px;
+                    background: b < Sys.cell-bars ? #ffffff : #ffffff44;
+                }
+            }
+            Text {
+                text: Sys.has-cell ? (Sys.cell-tech != "" ? Sys.cell-tech : "Cheip") : "Cheip";
+                color: #ffffff; font-family: Theme.body; font-size: 11px; font-weight: 700;
+                vertical-alignment: center;
+            }
+            if Sys.wifi-on && Sys.has-wifi && Sys.wifi-connected: Rectangle {
+                width: 14px; height: 28px;
+                Icon {
+                    x: 0; y: 7px;
+                    d: Sys.wifi-level >= 4 ? Icons.wifi-4 : Sys.wifi-level == 3 ? Icons.wifi-3 : Sys.wifi-level == 2 ? Icons.wifi-2 : Icons.wifi-1;
+                    size: 14px; tint: #ffffff;
+                }
+            }
+            if root.notifs: HorizontalLayout {
+                spacing: 3px;
+                for g[i] in Sys.notif-icons: Rectangle {
+                    visible: i < 2; width: i < 2 ? 12px : 0px; height: 28px;
+                    Icon { x: 0; y: 8px; d: g; size: 12px; tint: #dbe8ff; }
+                }
+                if Sys.notif-icons.length > 2: Rectangle {
+                    width: 4px; height: 28px;
+                    Rectangle { x: 0; y: 12px; width: 4px; height: 4px; border-radius: 2px; background: #78b8ff; }
+                }
+            }
+        }
+
+        // Center: Classic centered bold white clock
+        if root.show-time: Text {
+            x: (parent.width - 96px) / 2; y: 0; width: 96px; height: parent.height;
+            text: Sys.time;
+            color: #ffffff;
+            font-family: Theme.body; font-size: 13px; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+
+        // Right: Ringer / DND / BT + Battery % + classic metallic green battery
+        HorizontalLayout {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            padding-right: 8px; spacing: 5px; alignment: end;
+            if Sys.ringer == 1: Rectangle { width: 13px; height: 28px; Icon { x: 0; y: 7.5px; d: Icons.vibrate-f; size: 13px; tint: #ffffffcc; } }
+            if Sys.ringer == 2: Rectangle { width: 13px; height: 28px; Icon { x: 0; y: 7.5px; d: Icons.bell-off-f; size: 13px; tint: #ffffffcc; } }
+            if Sys.dnd-on: Rectangle { width: 13px; height: 28px; Icon { x: 0; y: 7.5px; d: Icons.dnd-f; size: 13px; tint: #ffffffcc; } }
+            if Sys.bt-connected: Rectangle { width: 13px; height: 28px; Icon { x: 0; y: 7.5px; d: Icons.bluetooth-f; size: 13px; tint: #69b8ff; } }
+            if Sys.has-battery: Text {
+                text: Sys.battery + "%"; color: #ffffff; font-family: Theme.body; font-size: 10.5px; font-weight: 700; vertical-alignment: center;
+            }
+            if Sys.has-battery: Rectangle {
+                width: 27px; height: 28px;
+                Battery { x: 0; y: 8px; }
+            }
+        }
+    }
+}
+
+export component Badge inherits Rectangle {
+    background: Theme.tertiary;
+    border-radius: 4px;
+    width: 14px;
+    height: 14px;
+    Icon { d: Icons.android-f; size: 11px; tint: Theme.on-tertiary; }
+}
+
+export global IconShape {
+    out property <string> path: Shapes.squircle;
+}
+
+// Iconic 2008 iPhone OS 2 Skeuomorphic Glossy App Icon:
+// 11px/57px rounded square, vibrant vertical gradient, curved top glass sheen arc,
+// inner light rim, crisp bevel border, and drop-shadowed glyph.
+export component AppIcon inherits Rectangle {
+    in property <AppEntry> app;
+    in property <length> size: 56px;
+    in property <bool> interactive: true;
+    in property <bool> pressed;
+    callback activated(length, length, length);
+    property <bool> down: root.pressed || ta.pressed;
+    property <length> r: root.size * 0.19;
+    property <color> bg: root.app.tone;
+    property <color> fg: root.app.tone-on;
+    width: self.size;
+    height: self.size;
+    cache-rendering-hint: true;
+    transform-scale: root.down ? 0.92 : 1;
+    animate transform-scale { duration: root.down ? 90ms : 260ms; easing: Theme.ease; }
+
+    // Grounded subtle drop shadow plate (cheap 1-rect shadow, fast on Mali-400)
+    Rectangle {
+        x: 0px; y: 2px; width: root.size; height: root.size;
+        border-radius: root.r;
+        background: #00000058;
+    }
+
+    // Main glossy rounded-square icon body
+    if !root.app.has-picture && !root.app.folder: Rectangle {
+        width: root.size; height: root.size;
+        border-radius: root.r;
+        clip: true;
+        border-width: 1px;
+        border-color: #00000055;
+        background: @linear-gradient(180deg, root.bg.brighter(0.28) 0%, root.bg 54%, root.bg.darker(0.32) 100%);
+
+        // Subtle inner pinstripe texture for classic tactile feel
+        Rectangle {
+            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+            border-radius: max(1px, root.r - 1px);
+            border-width: 1px; border-color: #ffffff44;
+            background: transparent;
+        }
+
+        // Glyph drop shadow
+        if root.app.glyph != "": Icon {
+            y: (root.size - self.height) / 2 + 1.5px;
+            d: root.app.glyph; size: root.size * 0.52; tint: #00000055;
+        }
+        // Main icon glyph
+        if root.app.glyph != "": Icon {
+            d: root.app.glyph; size: root.size * 0.52; tint: root.fg;
+        }
+        if root.app.glyph == "": Text {
+            text: root.app.initial;
+            color: root.fg; font-family: Theme.display; font-weight: 700; font-size: root.size * 0.40;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+
+        // SIGNATURE 2008 CURVED UPPER-HALF GLASS REFLECTION ARC!
+        Rectangle {
+            x: -root.size * 0.30;
+            y: -root.size * 0.62;
+            width: root.size * 1.60;
+            height: root.size * 1.12;
+            border-radius: self.width / 2;
+            background: @linear-gradient(180deg, #ffffff88 0%, #ffffff42 62%, #ffffff16 100%);
+        }
+        // Bottom subtle bounce glow
+        Rectangle {
+            x: 0; y: parent.height - root.size * 0.14;
+            width: parent.width; height: root.size * 0.14;
+            background: @linear-gradient(180deg, #ffffff00 0%, #ffffff22 100%);
+        }
+    }
+
+    // Picture icon (with classic iOS 2 rounded corners & curved glass gloss)
+    if root.app.has-picture: Rectangle {
+        width: root.size; height: root.size;
+        border-radius: root.r;
+        border-width: 1px; border-color: #00000055;
+        clip: true;
+        Image { source: root.app.picture; width: root.size; height: root.size; image-fit: cover; }
+        Rectangle {
+            x: -root.size * 0.30; y: -root.size * 0.64;
+            width: root.size * 1.60; height: root.size * 1.10;
+            border-radius: self.width / 2;
+            background: @linear-gradient(180deg, #ffffff62 0%, #ffffff1c 100%);
+        }
+    }
+
+    // Classic dark metallic folder square with mini glossy icons
+    if root.app.folder: Rectangle {
+        width: root.size; height: root.size;
+        border-radius: root.r;
+        background: @linear-gradient(180deg, #4f555e 0%, #2a2e35 55%, #1d2026 100%);
+        border-width: 1.5px; border-color: #d4dce6aa;
+        clip: true;
+        for k[j] in root.app.kids: Rectangle {
+            property <length> m: root.size * 0.35;
+            x: root.size * 0.13 + mod(j, 2) * (self.m + root.size * 0.04);
+            y: root.size * 0.13 + floor(j / 2) * (self.m + root.size * 0.04);
+            width: self.m; height: self.m; border-radius: self.m * 0.22;
+            background: k.has-picture ? transparent : @linear-gradient(180deg, k.tone.brighter(0.25) 0%, k.tone.darker(0.2) 100%);
+            clip: true;
+            if k.has-picture: Image { source: k.picture; width: parent.width; height: parent.height; image-fit: cover; }
+            if !k.has-picture: Icon { d: k.glyph; size: parent.width * 0.62; tint: k.tone-on; }
+        }
+    }
+
+    // Darken overlay on press (authentic SpringBoard tap feedback)
+    if root.down: Rectangle {
+        width: root.size; height: root.size;
+        border-radius: root.r;
+        background: #00000044;
+    }
+    ta := TouchArea {
+        enabled: root.interactive;
+        clicked => { root.activated(root.absolute-position.x, root.absolute-position.y, root.size); }
+    }
+}
+
+// Iconic 2008 Glossy Red Notification Badge with 2px crisp white rim
+export component Dot inherits Rectangle {
+    in property <int> count;
+    visible: self.count > 0;
+    width: max(20px, t.preferred-width + 12px); height: 20px; border-radius: 10px;
+    border-width: 2px; border-color: #ffffff;
+    background: @linear-gradient(180deg, #ff7070 0%, #e02222 50%, #be1212 100%);
+    drop-shadow-blur: 3px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000066;
+    t := Text {
+        text: root.count > 99 ? "99+" : root.count;
+        color: #ffffff; font-family: Theme.body; font-size: 10.5px; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+// Glossy compact icon button
+export component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <color> fill: transparent;
+    in property <color> tint: Theme.on-surface-variant;
+    in property <bool> outlined: false;
+    in property <length> size: 42px;
+    in property <length> icon-size: 22px;
+    callback clicked();
+    width: self.size;
+    height: self.size;
+    border-radius: 8px;
+    background: ta.pressed
+        ? (root.fill == transparent ? #1c5ed626 : root.fill.darker(0.14))
+        : self.fill;
+    border-width: self.outlined ? 1px : 0px;
+    border-color: Theme.outline-variant;
+    Icon { d: root.icon; tint: root.tint; size: root.icon-size; }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+// Classic 2008 Glossy Aqua Beveled Button
+export component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active: false;
+    in property <bool> solid: false;
+    in property <bool> danger: false;
+    in property <length> pad: 16px;
+    callback clicked();
+    height: 36px;
+    width: txt.preferred-width + 2 * self.pad + (root.icon != "" ? 24px : 0px);
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.danger ? #801313 : root.solid ? #18428a : #97a1ad;
+    background: ta.pressed
+        ? (root.danger ? @linear-gradient(180deg, #9e1717 0%, #c92626 100%)
+            : root.solid ? @linear-gradient(180deg, #1b4ea6 0%, #3476e0 100%)
+            : @linear-gradient(180deg, #c3cbd6 0%, #dce2ea 100%))
+        : (root.danger ? @linear-gradient(180deg, #f26363 0%, #d92b2b 49%, #c41a1a 50%, #d42626 100%)
+            : root.solid ? @linear-gradient(180deg, #62a0fa 0%, #2d70e0 49%, #2060cf 50%, #2c6fe0 100%)
+            : root.active ? @linear-gradient(180deg, #eef3fa 0%, #d7e2f2 49%, #cad8ec 50%, #d8e3f2 100%)
+            : @linear-gradient(180deg, #ffffff 0%, #ebeff4 49%, #dfe5ec 50%, #edf1f6 100%));
+    property <color> ink: (root.danger || root.solid) ? #ffffff : (root.active ? #1a478f : #252b33);
+    Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 1px; background: #ffffff66; }
+    if root.icon != "": Icon { x: root.pad - 4px; d: root.icon; size: 17px; tint: root.ink; }
+    txt := Text {
+        x: root.pad + (root.icon != "" ? 20px : 0px);
+        text: root.label;
+        color: root.ink;
+        font-family: Theme.body;
+        font-size: 13.5px;
+        font-weight: 700;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+// Classic crisp white grouped table card with 1px gray bevel border
+export component Card inherits Rectangle {
+    border-radius: 10px;
+    background: #ffffff;
+    border-width: 1px;
+    border-color: Theme.ios-card-border;
+}
+
+export component Title inherits Text {
+    color: Theme.on-surface;
+    font-family: Theme.display;
+    font-weight: 700;
+    font-size: 24px;
+}
+
+// Glossy classic avatar tile
+export component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <length> size: 44px;
+    in property <int> hue: 0;
+    width: self.size; height: self.size; border-radius: self.size * 0.22;
+    clip: true;
+    border-width: 1px; border-color: #00000033;
+    property <color> c: mod(root.hue, 3) == 0 ? #3b7be0 : mod(root.hue, 3) == 1 ? #47b330 : #7388a3;
+    background: @linear-gradient(180deg, root.c.brighter(0.25) 0%, root.c 52%, root.c.darker(0.25) 100%);
+    Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height * 0.48;
+        background: @linear-gradient(180deg, #ffffff44 0%, #ffffff10 100%);
+    }
+    Text {
+        text: root.initial;
+        color: #ffffff;
+        font-family: Theme.display; font-weight: 700; font-size: root.size * 0.44;
+    }
+}
+
+// Classic recessed white iOS 2 rounded text field with subtle top inner shadow
+export component Field inherits Rectangle {
+    in property <string> placeholder;
+    in-out property <string> text <=> input.text;
+    in property <bool> multi: false;
+    in property <InputType> kind: InputType.text;
+    callback accepted(string);
+    callback edited(string);
+    property <bool> secret: root.kind == InputType.password;
+    property <bool> reveal: false;
+    height: 44px;
+    border-radius: 8px;
+    background: #ffffff;
+    border-width: input.has-focus ? 1.5px : 1px;
+    border-color: input.has-focus ? Theme.primary : #99a2ad;
+    clip: true;
+    // Recessed top inner shadow
+    Rectangle { x: 0; y: 0; width: parent.width; height: 2px; background: #0000001c; }
+    Text {
+        x: 12px; y: root.multi ? 10px : 0px;
+        height: root.multi ? self.preferred-height : parent.height;
+        text: root.placeholder;
+        visible: input.text == "";
+        color: #8b94a0; font-family: Theme.body; font-size: 15px;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 12px; y: root.multi ? 10px : 0px;
+        width: parent.width - (root.secret ? 60px : 24px);
+        height: root.multi ? parent.height - 20px : parent.height;
+        font-family: Theme.body; font-size: 15px;
+        vertical-alignment: root.multi ? top : center;
+        single-line: !root.multi;
+        wrap: word-wrap;
+        input-type: root.secret ? InputType.text : root.kind;
+        color: root.secret && !root.reveal ? transparent : #181c20;
+        selection-background-color: #256be044;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+    }
+    if root.secret && !root.reveal: Rectangle {
+        x: 12px; width: parent.width - 60px; height: parent.height;
+        clip: true;
+        for i in min(input.text.character-count, 40): Rectangle {
+            x: i * 14px; y: (parent.height - 9px) / 2; width: 9px; height: 9px; border-radius: 4.5px;
+            background: #181c20;
+        }
+    }
+    if root.secret: Rectangle {
+        x: parent.width - 44px; width: 40px; height: 40px; border-radius: 8px;
+        background: eye.pressed ? #00000012 : transparent;
+        Icon { d: root.reveal ? Icons.visibility : Icons.visibility-f; size: 20px; tint: #5a6470; }
+        eye := TouchArea { clicked => { root.reveal = !root.reveal; input.focus(); } }
+    }
+    public function clear() { input.text = ""; }
+    public function focus-it() { input.focus(); }
+    public function select-all-text() { input.select-all(); }
+}
+
+// Classic iOS 2 TableView Row (crisp white cell, glossy blue selection highlight on tap)
+export component ListRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <string> detail;
+    in property <bool> chevron: false;
+    in property <bool> danger: false;
+    callback clicked();
+    height: root.detail != "" ? 62px : 48px;
+    border-radius: 6px;
+    background: ta.pressed
+        ? @linear-gradient(180deg, #4b91f7 0%, #1d63db 100%)
+        : #ffffff;
+    if root.icon != "": Rectangle {
+        x: 8px; width: 32px; height: 32px; border-radius: 7px;
+        background: root.danger
+            ? @linear-gradient(180deg, #ef5959 0%, #c91e1e 100%)
+            : @linear-gradient(180deg, #65a2f5 0%, #2a6cd4 100%);
+        Icon { d: root.icon; size: 18px; tint: #ffffff; }
+    }
+    VerticalLayout {
+        x: root.icon != "" ? 50px : 12px; width: parent.width - self.x - (root.chevron ? 32px : 10px);
+        alignment: center; spacing: 1px;
+        Text {
+            text: root.label;
+            color: ta.pressed ? #ffffff : (root.danger ? Theme.error : Theme.on-surface);
+            font-family: Theme.body; font-size: 15.5px; font-weight: 600; overflow: elide;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            color: ta.pressed ? #e2eeff : Theme.on-surface-variant;
+            font-family: Theme.body; font-size: 12.5px; overflow: elide;
+        }
+    }
+    if root.chevron: Icon { x: parent.width - 26px; d: Icons.chevron; size: 20px; tint: ta.pressed ? #ffffff : #9aa3ae; }
+    Rectangle { x: 12px; y: parent.height - 1px; width: parent.width - 12px; height: 1px; background: Theme.ios-divider; }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+// ICONIC 2008 iPhone OS 2 Rectangular Glossy ON | OFF Switch!
+// 60x28 fits every existing Settings/AppOpts/WebChrome row cleanly.
+export component Switch inherits Rectangle {
+    in-out property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 60px; height: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.on ? #1a4d9e : #9ba2ab;
+    background: root.on
+        ? @linear-gradient(180deg, #1d57ba 0%, #3477e0 48%, #5496f8 100%)
+        : @linear-gradient(180deg, #b8bec7 0%, #e1e5eb 48%, #f2f4f7 100%);
+    opacity: root.enabled ? 1 : 0.45;
+    clip: true;
+
+    // ON label (left side)
+    if root.on: Text {
+        x: 4px; y: 0; width: 32px; height: parent.height;
+        text: "ON";
+        color: #ffffff; font-family: Theme.body; font-size: 10.5px; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    // OFF label (right side)
+    if !root.on: Text {
+        x: 24px; y: 0; width: 32px; height: parent.height;
+        text: "OFF";
+        color: #5e6670; font-family: Theme.body; font-size: 10px; font-weight: 700;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    // Glossy brushed-silver sliding thumb
+    thumb := Rectangle {
+        x: root.on ? root.width - self.width - 1px : 1px;
+        y: 1px;
+        width: 24px; height: root.height - 2px;
+        border-radius: 4.5px;
+        border-width: 1px; border-color: #7c848f;
+        background: @linear-gradient(180deg, #f8f9fa 0%, #e2e6eb 50%, #cfd5dc 100%);
+        animate x { duration: 180ms; easing: Theme.ease; }
+        Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 1px; background: #ffffffcc; }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.on = !root.on; root.toggled(root.on); }
+    }
+}
+
+// Classic 2008 iPhone OS 2 Aqua Glossy Slider (blue bevel track + shiny silver round thumb)
+export component Slider inherits Rectangle {
+    in-out property <float> value: 0.5;
+    in property <string> icon;
+    in property <length> track: 10px;
+    callback changed(float);
+    callback released(float);
+    height: max(36px, root.track + 6px);
+    property <length> pad-l: root.icon != "" ? 28px : 12px;
+    property <length> pad-r: 12px;
+    property <length> span: max(1px, root.width - root.pad-l - root.pad-r);
+    property <length> knob-x: root.pad-l + root.span * clamp(root.value, 0, 1);
+
+    if root.icon != "": Icon {
+        x: 2px; y: (root.height - 18px) / 2;
+        d: root.icon; size: 18px; tint: Theme.on-surface-variant;
+    }
+    // Recessed groove track
+    Rectangle {
+        x: root.pad-l; y: (root.height - 9px) / 2;
+        width: root.span; height: 9px;
+        border-radius: 4.5px;
+        border-width: 1px; border-color: #848d99;
+        background: @linear-gradient(180deg, #b5bcc6 0%, #e4e8ee 100%);
+        clip: true;
+        // Glossy Aqua blue active fill
+        Rectangle {
+            x: 0; y: 0;
+            width: max(0px, root.span * clamp(root.value, 0, 1));
+            height: parent.height;
+            border-radius: 4px;
+            background: @linear-gradient(180deg, #2565cc 0%, #5da1fa 55%, #7bb5ff 100%);
+        }
+    }
+    // Glossy metallic silver circular knob
+    Rectangle {
+        x: root.knob-x - 11px; y: (root.height - 22px) / 2;
+        width: 22px; height: 22px; border-radius: 11px;
+        border-width: 1px; border-color: #6b737e;
+        background: ta.pressed
+            ? @linear-gradient(180deg, #dce1e8 0%, #b8c0ca 100%)
+            : @linear-gradient(180deg, #ffffff 0%, #e5e9ee 50%, #c8cfd8 100%);
+        drop-shadow-blur: 3px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000044;
+    }
+    ta := TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.value = clamp((self.mouse-x - root.pad-l) / root.span, 0, 1); root.changed(root.value); }
+            if e.kind == PointerEventKind.up { root.released(root.value); }
+        }
+        moved => {
+            if self.pressed { root.value = clamp((self.mouse-x - root.pad-l) / root.span, 0, 1); root.changed(root.value); }
+        }
+    }
+}
+
+// Classic 2008 Connected Glossy Segmented Control
+export component Segmented inherits Rectangle {
+    in property <[string]> items;
+    in-out property <int> selected;
+    callback picked(int);
+    height: 36px;
+    border-radius: 8px;
+    border-width: 1px; border-color: #7c8694;
+    background: #8a94a2;
+    clip: true;
+    HorizontalLayout {
+        spacing: 1px;
+        for it[i] in root.items: Rectangle {
+            property <bool> sel: i == root.selected;
+            background: self.sel
+                ? @linear-gradient(180deg, #2564cc 0%, #488bf2 50%, #5a9bfa 100%)
+                : sa.pressed
+                ? @linear-gradient(180deg, #c2cad4 0%, #d8dfe8 100%)
+                : @linear-gradient(180deg, #ffffff 0%, #e9edf2 49%, #dce2ea 50%, #e8edf2 100%);
+            Text {
+                text: it;
+                color: parent.sel ? #ffffff : #2a313b;
+                font-family: Theme.body; font-size: 13px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            }
+            sa := TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                clicked => { root.selected = i; root.picked(i); }
+            }
+        }
+    }
+}
+
+// Classic compact glossy filter chip
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+    height: 30px;
+    width: t.preferred-width + (root.selected ? 44px : 26px);
+    border-radius: 7px;
+    border-width: 1px;
+    border-color: root.selected ? #1c4c9c : #9ba3ae;
+    background: root.selected
+        ? @linear-gradient(180deg, #5796f5 0%, #2466d6 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #e2e7ee 100%);
+    if root.selected: Icon { x: 8px; d: Icons.check; size: 16px; tint: #ffffff; }
+    t := Text {
+        x: root.selected ? 28px : 13px;
+        text: root.label; color: root.selected ? #ffffff : #262c34;
+        font-family: Theme.body; font-size: 13px; font-weight: 700; height: parent.height; vertical-alignment: center;
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+// Glossy Aqua Action Button (replaces M3 blob FAB)
+export component Fab inherits Rectangle {
+    in property <string> icon: Icons.plus;
+    in property <string> label;
+    in property <bool> large: false;
+    callback clicked();
+    height: root.large ? 64px : 46px;
+    width: root.label != "" ? lt.preferred-width + 60px : self.height;
+    border-radius: 10px;
+    border-width: 1px; border-color: #163d82;
+    background: ta.pressed
+        ? @linear-gradient(180deg, #1b4ea6 0%, #3272db 100%)
+        : @linear-gradient(180deg, #62a0fa 0%, #2e71e0 49%, #1f5fd1 50%, #2b6ee0 100%);
+    drop-shadow-blur: 6px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000055;
+    Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: 1px; background: #ffffff66; }
+    Icon {
+        x: root.label != "" ? 14px : (root.width - self.width) / 2;
+        d: root.icon; size: root.large ? 28px : 22px; tint: #ffffff;
+    }
+    lt := Text {
+        x: 42px; visible: root.label != "";
+        text: root.label; color: #ffffff;
+        font-family: Theme.body; font-size: 15px; font-weight: 700; height: parent.height; vertical-alignment: center;
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.clicked(); }
+    }
+}
+
+// TopBar styled as classic glossy blue-steel iOS 2 navigation bar
+export component TopBar inherits Rectangle {
+    in property <string> title;
+    in property <bool> back: true;
+    in property <length> collapse: 0px;
+    callback go-back();
+    height: 44px;
+    IosNavBar {
+        width: parent.width; height: 44px;
+        title: root.title;
+        back: root.back;
+        go-back => { root.go-back(); }
+        @children
+    }
+}
+
+// ICONIC 2008 iPhone OS 2 Glossy Black Bottom Tab Bar (icy blue active glow!)
+export component NavBar inherits Rectangle {
+    in property <[{label: string, icon: string, icon-f: string}]> items;
+    in-out property <int> selected;
+    in property <bool> rail: false;
+    callback picked(int);
+    height: 54px;
+    background: @linear-gradient(180deg, #3c3e42 0%, #1d1e21 49%, #090a0b 50%, #0f1012 100%);
+    Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff33; }
+    if !root.rail: HorizontalLayout {
+        padding-left: 4px; padding-right: 4px; padding-top: 3px; padding-bottom: 2px;
+        for it[i] in root.items: Rectangle {
+            property <bool> sel: i == root.selected;
+            border-radius: 5px;
+            background: self.sel ? @linear-gradient(180deg, #ffffff28 0%, #ffffff10 100%) : transparent;
+            Icon {
+                y: 5px; d: sel ? it.icon-f : it.icon; size: 23px;
+                tint: sel ? #4db8ff : #9ba2ab;
+            }
+            Text {
+                y: 32px; width: parent.width; horizontal-alignment: center;
+                text: it.label;
+                color: sel ? #ffffff : #9ba2ab;
+                font-family: Theme.body; font-size: 10.5px; font-weight: 700; overflow: elide;
+            }
+            TouchArea { clicked => { Shell.haptic(); root.selected = i; root.picked(i); } }
+        }
+    }
+    if root.rail: VerticalLayout {
+        alignment: center; spacing: 8px;
+        for it[i] in root.items: Rectangle {
+            property <bool> sel: i == root.selected;
+            height: 54px; border-radius: 6px;
+            background: self.sel ? #ffffff22 : transparent;
+            Icon { y: 6px; d: sel ? it.icon-f : it.icon; size: 22px; tint: sel ? #4db8ff : #9ba2ab; }
+            Text { y: 34px; width: parent.width; horizontal-alignment: center; text: it.label; color: sel ? #ffffff : #9ba2ab; font-family: Theme.body; font-size: 10px; font-weight: 700; }
+            TouchArea { clicked => { Shell.haptic(); root.selected = i; root.picked(i); } }
+        }
+    }
+}
+
+export component EmptyState inherits Rectangle {
+    in property <string> icon;
+    in property <string> title;
+    in property <string> hint;
+    clip: true;
+    property <bool> roomy: root.height >= 220px;
+    property <length> block: (root.roomy ? 88px : 0px) + 28px + (root.hint != "" ? 42px : 0px);
+    property <length> top: max(0px, (root.height - root.block) / 2);
+    visible: root.height >= 60px;
+    if root.roomy: Rectangle {
+        x: (root.width - 72px) / 2; y: root.top;
+        width: 72px; height: 72px; border-radius: 14px;
+        border-width: 1px; border-color: Theme.ios-card-border;
+        background: @linear-gradient(180deg, #ffffff 0%, #dfe5ec 100%);
+        Icon { d: root.icon; size: 36px; tint: Theme.secondary; }
+    }
+    Text {
+        x: 28px; y: root.top + (root.roomy ? 86px : 0px); width: root.width - 56px;
+        text: root.title; color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 700;
+        horizontal-alignment: center; wrap: word-wrap;
+    }
+    if root.hint != "": Text {
+        x: 28px; y: root.top + (root.roomy ? 86px : 0px) + 28px; width: root.width - 56px;
+        text: root.hint; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+        horizontal-alignment: center; wrap: word-wrap;
+    }
+}
+
+export component AppGear inherits Rectangle {
+    in property <string> app;
+    in property <color> tint: Theme.on-surface-variant;
+    width: 34px; height: 30px;
+    border-radius: 6px;
+    background: gt.pressed ? #00000033 : transparent;
+    Icon { d: Icons.gear; size: 20px; tint: root.tint; }
+    gt := TouchArea { clicked => { AppOpts.show(root.app); } }
+}
+
+// Classic 2008 12-Spoke iOS Spinning Activity Indicator
+export component CheipLoader inherits Rectangle {
+    in property <length> size: 36px;
+    in property <bool> running: true;
+    in property <color> tint: #5a6470;
+    width: root.size; height: root.size;
+    property <int> step: root.running ? floor(mod(animation-tick() / 1ms, 960) / 80) : 0;
+    property <length> r: root.size * 0.34;
+    property <length> sw: max(2px, root.size * 0.085);
+    property <length> sh: max(4px, root.size * 0.25);
+    for k in 12: Rectangle {
+        property <int> d: mod(root.step - k + 12, 12);
+        x: root.size / 2 + sin(k * 30deg) * root.r - root.sw / 2;
+        y: root.size / 2 - cos(k * 30deg) * root.r - root.sh / 2;
+        width: root.sw; height: root.sh;
+        border-radius: root.sw / 2;
+        background: root.tint;
+        opacity: max(0.16, 1.0 - self.d * 0.075);
+        transform-rotation: k * 30deg;
+    }
+}
+
+// Classic dark-glossy iOS 2 Action Sheet / Modal Sheet
+export component BottomSheet inherits Rectangle {
+    in property <bool> open;
+    in property <length> sheet-height: 360px;
+    in property <color> fill: #dce2ea;
+    callback closed();
+    property <length> h: min(root.sheet-height, root.height - 40px);
+    property <length> drag: 0px;
+    property <bool> held: false;
+    property <float> vy: 0;
+    property <length> last-d: 0px;
+    property <duration> last-t: 0ms;
+    property <length> start-y: 0px;
+    property <float> shade: root.open ? 0.52 * (1 - min(1, root.drag / max(1px, root.h))) : 0;
+    animate shade { duration: root.held ? 0ms : 220ms; easing: Theme.ease; }
+    if root.shade > 0.005: Rectangle {
+        background: #000000.with-alpha(root.shade);
+        TouchArea { enabled: root.open; clicked => { root.closed(); } }
+    }
+    panel := Rectangle {
+        x: 0; width: root.width; height: root.h;
+        y: root.open ? root.height - root.h + root.drag : root.height + 10px;
+        animate y { duration: root.held ? 0ms : (root.open ? 320ms : 200ms); easing: root.open ? Theme.decel : Theme.accel; }
+        visible: self.y < root.height;
+        border-top-left-radius: 12px; border-top-right-radius: 12px;
+        border-width: 1px; border-color: #6b7685;
+        background: root.fill;
+        TouchArea {
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.held = true; root.vy = 0; root.last-d = 0px; root.last-t = animation-tick();
+                    root.start-y = self.absolute-position.y + self.mouse-y;
+                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    let far = root.drag > root.h * 0.3;
+                    let fling = root.vy > 0.6 && root.drag > 12px;
+                    root.held = false;
+                    if (ev.kind == PointerEventKind.up && (far || fling)) { root.closed(); }
+                    root.drag = 0px;
+                }
+            }
+            moved => {
+                let d = self.absolute-position.y + self.mouse-y - root.start-y;
+                let nd = d > 0px ? d : d / 4;
+                let dt = (animation-tick() - root.last-t) / 1ms;
+                if (dt > 0) { root.vy = root.vy * 0.5 + ((nd - root.last-d) / 1px) / dt * 0.5; }
+                root.last-d = nd; root.last-t = animation-tick();
+                root.drag = max(-16px, nd);
+            }
+        }
+        Rectangle { x: (parent.width - 36px) / 2; y: 8px; width: 36px; height: 4px; border-radius: 2px; background: #7f8a99; }
+        Flickable {
+            width: parent.width; height: parent.height;
+            content-height: max(root.h, root.sheet-height);
+            interactive: root.sheet-height > root.h;
+            @children
+        }
+    }
+}

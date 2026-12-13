@@ -134,7 +134,7 @@ component AudioTrackRow inherits Rectangle {
         if root.item.downloading: Rectangle {
             width: 60px; height: 16px; border-radius: 5px;
             background: Theme.primary;
-            Text { text: "UNDUH…"; color: Theme.on-primary; font-family: Theme.body; font-size: 9px; font-weight: 700; }
+            Text { text: "SAVING…"; color: Theme.on-primary; font-family: Theme.body; font-size: 9px; font-weight: 700; }
         }
         Text {
             text: root.item.channel;
@@ -200,7 +200,7 @@ component ColCard inherits Rectangle {
     }
     Text {
         x: 68px; y: 38px; width: parent.width - 160px;
-        text: root.entry.count + " audio" + (root.entry.offline-count > 0 ? "  ·  " + root.entry.offline-count + " offline" : "");
+        text: root.entry.count + " tracks" + (root.entry.offline-count > 0 ? "  ·  " + root.entry.offline-count + " offline" : "");
         color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px;
         overflow: elide;
     }
@@ -225,7 +225,7 @@ export component TubeApp inherits Rectangle {
     background: Theme.surface;
     init => { TubeG.init-tab(); }
 
-    property <[string]> cats: ["Trending", "Musik", "Lofi", "Podcast", "Berita", "Kajian", "Santai"];
+    property <[string]> cats: ["Trending", "Music", "Lofi", "Podcast", "News", "Acoustic", "Focus"];
     property <string> new-col-name: "";
     property <string> pick-new-col: "";
     property <bool> show-tube-bar: Audio.active && Audio.source == "CheipTube";
@@ -267,20 +267,20 @@ export component TubeApp inherits Rectangle {
         background: Theme.container-high;
         HorizontalLayout {
             padding: 2px; spacing: 2px;
-            TubeTab { label: "Cari"; on: TubeG.tab == 0; clicked => { TubeG.tab = 0; } }
+            TubeTab { label: "Search"; on: TubeG.tab == 0; clicked => { TubeG.tab = 0; } }
             TubeTab { label: "Offline (" + TubeG.offline-list.length + ")"; on: TubeG.tab == 1; clicked => { TubeG.tab = 1; } }
-            TubeTab { label: "Koleksi"; on: TubeG.tab == 2; clicked => { TubeG.tab = 2; } }
-            TubeTab { label: "Riwayat"; on: TubeG.tab == 3; clicked => { TubeG.tab = 3; } }
+            TubeTab { label: "Playlists"; on: TubeG.tab == 2; clicked => { TubeG.tab = 2; } }
+            TubeTab { label: "History"; on: TubeG.tab == 3; clicked => { TubeG.tab = 3; } }
         }
     }
 
-    // ================ TAB 0: CARI (Search + Quick Categories) ================
+    // ================ TAB 0: SEARCH ================
     if TubeG.open-col-id == "" && TubeG.tab == 0: Rectangle {
         x: 0; y: 120px; width: parent.width; height: parent.height - 120px - root.bottom-space;
 
         Field {
             x: 12px; y: 2px; width: parent.width - 24px; height: 42px;
-            placeholder: "Cari lagu, podcast, ceramah di YouTube…";
+            placeholder: "Search songs, podcasts, audio on YouTube…";
             accepted(t) => { TubeG.search(t); }
         }
         Flickable {
@@ -325,13 +325,13 @@ export component TubeApp inherits Rectangle {
         }
         HorizontalLayout {
             x: 12px; y: 28px; height: 34px; spacing: 8px;
-            SmallPill { label: "Putar Semua"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-all-offline(false); } }
-            SmallPill { label: "Acak"; glyph: Icons.shuffle; clicked => { TubeG.play-all-offline(true); } }
+            SmallPill { label: "Play All"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-all-offline(false); } }
+            SmallPill { label: "Shuffle"; glyph: Icons.shuffle; clicked => { TubeG.play-all-offline(true); } }
         }
         if TubeG.offline-list.length == 0: Text {
             x: 24px; y: 120px; width: parent.width - 48px;
             horizontal-alignment: center; wrap: word-wrap;
-            text: "Belum ada audio offline.\nTap ikon Unduh (⬇) di tab Cari atau Koleksi untuk simpan audio & putar tanpa Wi-Fi.";
+            text: "No offline audio yet.\nTap the Download icon in Search or Playlists to save tracks for offline listening.";
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
         }
         Flickable {
@@ -346,20 +346,20 @@ export component TubeApp inherits Rectangle {
         }
     }
 
-    // ================ TAB 2: KOLEKSI (Playlists / Collections) ================
+    // ================ TAB 2: PLAYLISTS ================
     if TubeG.open-col-id == "" && TubeG.tab == 2: Rectangle {
         x: 0; y: 122px; width: parent.width; height: parent.height - 122px - root.bottom-space;
 
         Field {
             x: 12px; y: 2px; width: parent.width - 102px; height: 42px;
             text <=> root.new-col-name;
-            placeholder: "Nama koleksi baru (mis. Santai)…";
+            placeholder: "New playlist name…";
             accepted(t) => { TubeG.create-col(t); root.new-col-name = ""; }
         }
         Rectangle {
             x: parent.width - 84px; y: 4px; width: 72px; height: 38px; border-radius: 19px;
             background: bct.pressed ? Theme.primary.darker(0.15) : Theme.primary;
-            Text { text: "+ Buat"; color: Theme.on-primary; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
+            Text { text: "+ New"; color: Theme.on-primary; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
             bct := TouchArea {
                 clicked => {
                     if (root.new-col-name != "") {
@@ -381,14 +381,14 @@ export component TubeApp inherits Rectangle {
         }
     }
 
-    // ================ TAB 3: RIWAYAT (History) ================
+    // ================ TAB 3: HISTORY ================
     if TubeG.open-col-id == "" && TubeG.tab == 3: Rectangle {
         x: 0; y: 122px; width: parent.width; height: parent.height - 122px - root.bottom-space;
 
         if TubeG.history.length == 0: Text {
             x: 24px; y: 120px; width: parent.width - 48px;
             horizontal-alignment: center;
-            text: "Riwayat pemutaran masih kosong.";
+            text: "Playback history is empty.";
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
         }
         Flickable {
@@ -403,7 +403,7 @@ export component TubeApp inherits Rectangle {
         }
     }
 
-    // ================ INSIDE OPEN KOLEKSI ================
+    // ================ INSIDE OPEN PLAYLIST ================
     if TubeG.open-col-id != "": Rectangle {
         x: 0; y: 28px; width: parent.width; height: parent.height - 28px - root.bottom-space;
         background: Theme.surface;
@@ -422,14 +422,14 @@ export component TubeApp inherits Rectangle {
         }
         HorizontalLayout {
             x: 12px; y: 52px; height: 34px; spacing: 7px;
-            SmallPill { label: "Putar"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-collection(TubeG.open-col-id, false); } }
-            SmallPill { label: "Acak"; glyph: Icons.shuffle; clicked => { TubeG.play-collection(TubeG.open-col-id, true); } }
-            SmallPill { label: "Unduh Semua"; glyph: Icons.download; clicked => { TubeG.download-collection(TubeG.open-col-id); } }
+            SmallPill { label: "Play"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-collection(TubeG.open-col-id, false); } }
+            SmallPill { label: "Shuffle"; glyph: Icons.shuffle; clicked => { TubeG.play-collection(TubeG.open-col-id, true); } }
+            SmallPill { label: "Download All"; glyph: Icons.download; clicked => { TubeG.download-collection(TubeG.open-col-id); } }
         }
         if TubeG.col-items.length == 0: Text {
             x: 24px; y: 140px; width: parent.width - 48px;
             horizontal-alignment: center; wrap: word-wrap;
-            text: "Koleksi ini belum ada audio.\nTap tombol (+) di lagu mana saja untuk memasukkannya ke sini.";
+            text: "No tracks in this playlist yet.\nTap (+) on any track to add it here.";
             color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13.5px;
         }
         Flickable {
@@ -450,7 +450,7 @@ export component TubeApp inherits Rectangle {
         y: parent.height - root.bottom-space - 44px;
         width: 190px; height: 34px; border-radius: 17px;
         background: Theme.inverse-surface;
-        Text { text: "Menyiapkan audio…"; color: Theme.inverse-on-surface; font-family: Theme.body; font-size: 12.5px; font-weight: 600; }
+        Text { text: "Loading audio…"; color: Theme.inverse-on-surface; font-family: Theme.body; font-size: 12.5px; font-weight: 600; }
     }
 
     // ---------------- Quick Audio Controls Strip (above NowBar when CheipTube is active) ----------------
@@ -462,9 +462,9 @@ export component TubeApp inherits Rectangle {
             SmallPill { label: "-15s"; clicked => { TubeG.skip(-15); } }
             SmallPill { label: "+15s"; clicked => { TubeG.skip(15); } }
             SmallPill { label: TubeG.speed; clicked => { TubeG.cycle-speed(); } }
-            SmallPill { label: "Ulang"; active: TubeG.loop-on; clicked => { TubeG.loop-on = !TubeG.loop-on; } }
+            SmallPill { label: "Repeat"; active: TubeG.loop-on; clicked => { TubeG.loop-on = !TubeG.loop-on; } }
             SmallPill {
-                label: TubeG.cur-offline ? "Offline" : "Unduh";
+                label: TubeG.cur-offline ? "Offline" : "Save";
                 active: TubeG.cur-offline;
                 clicked => {
                     if (!TubeG.cur-offline && TubeG.cur-vid != "") {
@@ -477,7 +477,7 @@ export component TubeApp inherits Rectangle {
 
     NowBar { x: 0; y: parent.height - 76px; width: parent.width; }
 
-    // ---------------- "Tambah ke Koleksi" Bottom Sheet ----------------
+    // ---------------- "Save to Playlist" Bottom Sheet ----------------
     if TubeG.pick-open: Rectangle {
         width: parent.width; height: parent.height;
         background: #00000077;
@@ -494,7 +494,7 @@ export component TubeApp inherits Rectangle {
 
             Text {
                 x: 18px; y: 14px; width: parent.width - 62px;
-                text: "Simpan ke Koleksi";
+                text: "Save to Playlist";
                 color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 600;
             }
             Rectangle {
@@ -510,13 +510,13 @@ export component TubeApp inherits Rectangle {
             Field {
                 x: 14px; y: 66px; width: parent.width - 96px; height: 40px;
                 text <=> root.pick-new-col;
-                placeholder: "Buat koleksi baru…";
+                placeholder: "Create new playlist…";
                 accepted(t) => { TubeG.create-col(t); root.pick-new-col = ""; }
             }
             Rectangle {
                 x: parent.width - 76px; y: 68px; width: 62px; height: 36px; border-radius: 18px;
                 background: Theme.primary;
-                Text { text: "+ Buat"; color: Theme.on-primary; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+                Text { text: "+ New"; color: Theme.on-primary; font-family: Theme.body; font-size: 12px; font-weight: 700; }
                 TouchArea {
                     clicked => {
                         if (root.pick-new-col != "") {

@@ -1,0 +1,98 @@
+// App Options & Info: Classic 2008 iPhone OS 2 Pinstripe Grouped Settings Page
+import { Theme } from "theme.slint";
+import { AppOpts, OptRow } from "data.slint";
+import { Icon, Icons, StatusBar, PillButton, Switch, Segmented, PinstripeBg, IosNavBar } from "components.slint";
+
+component Group inherits Rectangle {
+    in property <bool> first;
+    in property <bool> last;
+    in property <bool> pressed;
+    border-top-left-radius: root.first ? 10px : 0px;
+    border-top-right-radius: root.first ? 10px : 0px;
+    border-bottom-left-radius: root.last ? 10px : 0px;
+    border-bottom-right-radius: root.last ? 10px : 0px;
+    border-width: 1px;
+    border-color: Theme.ios-card-border;
+    background: root.pressed ? #256be0 : #ffffff;
+}
+
+component OptLine inherits Group {
+    in property <OptRow> o;
+    property <bool> sub: root.o.hint != "";
+    height: root.o.kind == 1 ? (root.sub ? 114px : 96px) : (root.sub ? 66px : 52px);
+    pressed: ta.pressed && root.o.kind == 2;
+    VerticalLayout {
+        x: 16px; y: root.o.kind == 1 ? 10px : 0px;
+        width: parent.width - (root.o.kind == 0 ? 96px : 36px);
+        height: root.o.kind == 1 ? (root.sub ? 44px : 24px) : parent.height;
+        alignment: center; spacing: 2px;
+        Text { text: root.o.label; color: root.pressed ? #ffffff : #11151b; font-family: Theme.body; font-size: 15.5px; font-weight: 700; overflow: elide; }
+        if root.sub: Text { text: root.o.hint; color: root.pressed ? #dbeaff : #5b6778; font-family: Theme.body; font-size: 12.5px; overflow: elide; }
+    }
+    if root.o.kind == 2: Icon { x: parent.width - 30px; d: Icons.chevron; size: 18px; tint: root.pressed ? #ffffff : #9ba5b3; }
+    ta := TouchArea {
+        enabled: root.o.kind == 2;
+        clicked => { AppOpts.run(root.o.key); }
+    }
+    if root.o.kind == 0: Switch {
+        x: parent.width - 72px; on: root.o.on;
+        toggled(v) => { AppOpts.toggle(root.o.key, v); }
+    }
+    if root.o.kind == 1: Segmented {
+        x: 12px; y: parent.height - 48px; width: parent.width - 24px;
+        items: root.o.choices; selected: root.o.sel;
+        picked(i) => { AppOpts.pick(root.o.key, i); }
+    }
+}
+
+component Head inherits Text {
+    height: 36px;
+    color: #465366; font-family: Theme.body; font-size: 13px; font-weight: 700;
+    vertical-alignment: bottom;
+}
+
+export component AppOptsPage inherits Rectangle {
+    PinstripeBg { width: parent.width; height: parent.height; }
+    TouchArea { }
+    StatusBar { y: 0; width: parent.width; }
+    IosNavBar {
+        y: 28px; width: parent.width; style: 0;
+        title: AppOpts.name;
+        back: true; back-label: "Back";
+        go-back => { AppOpts.open = false; }
+    }
+    Flickable {
+        x: 12px; y: 72px; width: parent.width - 24px; height: parent.height - 72px;
+        content-height: body.preferred-height + 32px;
+        body := VerticalLayout {
+            width: parent.width; alignment: start; spacing: 0px; padding-top: 14px;
+            // Glossy 2008 rounded-square app emblem + name & version
+            Rectangle {
+                height: 152px;
+                Rectangle {
+                    x: (parent.width - 76px) / 2; y: 4px; width: 76px; height: 76px;
+                    border-radius: 15px; border-width: 1px; border-color: #16489c;
+                    background: @linear-gradient(180deg, #62a5f2 0%, #2464d1 100%);
+                    clip: true;
+                    Rectangle {
+                        x: -12px; y: -36px; width: 100px; height: 70px; border-radius: 50px;
+                        background: @linear-gradient(180deg, #ffffff66 0%, #ffffff18 100%);
+                    }
+                    if AppOpts.glyph != "": Icon { d: AppOpts.glyph; size: 38px; tint: #ffffff; }
+                }
+                Text { y: 88px; width: parent.width; text: AppOpts.name; color: #1a2028; font-family: Theme.display; font-weight: 700; font-size: 22px; horizontal-alignment: center; overflow: elide; }
+                Text { y: 118px; width: parent.width; text: "Version " + AppOpts.version; color: #4f5c6e; font-family: Theme.body; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+            }
+            HorizontalLayout {
+                alignment: center; spacing: 8px; height: 52px; padding-bottom: 10px;
+                if !AppOpts.installed: PillButton { label: "Install"; icon: Icons.download; solid: true; clicked => { AppOpts.add(); } }
+                if AppOpts.installed && AppOpts.has-update: PillButton { label: "Update"; icon: Icons.update; solid: true; clicked => { AppOpts.update(); } }
+                PillButton { label: "Store"; icon: Icons.bag-f; active: AppOpts.installed && !AppOpts.has-update; clicked => { AppOpts.store-page(); } }
+                if AppOpts.installed && AppOpts.removable: PillButton { label: "Remove"; icon: Icons.trash; danger: true; clicked => { AppOpts.remove(); } }
+            }
+            if AppOpts.options.length > 0: Head { text: "OPTIONS"; }
+            if AppOpts.options.length > 0: Rectangle { height: 6px; }
+            for o[i] in AppOpts.options: OptLine { o: o; first: i == 0; last: i == AppOpts.options.length - 1; }
+        }
+    }
+}

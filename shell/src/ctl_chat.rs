@@ -288,7 +288,7 @@ fn http_post_json(url: &str, body: serde_json::Value, timeout_s: u64) -> Result<
                     return Err(err.to_string());
                 }
             }
-            Err(if txt.is_empty() { "Permintaan gagal".into() } else { txt })
+            Err(if txt.is_empty() { "Request failed".into() } else { txt })
         }
         Err(e) => Err(e.to_string()),
     }
@@ -469,7 +469,7 @@ fn poll_wa(ui: &AppWindow, force: bool) {
                 }
                 Err(_) => {
                     g.set_state("offline".into());
-                    g.set_error("Layanan cheip-wa belum aktif".into());
+                    g.set_error("cheip-wa service is not running".into());
                 }
             }
         });
@@ -642,7 +642,7 @@ fn poll_tg(ui: &AppWindow, force: bool) {
                 }
                 Err(_) => {
                     g.set_state("offline".into());
-                    g.set_error("Layanan cheip-tg belum aktif".into());
+                    g.set_error("cheip-tg service is not running".into());
                 }
             }
         });
@@ -699,7 +699,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             let Some(ui) = w.upgrade() else { return };
             let phone = phone.trim().to_string();
             if phone.is_empty() {
-                controller::toast(&ui, "Masukkan nomor HP WhatsApp dulu");
+                controller::toast(&ui, "Enter your WhatsApp phone number first");
                 return;
             }
             ui.global::<WaG>().set_busy(true);
@@ -747,7 +747,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         g.set_viewer_open(false);
                         g.set_chats(ModelRc::new(VecModel::from(Vec::<ChatListRow>::new())));
                         g.set_messages(ModelRc::new(VecModel::from(Vec::<ChatMsgRow>::new())));
-                        controller::toast(&ui, "WhatsApp keluar");
+                        controller::toast(&ui, "Signed out of WhatsApp");
                         poll_wa(&ui, true);
                     });
                 });
@@ -833,7 +833,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     c.muted = muted;
                 }
             });
-            controller::toast(&ui, if muted { "Chat dibisukan (Mute)" } else { "Notifikasi chat diaktifkan" });
+            controller::toast(&ui, if muted { "Chat muted" } else { "Chat notifications enabled" });
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -866,7 +866,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     c.pinned = pinned;
                 }
             });
-            controller::toast(&ui, if pinned { "Chat disematkan (Pin)" } else { "Pin chat dilepas" });
+            controller::toast(&ui, if pinned { "Chat pinned" } else { "Chat unpinned" });
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -899,7 +899,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     c.archived = archived;
                 }
             });
-            controller::toast(&ui, if archived { "Chat diarsipkan" } else { "Dikeluarkan dari Arsip" });
+            controller::toast(&ui, if archived { "Chat archived" } else { "Unarchived chat" });
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -977,7 +977,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         if let Err(e) = res {
-                            controller::toast(&ui, &format!("Gagal kirim: {e}"));
+                            controller::toast(&ui, &format!("Send failed: {e}"));
                         }
                         poll_wa(&ui, true);
                     });
@@ -998,11 +998,11 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
-                crate::ctl_pick::ask(&ui, "Kirim Foto / File ke WhatsApp", false, false, "Pictures", move |picked| {
+                crate::ctl_pick::ask(&ui, "Send Photo / File to WhatsApp", false, false, "Pictures", move |picked| {
                     let Some(paths) = picked else { return };
                     let Some(path) = paths.into_iter().next() else { return };
                     if let Some(ui) = w2.upgrade() {
-                        controller::toast(&ui, "Mengunggah & mengirim media…");
+                        controller::toast(&ui, "Uploading & sending media…");
                     }
                     let w3 = w2.clone();
                     crate::bg(move || {
@@ -1014,8 +1014,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         let _ = slint::invoke_from_event_loop(move || {
                             let Some(ui) = w3.upgrade() else { return };
                             match res {
-                                Ok(_) => controller::toast(&ui, "Media terkirim"),
-                                Err(e) => controller::toast(&ui, &format!("Gagal kirim media: {e}")),
+                                Ok(_) => controller::toast(&ui, "Media sent"),
+                                Err(e) => controller::toast(&ui, &format!("Failed to send media: {e}")),
                             }
                             poll_wa(&ui, true);
                         });
@@ -1074,7 +1074,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                                 poll_wa(&ui, true);
                             }
                             Err(e) => {
-                                controller::toast(&ui, &format!("Foto tidak dapat diunduh: {e}"));
+                                controller::toast(&ui, &format!("Could not download photo: {e}"));
                             }
                         }
                     });
@@ -1091,7 +1091,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             if mid.is_empty() {
                 return;
             }
-            controller::toast(&ui, "Mengunduh media…");
+            controller::toast(&ui, "Downloading media…");
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -1100,8 +1100,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         match res {
-                            Ok(_) => controller::toast(&ui, "Media selesai diunduh"),
-                            Err(e) => controller::toast(&ui, &format!("Gagal unduh: {e}")),
+                            Ok(_) => controller::toast(&ui, "Media downloaded"),
+                            Err(e) => controller::toast(&ui, &format!("Download failed: {e}")),
                         }
                         poll_wa(&ui, true);
                     });
@@ -1116,7 +1116,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             let Some(ui) = w.upgrade() else { return };
             let path = ui.global::<WaG>().get_viewer_path().to_string();
             if path.is_empty() {
-                controller::toast(&ui, "Foto belum siap disimpan");
+                controller::toast(&ui, "Photo is not ready to save yet");
                 return;
             }
             #[cfg(feature = "native")]
@@ -1127,8 +1127,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         match res {
-                            Ok(_) => controller::toast(&ui, "Foto disimpan ke Pictures/WhatsApp"),
-                            Err(e) => controller::toast(&ui, &format!("Gagal simpan: {e}")),
+                            Ok(_) => controller::toast(&ui, "Photo saved to Pictures/WhatsApp"),
+                            Err(e) => controller::toast(&ui, &format!("Save failed: {e}")),
                         }
                     });
                 });
@@ -1157,7 +1157,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         match res {
-                            Ok(_) => controller::toast(&ui, if for_everyone { "Pesan ditarik untuk semua" } else { "Pesan dihapus" }),
+                            Ok(_) => controller::toast(&ui, if for_everyone { "Message deleted for everyone" } else { "Message deleted" }),
                             Err(e) => controller::toast(&ui, &e),
                         }
                         poll_wa(&ui, true);
@@ -1210,7 +1210,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             if p.exists() {
                 crate::ctl_audio::play_tube_local(&ui, &p, "Voice Note WhatsApp", "WhatsApp", None);
             } else {
-                controller::toast(&ui, "Audio sedang diunduh…");
+                controller::toast(&ui, "Downloading voice note…");
             }
         }
     });
@@ -1252,7 +1252,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         if let Err(e) = res {
                             ui.global::<TgG>().set_error(e.into());
                         } else {
-                            controller::toast(&ui, "Konfigurasi API Telegram tersimpan");
+                            controller::toast(&ui, "Telegram API config saved");
                         }
                         poll_tg(&ui, true);
                     });
@@ -1291,7 +1291,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             let Some(ui) = w.upgrade() else { return };
             let phone = phone.trim().to_string();
             if phone.is_empty() {
-                controller::toast(&ui, "Masukkan nomor HP Telegram dulu");
+                controller::toast(&ui, "Enter your Telegram phone number first");
                 return;
             }
             ui.global::<TgG>().set_busy(true);
@@ -1307,7 +1307,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         if let Err(e) = res {
                             ui.global::<TgG>().set_error(e.into());
                         } else {
-                            controller::toast(&ui, "Kode OTP dikirim ke Telegram Anda");
+                            controller::toast(&ui, "Login code sent to your Telegram");
                         }
                         poll_tg(&ui, true);
                     });
@@ -1389,7 +1389,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         g.set_open_chat_id("".into());
                         g.set_chats(ModelRc::new(VecModel::from(Vec::<ChatListRow>::new())));
                         g.set_messages(ModelRc::new(VecModel::from(Vec::<ChatMsgRow>::new())));
-                        controller::toast(&ui, "Telegram keluar");
+                        controller::toast(&ui, "Signed out of Telegram");
                         poll_tg(&ui, true);
                     });
                 });
@@ -1464,7 +1464,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     c.muted = muted;
                 }
             });
-            controller::toast(&ui, if muted { "Chat Telegram dibisukan" } else { "Notifikasi Telegram aktif" });
+            controller::toast(&ui, if muted { "Telegram chat muted" } else { "Telegram notifications enabled" });
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -1497,7 +1497,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     c.pinned = pinned;
                 }
             });
-            controller::toast(&ui, if pinned { "Chat disematkan (Pin)" } else { "Pin dilepas" });
+            controller::toast(&ui, if pinned { "Chat pinned" } else { "Chat unpinned" });
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -1530,7 +1530,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     c.archived = archived;
                 }
             });
-            controller::toast(&ui, if archived { "Chat diarsipkan" } else { "Dikeluarkan dari Arsip" });
+            controller::toast(&ui, if archived { "Chat archived" } else { "Unarchived chat" });
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -1602,7 +1602,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         if let Err(e) = res {
-                            controller::toast(&ui, &format!("Gagal kirim: {e}"));
+                            controller::toast(&ui, &format!("Send failed: {e}"));
                         }
                         poll_tg(&ui, true);
                     });
@@ -1623,11 +1623,11 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
-                crate::ctl_pick::ask(&ui, "Kirim Foto / File ke Telegram", false, false, "Pictures", move |picked| {
+                crate::ctl_pick::ask(&ui, "Send Photo / File to Telegram", false, false, "Pictures", move |picked| {
                     let Some(paths) = picked else { return };
                     let Some(path) = paths.into_iter().next() else { return };
                     if let Some(ui) = w2.upgrade() {
-                        controller::toast(&ui, "Mengunggah & mengirim ke Telegram…");
+                        controller::toast(&ui, "Uploading & sending to Telegram…");
                     }
                     let w3 = w2.clone();
                     crate::bg(move || {
@@ -1639,8 +1639,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                         let _ = slint::invoke_from_event_loop(move || {
                             let Some(ui) = w3.upgrade() else { return };
                             match res {
-                                Ok(_) => controller::toast(&ui, "Media Telegram terkirim"),
-                                Err(e) => controller::toast(&ui, &format!("Gagal kirim media: {e}")),
+                                Ok(_) => controller::toast(&ui, "Telegram media sent"),
+                                Err(e) => controller::toast(&ui, &format!("Failed to send media: {e}")),
                             }
                             poll_tg(&ui, true);
                         });
@@ -1694,7 +1694,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                                 }
                                 poll_tg(&ui, true);
                             }
-                            Err(e) => controller::toast(&ui, &format!("Gagal unduh foto: {e}")),
+                            Err(e) => controller::toast(&ui, &format!("Photo download failed: {e}")),
                         }
                     });
                 });
@@ -1711,7 +1711,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             if mid.is_empty() {
                 return;
             }
-            controller::toast(&ui, "Mengunduh media Telegram…");
+            controller::toast(&ui, "Downloading Telegram media…");
             #[cfg(feature = "native")]
             {
                 let w2 = ui.as_weak();
@@ -1720,8 +1720,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         match res {
-                            Ok(_) => controller::toast(&ui, "Media Telegram selesai diunduh"),
-                            Err(e) => controller::toast(&ui, &format!("Gagal unduh: {e}")),
+                            Ok(_) => controller::toast(&ui, "Telegram media downloaded"),
+                            Err(e) => controller::toast(&ui, &format!("Download failed: {e}")),
                         }
                         poll_tg(&ui, true);
                     });
@@ -1736,7 +1736,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             let Some(ui) = w.upgrade() else { return };
             let path = ui.global::<TgG>().get_viewer_path().to_string();
             if path.is_empty() {
-                controller::toast(&ui, "Foto belum siap disimpan");
+                controller::toast(&ui, "Photo is not ready to save yet");
                 return;
             }
             #[cfg(feature = "native")]
@@ -1747,8 +1747,8 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         match res {
-                            Ok(_) => controller::toast(&ui, "Foto disimpan ke Pictures/Telegram"),
-                            Err(e) => controller::toast(&ui, &format!("Gagal simpan: {e}")),
+                            Ok(_) => controller::toast(&ui, "Photo saved to Pictures/Telegram"),
+                            Err(e) => controller::toast(&ui, &format!("Save failed: {e}")),
                         }
                     });
                 });
@@ -1777,7 +1777,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(ui) = w2.upgrade() else { return };
                         match res {
-                            Ok(_) => controller::toast(&ui, if for_everyone { "Pesan dihapus untuk semua" } else { "Pesan dihapus" }),
+                            Ok(_) => controller::toast(&ui, if for_everyone { "Message deleted for everyone" } else { "Message deleted" }),
                             Err(e) => controller::toast(&ui, &e),
                         }
                         poll_tg(&ui, true);
@@ -1795,7 +1795,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
             if p.exists() {
                 crate::ctl_audio::play_tube_local(&ui, &p, "Voice Note Telegram", "Telegram", None);
             } else {
-                controller::toast(&ui, "Audio sedang diunduh…");
+                controller::toast(&ui, "Downloading voice note…");
             }
         }
     });

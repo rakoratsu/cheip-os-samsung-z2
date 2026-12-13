@@ -1,0 +1,282 @@
+// Cheip Web: Classic 2008 iPhone OS 2 Mobile Safari Chrome
+import { Theme } from "theme.slint";
+import { WebG, WebTab, Shell, AppOpts } from "data.slint";
+import { Icon, Icons, Field, Switch, BottomSheet, IosNavBar, IosNavBtn, PinstripeBg } from "components.slint";
+
+component BarButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 42px; height: 40px; border-radius: 6px;
+    background: ta.pressed && root.enabled ? #00000033 : transparent;
+    Icon { d: root.icon; size: 21px; tint: root.enabled ? #ffffff : #ffffff55; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// Classic 2008 Steel-Blue Glossy Mobile Safari Bottom Bar
+export component WebBar inherits Rectangle {
+    height: 54px;
+    background: @linear-gradient(180deg, Theme.ios-nav-top 0%, Theme.ios-nav-mid1 49%, Theme.ios-nav-mid2 50%, Theme.ios-nav-bot 100%);
+    Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff55; }
+    // Loading progress bar along top edge
+    Rectangle {
+        y: 0; height: 3px; width: parent.width * (WebG.loading ? max(0.05, WebG.progress) : 0);
+        background: #4db8ff;
+        animate width { duration: 220ms; easing: ease-out; }
+    }
+    BarButton { x: 4px; y: 7px; icon: Icons.back; enabled: WebG.can-back; clicked => { WebG.back(); } }
+    // Recessed white Safari URL pill
+    Rectangle {
+        x: 50px; y: 9px; width: parent.width - 50px - 96px; height: 36px; border-radius: 8px;
+        border-width: 1px; border-color: #36475c;
+        background: ap.pressed ? #e6eef8 : #ffffff;
+        Icon { x: 10px; d: WebG.secure ? Icons.lock-f : Icons.info; size: 14px; tint: WebG.secure ? #2ba314 : #5b6778; }
+        Text {
+            x: 28px; width: parent.width - 38px - (WebG.lite ? 20px : 0px) - (WebG.playing ? 20px : 0px); height: parent.height;
+            text: WebG.loading && WebG.title == "" ? "Loading…" : (WebG.host != "" ? WebG.host : "Search or enter URL");
+            color: WebG.host != "" ? #11151b : #6c7788;
+            font-family: Theme.body; font-size: 13.5px; font-weight: 600; vertical-alignment: center; overflow: elide;
+        }
+        if WebG.playing: Icon { x: parent.width - (WebG.lite ? 42px : 24px); d: Icons.music-f; size: 15px; tint: #256be0; }
+        if WebG.lite: Icon { x: parent.width - 24px; d: Icons.leaf-f; size: 15px; tint: #2ba314; }
+        ap := TouchArea { clicked => { WebG.editing = true; } }
+    }
+    // Safari page count square
+    Rectangle {
+        x: parent.width - 90px; y: 7px; width: 42px; height: 40px; border-radius: 6px;
+        background: tb.pressed ? #00000033 : transparent;
+        Rectangle {
+            width: 22px; height: 22px; border-radius: 4px; border-width: 2px; border-color: #ffffff;
+            Text { text: WebG.tabs.length > 99 ? ":D" : WebG.tabs.length; color: #ffffff; font-family: Theme.body; font-size: 11px; font-weight: 700; }
+        }
+        tb := TouchArea { clicked => { WebG.tabs-open = true; } }
+    }
+    BarButton { x: parent.width - 46px; y: 7px; icon: Icons.more; clicked => { WebG.menu-open = true; } }
+}
+
+// Address Entry Screen (2008 Steel-Blue URL Bar + White Suggestions Table)
+export component WebAddress inherits Rectangle {
+    background: #ffffff;
+    TouchArea { }
+    init => { f.text = WebG.url; f.focus-it(); f.select-all-text(); WebG.typed(""); }
+
+    Rectangle {
+        x: 0; y: 28px; width: parent.width; height: 50px;
+        background: @linear-gradient(180deg, Theme.ios-nav-top 0%, Theme.ios-nav-mid1 49%, Theme.ios-nav-mid2 50%, Theme.ios-nav-bot 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: Theme.ios-nav-border; }
+        f := Field {
+            x: 8px; y: 5px; width: parent.width - 84px; height: 40px;
+            placeholder: "Search or type address";
+            kind: InputType.text;
+            edited(t) => { WebG.typed(t); }
+            accepted(t) => { WebG.editing = false; WebG.go(t); }
+        }
+        IosNavBtn { x: parent.width - self.width - 8px; y: 10px; label: "Cancel"; clicked => { WebG.editing = false; } }
+    }
+
+    property <length> bm-h: WebG.bookmarks.length > 0 ? 44px : 0px;
+    if WebG.bookmarks.length > 0: Rectangle {
+        x: 0; y: 78px; width: parent.width; height: 44px;
+        background: @linear-gradient(180deg, #eff2f6 0%, #dce2ea 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #aeb6c2; }
+        Flickable {
+            x: 0; y: 0; width: parent.width; height: 44px;
+            content-width: bmrow.preferred-width + 20px;
+            bmrow := HorizontalLayout {
+                x: 10px; height: 32px; y: 6px; spacing: 6px;
+                for b[i] in WebG.bookmarks: Rectangle {
+                    width: min(160px, bt.preferred-width + 38px); border-radius: 6px;
+                    border-width: 1px; border-color: #9ba5b3;
+                    background: bta.pressed ? #cfd7e3 : @linear-gradient(180deg, #ffffff 0%, #dfe4ec 100%);
+                    Icon { x: 8px; d: Icons.star-f; size: 14px; tint: #256be0; }
+                    bt := Text { x: 26px; width: parent.width - 34px; text: b.title; color: #1a2028; font-family: Theme.body; font-size: 12.5px; font-weight: 700; vertical-alignment: center; overflow: elide; height: parent.height; }
+                    bta := TouchArea {
+                        property <bool> long: false;
+                        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.long = false; } }
+                        clicked => { if (!self.long) { WebG.editing = false; WebG.go(b.url); } }
+                    }
+                    Timer { interval: 600ms; running: bta.pressed && !bta.long; triggered => { bta.long = true; WebG.remove-bookmark(i); } }
+                }
+            }
+        }
+    }
+    Flickable {
+        y: 78px + root.bm-h; height: parent.height - self.y;
+        content-height: WebG.suggestions.length * 56px + 12px;
+        for s[i] in WebG.suggestions: Rectangle {
+            y: i * 56px; height: 56px; width: parent.width;
+            background: st.pressed ? #256be0 : #ffffff;
+            Icon { x: 14px; d: s.url == "" ? Icons.search : Icons.history; size: 18px; tint: st.pressed ? #ffffff : #256be0; }
+            Text { x: 44px; y: 8px; width: parent.width - 58px; text: s.title; color: st.pressed ? #ffffff : #11151b; font-family: Theme.body; font-size: 14.5px; font-weight: 700; overflow: elide; }
+            Text { x: 44px; y: 29px; width: parent.width - 58px; text: s.host; color: st.pressed ? #dbeaff : #5b6778; font-family: Theme.body; font-size: 12px; overflow: elide; }
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            st := TouchArea { clicked => { WebG.editing = false; WebG.go(s.url == "" ? s.title : s.url); } }
+        }
+    }
+}
+
+// Classic 2008 Dark Charcoal Safari Pages Overview
+export component WebTabs inherits Rectangle {
+    background: #181c22;
+    for i in 44: Rectangle { x: i * 12px; y: 0; width: 5px; height: parent.height; background: #20252d; }
+    TouchArea { }
+    IosNavBar {
+        y: 28px; width: parent.width; style: 1;
+        title: WebG.tabs.length == 1 ? "1 Page" : WebG.tabs.length + " Pages";
+        IosNavBtn { x: 8px; y: 7px; bar-style: 1; label: "New Page"; clicked => { WebG.tabs-open = false; WebG.new-tab(); } }
+        IosNavBtn { x: parent.width - self.width - 8px; y: 7px; label: "Done"; blue: true; clicked => { WebG.tabs-open = false; } }
+    }
+    property <length> cw: (root.width - 36px) / 2;
+    Flickable {
+        y: 80px; height: parent.height - 88px;
+        content-height: ceil(WebG.tabs.length / 2) * 156px + 12px;
+        for t[i] in WebG.tabs: Rectangle {
+            x: 12px + mod(i, 2) * (root.cw + 12px); y: floor(i / 2) * 156px;
+            width: root.cw; height: 144px; border-radius: 10px;
+            background: #ffffff;
+            border-width: i == WebG.cur ? 3px : 1px; border-color: i == WebG.cur ? #4db8ff : #697585;
+            drop-shadow-blur: 8px; drop-shadow-color: #00000066;
+            clip: true;
+            // Mini blue Safari title bar on each card
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 28px;
+                background: i == WebG.cur
+                    ? @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%)
+                    : @linear-gradient(180deg, #8aa0bc 0%, #5b7597 100%);
+                Text { x: 8px; width: parent.width - 36px; height: parent.height; vertical-alignment: center; text: t.host; color: #ffffff; font-family: Theme.body; font-size: 11px; font-weight: 700; overflow: elide; }
+            }
+            Text { x: 10px; y: 36px; width: parent.width - 20px; height: 98px; text: t.title; color: #1a2028; font-family: Theme.body; font-size: 13.5px; font-weight: 600; wrap: word-wrap; overflow: elide; }
+            TouchArea { clicked => { WebG.select(i); WebG.tabs-open = false; } }
+            Rectangle {
+                x: parent.width - 26px; y: 2px; width: 24px; height: 24px; border-radius: 12px;
+                background: xc.pressed ? #c41e1e : #00000055;
+                Icon { d: Icons.close; size: 14px; tint: #ffffff; }
+                xc := TouchArea { clicked => { WebG.close(i); } }
+            }
+        }
+    }
+}
+
+component MenuRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 48px;
+    background: ta.pressed && root.enabled ? #256be0 : #ffffff;
+    Icon { x: 18px; d: root.icon; size: 20px; tint: root.enabled ? (ta.pressed ? #ffffff : #256be0) : #9ba5b3; }
+    Text { x: 50px; text: root.label; color: root.enabled ? (ta.pressed ? #ffffff : #11151b) : #9ba5b3; font-family: Theme.body; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+    Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component BarRound inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 44px; border-radius: 8px;
+    border-width: 1px; border-color: #9ba5b3;
+    background: ta.pressed && root.enabled ? #cfd7e3 : @linear-gradient(180deg, #ffffff 0%, #dfe4ec 100%);
+    Icon { d: root.icon; size: 20px; tint: root.enabled ? #1a2028 : #9ba5b3; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+export component WebMenu inherits Rectangle {
+    BottomSheet {
+        width: root.width; height: root.height;
+        open: true;
+        sheet-height: col.preferred-height + 34px;
+        closed => { WebG.menu-open = false; }
+        col := VerticalLayout {
+            y: 22px; height: self.preferred-height;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 12px; padding-bottom: 10px; spacing: 8px; height: 54px;
+                BarRound { icon: Icons.back; enabled: WebG.can-back; clicked => { WebG.menu-open = false; WebG.back(); } }
+                BarRound { icon: Icons.forward; enabled: WebG.can-forward; clicked => { WebG.menu-open = false; WebG.forward(); } }
+                BarRound { icon: WebG.loading ? Icons.close : Icons.refresh; clicked => { WebG.menu-open = false; if (WebG.loading) { WebG.stop(); } else { WebG.reload(); } } }
+                BarRound { icon: Icons.plus; clicked => { WebG.menu-open = false; WebG.new-tab(); } }
+            }
+            Rectangle {
+                height: 60px; background: #ffffff;
+                Icon { x: 16px; d: Icons.leaf-f; size: 20px; tint: #2ba314; }
+                Text { x: 46px; y: 10px; text: "Lite Mode"; color: #11151b; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                Text { x: 46px; y: 31px; width: parent.width - 126px; text: "No ads, no trackers, faster pages"; color: #5b6778; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                Switch { x: parent.width - 72px; on: WebG.lite; toggled(v) => { WebG.set-lite(v); } }
+                Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            }
+            Rectangle {
+                height: 60px; background: #ffffff;
+                Icon { x: 16px; d: Icons.music-f; size: 20px; tint: #256be0; }
+                Text { x: 46px; y: 10px; text: "Background & screen-off"; color: #11151b; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                Text { x: 46px; y: 31px; width: parent.width - 126px; text: "Keep audio & web active"; color: #5b6778; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                Switch { x: parent.width - 72px; on: WebG.bg-keep; toggled(v) => { WebG.set-bg-keep(v); } }
+                Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            }
+            Rectangle {
+                height: 60px; background: #ffffff;
+                Icon { x: 16px; d: Icons.globe-f; size: 20px; tint: #256be0; }
+                Text { x: 46px; y: 10px; text: "Desktop site"; color: #11151b; font-family: Theme.body; font-size: 14.5px; font-weight: 700; }
+                Text { x: 46px; y: 31px; width: parent.width - 126px; text: "Request desktop version"; color: #5b6778; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                Switch { x: parent.width - 72px; on: WebG.desktop; toggled(v) => { WebG.set-desktop(v); } }
+                Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+            }
+            MenuRow { icon: WebG.bookmarked ? Icons.star-f : Icons.star; label: WebG.bookmarked ? "Remove Bookmark" : "Add Bookmark"; enabled: WebG.url != ""; clicked => { WebG.menu-open = false; WebG.toggle-bookmark(); } }
+            MenuRow { icon: Icons.plus; label: "Add to Home Screen"; enabled: WebG.url != ""; clicked => { WebG.menu-open = false; WebG.home-sheet = true; } }
+            MenuRow { icon: Icons.home; label: "Start Page"; clicked => { WebG.menu-open = false; WebG.copy-link(); } }
+            MenuRow { icon: Icons.tabs; label: "Pages"; clicked => { WebG.menu-open = false; WebG.tabs-open = true; } }
+            MenuRow { icon: Icons.gear; label: "Settings"; clicked => { WebG.menu-open = false; AppOpts.show("browser"); } }
+        }
+    }
+}
+
+export component WebHomeSheet inherits Rectangle {
+    property <string> glyph: "";
+    background: #00000088;
+    TouchArea { clicked => { WebG.home-sheet = false; } }
+    card := Rectangle {
+        x: 16px; width: root.width - 32px; height: 274px;
+        y: max(40px, (root.height - self.height) / 2 - 40px);
+        border-radius: 12px; border-width: 1px; border-color: #5b6675;
+        background: #eef1f5; clip: true;
+        TouchArea { }
+        IosNavBar {
+            y: 0; width: parent.width; style: 0;
+            title: "Add to Home";
+            IosNavBtn { x: 8px; y: 7px; label: "Cancel"; clicked => { WebG.home-sheet = false; } }
+            IosNavBtn { x: parent.width - self.width - 8px; y: 7px; label: "Add"; blue: true; clicked => { WebG.home-sheet = false; WebG.add-home(f.text, root.glyph); } }
+        }
+        f := Field { x: 14px; y: 58px; width: parent.width - 28px; text: WebG.title != "" ? WebG.title : WebG.host; placeholder: "Name"; }
+        Text { x: 16px; y: 118px; text: "Icon"; color: #465366; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
+        HorizontalLayout {
+            x: 14px; y: 142px; width: parent.width - 28px; height: 50px; spacing: 6px;
+            for g in [{ k: "", d: Icons.globe }, { k: "globe", d: Icons.globe-f }, { k: "star", d: Icons.star-f }, { k: "music", d: Icons.music-f }, { k: "video", d: Icons.video-f }, { k: "message", d: Icons.message-f }, { k: "doc", d: Icons.doc-f }]: Rectangle {
+                border-radius: 8px;
+                border-width: 1px; border-color: root.glyph == g.k ? #18428c : #aeb6c2;
+                background: root.glyph == g.k ? @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%) : #ffffff;
+                Icon { d: g.d; size: 20px; tint: root.glyph == g.k ? #ffffff : #465366; }
+                TouchArea { clicked => { root.glyph = g.k; } }
+            }
+        }
+    }
+}
+
+// Iconic Glossy Black iOS Text Selection Callout Bar
+export component WebSelBar inherits Rectangle {
+    width: row.preferred-width + 12px; height: 40px; border-radius: 8px;
+    border-width: 1px; border-color: #0b0d10;
+    background: @linear-gradient(180deg, #525760 0%, #26292e 49%, #141619 50%, #1d2025 100%);
+    drop-shadow-blur: 10px; drop-shadow-color: #00000080; drop-shadow-offset-y: 2px;
+    row := HorizontalLayout {
+        x: 6px; spacing: 2px;
+        for b[i] in [{ t: "Copy" }, { t: "Select All" }, { t: "Search" }]: Rectangle {
+            width: lbl.preferred-width + 22px; border-radius: 6px;
+            background: ta.pressed ? #256be0 : transparent;
+            lbl := Text { text: b.t; color: #ffffff; font-family: Theme.body; font-size: 13.5px; font-weight: 700; }
+            ta := TouchArea {
+                clicked => {
+                    if (i == 0) { WebG.sel-copy(); } else if (i == 1) { WebG.sel-all(); } else { WebG.sel-search(); }
+                }
+            }
+        }
+    }
+}

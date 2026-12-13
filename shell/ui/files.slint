@@ -174,7 +174,7 @@ export component FilesApp inherits Rectangle {
             }
             Text {
                 x: 68px; y: 35px; width: parent.width - 154px; overflow: elide;
-                text: Files.drop-on ? Files.drop-url : "Kirim/ambil file via browser Wi-Fi";
+                text: Files.drop-on ? Files.drop-url : "Send & receive files over Wi-Fi";
                 color: Files.drop-on ? Theme.accent : Theme.muted;
                 font-family: Theme.body; font-size: 11.5px; font-weight: Files.drop-on ? 700 : 400;
             }
@@ -187,7 +187,7 @@ export component FilesApp inherits Rectangle {
                 x: parent.width - 80px; y: 21px; width: 68px; height: 32px; border-radius: 16px;
                 background: Files.drop-on ? Theme.error : Theme.accent;
                 Text {
-                    text: Files.drop-on ? "Stop" : "Mulai";
+                    text: Files.drop-on ? "Stop" : "Start";
                     color: Files.drop-on ? Theme.on-error : Theme.on-primary;
                     font-family: Theme.body; font-size: 12px; font-weight: 700;
                     horizontal-alignment: center; vertical-alignment: center;
@@ -852,21 +852,21 @@ export component FilesApp inherits Rectangle {
                 Icon { x: (parent.width - 24px) / 2; y: 20px; d: Icons.trash; size: 24px; tint: Theme.error; }
                 vct := Text {
                     x: 22px; y: 56px; width: parent.width - 44px; height: self.preferred-height;
-                    text: "Hapus " + Files.viewer-title + "?";
+                    text: "Delete " + Files.viewer-title + "?";
                     horizontal-alignment: center; wrap: word-wrap;
                     color: Theme.on-surface; font-family: Theme.display; font-size: 18px; font-weight: 500;
                 }
                 vcs := Text {
                     x: 22px; y: vct.y + vct.height + 8px; width: parent.width - 44px; height: self.preferred-height;
-                    text: "File akan dihapus permanen dari penyimpanan";
+                    text: "This file will be permanently deleted";
                     horizontal-alignment: center; wrap: word-wrap;
                     color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
                 }
                 HorizontalLayout {
                     x: 20px; y: parent.height - 60px; width: parent.width - 40px; height: 40px; spacing: 8px; alignment: end;
-                    PillButton { label: "Batal"; clicked => { root.confirm-viewer-del = false; } }
+                    PillButton { label: "Cancel"; clicked => { root.confirm-viewer-del = false; } }
                     PillButton {
-                        label: "Hapus"; danger: true;
+                        label: "Delete"; danger: true;
                         clicked => {
                             root.confirm-viewer-del = false;
                             Files.delete-viewer();

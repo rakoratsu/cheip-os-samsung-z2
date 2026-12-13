@@ -619,7 +619,7 @@ export component CameraApp inherits Rectangle {
             }
             Text {
                 y: 94px; width: parent.width;
-                text: "Ketuk shutter batal"; color: #ffd60a;
+                text: "Tap shutter to cancel"; color: #ffd60a;
                 font-family: Theme.body; font-size: 10.5px; font-weight: 600;
                 horizontal-alignment: center;
             }
@@ -790,7 +790,7 @@ export component CameraApp inherits Rectangle {
                     border-width: !Cam.video-mic ? 1px : 0px;
                     border-color: #ff6961;
                     Text {
-                        text: Cam.video-mic ? "Mic: On" : "Mic: Bisu";
+                        text: Cam.video-mic ? "Mic: On" : "Mic: Mute";
                         color: !Cam.video-mic ? #ff6961 : #ffffff;
                         font-family: Theme.body; font-size: 11px; font-weight: 700;
                         horizontal-alignment: center; vertical-alignment: center;
@@ -914,7 +914,7 @@ export component CameraApp inherits Rectangle {
             width: 58px; height: 32px;
             Text {
                 y: 2px; width: parent.width; horizontal-alignment: center;
-                text: "FOTO";
+                text: "PHOTO";
                 color: Cam.mode == 0 ? #ffd60a : #ffffff80;
                 font-family: Theme.body; font-size: 12.5px; font-weight: Cam.mode == 0 ? 700 : 600;
             }
@@ -944,7 +944,7 @@ export component CameraApp inherits Rectangle {
             TouchArea { clicked => { Shell.haptic(); Cam.mode = 1; } }
         }
         Text {
-            text: "FOTO"; vertical-alignment: center;
+            text: "PHOTO"; vertical-alignment: center;
             color: Cam.mode == 0 ? #ffd60a : #ffffff77;
             font-family: Theme.body; font-size: 11px; font-weight: 700;
             TouchArea { clicked => { if (Cam.rec) { Cam.toggle-record(); } Shell.haptic(); Cam.mode = 0; } }

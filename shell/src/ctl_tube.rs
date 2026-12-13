@@ -20,13 +20,13 @@ use crate::controller::{self, Shared};
 use crate::{AppWindow, TubeColRow, TubeG, TubeRow};
 
 const CATS: [(&str, &str); 7] = [
-    ("Trending", "musik trending indonesia terbaru"),
-    ("Musik", "lagu indonesia populer terbaru"),
+    ("Trending", "trending music hits"),
+    ("Music", "popular music playlist"),
     ("Lofi", "lofi hip hop chill beats"),
-    ("Podcast", "podcast indonesia terbaru"),
-    ("Berita", "berita indonesia hari ini"),
-    ("Kajian", "kajian islam terbaru"),
-    ("Santai", "lagu akustik santai indonesia"),
+    ("Podcast", "popular podcast episodes"),
+    ("News", "world news live"),
+    ("Acoustic", "acoustic chill music"),
+    ("Focus", "ambient focus study music"),
 ];
 
 const SPEEDS: [(f64, &str); 5] = [
@@ -38,7 +38,7 @@ const SPEEDS: [(f64, &str); 5] = [
 ];
 
 const UA_WEB: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36";
-const UA_IOS: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const UA_IOS_PRODUCER: &str = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
 const UA_VR: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -89,6 +89,8 @@ struct ResolvedAudio {
     play_url: String,
     /// Direct upstream M4A URL (for pure-Rust chunked offline download without ffmpeg)
     direct_url: Option<String>,
+    /// Optional HLS audio playlist URL (fallback if direct download ever hits 403)
+    hls_url: Option<String>,
     direct_ua: String,
     direct_len: u64,
 }
@@ -178,7 +180,7 @@ fn ensure_db_defaults(db: &mut TubeDb) {
             0,
             Collection {
                 id: "fav".into(),
-                name: "Favorit".into(),
+                name: "Favorites".into(),
                 items: Vec::new(),
             },
         );
@@ -306,9 +308,9 @@ fn push_all_lists(ui: &AppWindow) {
 
         let total_b: u64 = s.db.offline.iter().map(|o| o.size_bytes).sum();
         let off_sum = if s.db.offline.is_empty() {
-            "Belum ada audio offline".to_string()
+            "No offline audio yet".to_string()
         } else {
-            format!("{} audio tersimpan · {}", s.db.offline.len(), fmt_size(total_b))
+            format!("{} saved track(s) · {}", s.db.offline.len(), fmt_size(total_b))
         };
 
         (feed, offline, history, cols, col_items, col_name, off_sum)
@@ -786,6 +788,28 @@ fn fetch_player_pair(vid: &str, vd: Option<String>) -> (Option<Value>, Option<Va
     let vd_a = vd.clone();
     let vd_b = vd;
 
+    // Primary: IOS_PRODUCER (returns direct itag 140/139 M4A + HLS without 1MB 403 cap!)
+    let h_iosp = std::thread::spawn(move || {
+        let client = json!({
+            "clientName": "IOS_PRODUCER",
+            "clientVersion": "0.147.945",
+            "deviceMake": "Apple",
+            "deviceModel": "iPhone16,2",
+            "osName": "iPhone",
+            "osVersion": "18.3.2.22D82",
+            "hl": "id",
+            "gl": "ID"
+        });
+        yt_post(
+            "player",
+            json!({ "videoId": vid_a, "contentCheckOk": true, "racyCheckOk": true }),
+            client,
+            UA_IOS_PRODUCER,
+            vd_a.as_deref(),
+        )
+        .ok()
+    });
+    // Secondary fallback: ANDROID_VR
     let h_vr = std::thread::spawn(move || {
         let client = json!({
             "clientName": "ANDROID_VR",
@@ -800,102 +824,95 @@ fn fetch_player_pair(vid: &str, vd: Option<String>) -> (Option<Value>, Option<Va
         });
         yt_post(
             "player",
-            json!({ "videoId": vid_a, "contentCheckOk": true, "racyCheckOk": true }),
-            client,
-            UA_VR,
-            vd_a.as_deref(),
-        )
-        .ok()
-    });
-    let h_ios = std::thread::spawn(move || {
-        let client = json!({
-            "clientName": "IOS",
-            "clientVersion": "20.10.4",
-            "deviceMake": "Apple",
-            "deviceModel": "iPhone16,2",
-            "osName": "iPhone",
-            "osVersion": "18.3.2.22D82",
-            "hl": "id",
-            "gl": "ID"
-        });
-        yt_post(
-            "player",
             json!({ "videoId": vid_b, "contentCheckOk": true, "racyCheckOk": true }),
             client,
-            UA_IOS,
+            UA_VR,
             vd_b.as_deref(),
         )
         .ok()
     });
-    (h_vr.join().ok().flatten(), h_ios.join().ok().flatten())
+    (h_iosp.join().ok().flatten(), h_vr.join().ok().flatten())
 }
 
 #[cfg(feature = "native")]
 fn yt_resolve_audio(vid: &str) -> Result<ResolvedAudio, String> {
     let vd = ensure_visitor(false);
-    let (mut r_vr, mut r_ios) = fetch_player_pair(vid, vd);
+    let (mut r_iosp, mut r_vr) = fetch_player_pair(vid, vd);
 
-    let vr_login = r_vr
+    let need_refresh = r_iosp
         .as_ref()
         .and_then(|r| r.pointer("/playabilityStatus/status"))
         .and_then(|x| x.as_str())
-        == Some("LOGIN_REQUIRED");
-    if vr_login {
+        != Some("OK");
+    if need_refresh {
         if let Some(fresh) = ensure_visitor(true) {
-            let (rv2, ri2) = fetch_player_pair(vid, Some(fresh));
+            let (ri2, rv2) = fetch_player_pair(vid, Some(fresh));
+            if ri2.is_some() { r_iosp = ri2; }
             if rv2.is_some() { r_vr = rv2; }
-            if ri2.is_some() { r_ios = ri2; }
         }
     }
 
-    let det = r_vr
+    let det = r_iosp
         .as_ref()
         .and_then(|r| r.get("videoDetails"))
-        .or_else(|| r_ios.as_ref().and_then(|r| r.get("videoDetails")));
+        .or_else(|| r_vr.as_ref().and_then(|r| r.get("videoDetails")));
     let title = det.and_then(|d| d.get("title")).and_then(|x| x.as_str()).unwrap_or("YouTube Audio").to_string();
     let channel = det.and_then(|d| d.get("author")).and_then(|x| x.as_str()).unwrap_or("").to_string();
 
-    // Prefer direct M4A (itag 140/139) -> works via chunked-Range proxy AND direct pure-Rust offline download!
-    let direct = r_vr
+    let hls_manifest = r_iosp
+        .as_ref()
+        .and_then(|r| r.pointer("/streamingData/hlsManifestUrl"))
+        .and_then(|x| x.as_str())
+        .map(|u| (u, UA_IOS_PRODUCER))
+        .or_else(|| {
+            r_vr.as_ref()
+                .and_then(|r| r.pointer("/streamingData/hlsManifestUrl"))
+                .and_then(|x| x.as_str())
+                .map(|u| (u, UA_VR))
+        });
+
+    // Prefer IOS_PRODUCER direct M4A (itag 140/139) -> full-speed chunked Range without 1MB 403 cap!
+    let direct = r_iosp
         .as_ref()
         .and_then(pick_direct_audio)
-        .map(|(m, u, l)| (m, u, l, UA_VR))
-        .or_else(|| r_ios.as_ref().and_then(pick_direct_audio).map(|(m, u, l)| (m, u, l, UA_IOS)));
+        .map(|(m, u, l)| (m, u, l, UA_IOS_PRODUCER))
+        .or_else(|| r_vr.as_ref().and_then(pick_direct_audio).map(|(m, u, l)| (m, u, l, UA_VR)));
 
     if let Some((mime, url, clen, ua)) = direct {
         if let Some(local_url) = register_stream(url.clone(), ua, &mime, clen) {
+            let hls_audio = hls_manifest.and_then(|(hu, hua)| parse_hls_audio(hu, hua).or_else(|| Some(hu.to_string())));
             return Ok(ResolvedAudio {
                 title,
                 channel,
                 play_url: local_url,
                 direct_url: Some(url),
+                hls_url: hls_audio,
                 direct_ua: ua.to_string(),
                 direct_len: clen,
             });
         }
     }
 
-    // Fallback: HLS audio track (for live streams or rare videos without adaptiveFormats URLs)
-    let hls_ios = r_ios.as_ref().and_then(|r| r.pointer("/streamingData/hlsManifestUrl")).and_then(|x| x.as_str());
-    let hls_vr = r_vr.as_ref().and_then(|r| r.pointer("/streamingData/hlsManifestUrl")).and_then(|x| x.as_str());
-    if let Some((hu, ua)) = hls_ios.map(|u| (u, UA_IOS)).or_else(|| hls_vr.map(|u| (u, UA_VR))) {
+    // Fallback: HLS audio track (for live streams or videos without adaptiveFormats URLs)
+    if let Some((hu, ua)) = hls_manifest {
         let play_url = parse_hls_audio(hu, ua).unwrap_or_else(|| hu.to_string());
         return Ok(ResolvedAudio {
             title,
             channel,
-            play_url,
+            play_url: play_url.clone(),
             direct_url: None,
+            hls_url: Some(play_url),
             direct_ua: ua.to_string(),
             direct_len: 0,
         });
     }
 
-    let reason = r_vr
+    let reason = r_iosp
         .as_ref()
         .and_then(|r| r.pointer("/playabilityStatus/reason"))
         .and_then(|x| x.as_str())
-        .or_else(|| r_ios.as_ref().and_then(|r| r.pointer("/playabilityStatus/reason")).and_then(|x| x.as_str()))
-        .unwrap_or("Audio tidak tersedia atau dibatasi");
+        .or_else(|| r_vr.as_ref().and_then(|r| r.pointer("/playabilityStatus/reason")).and_then(|x| x.as_str()))
+        .unwrap_or("Audio unavailable or restricted");
     Err(reason.to_string())
 }
 
@@ -1026,7 +1043,7 @@ fn play_track_at(ui: &AppWindow, queue: Vec<TrackItem>, idx: usize) {
                         push_all_lists(&ui);
                     }
                     Err(e) => {
-                        controller::toast(&ui, &format!("Gagal putar audio: {}", e.chars().take(64).collect::<String>()));
+                        controller::toast(&ui, &format!("Playback failed: {}", e.chars().take(64).collect::<String>()));
                     }
                 }
             });
@@ -1069,6 +1086,19 @@ pub fn on_leave(_ui: &AppWindow) {}
 // ---------------------------------------------------------------- Offline M4A Downloader (pure Rust chunked!)
 
 #[cfg(feature = "native")]
+fn download_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
+        .resolver(|addr: &str| {
+            let mut addrs: Vec<SocketAddr> = addr.to_socket_addrs()?.collect();
+            addrs.sort_by_key(|a| if a.is_ipv4() { 0 } else { 1 });
+            Ok(addrs)
+        })
+        .build()
+}
+
+#[cfg(feature = "native")]
 fn download_direct_m4a(vid: &str, title: &str, url: &str, ua: &str, total_len: u64, dst: &PathBuf) -> Result<u64, String> {
     let part = dst.with_extension("m4a.part");
     let mut f = fs::File::create(&part).map_err(|e| e.to_string())?;
@@ -1084,9 +1114,9 @@ fn download_direct_m4a(vid: &str, title: &str, url: &str, ua: &str, total_len: u
     };
 
     const CHUNK: u64 = 512 * 1024;
-    let ag = agent();
+    let ag = download_agent();
     let mut cur = 0u64;
-    let mut buf = [0u8; 16384];
+    let mut chunk_buf: Vec<u8> = Vec::with_capacity(CHUNK as usize);
     let mut last_pct = 0i32;
 
     loop {
@@ -1095,58 +1125,57 @@ fn download_direct_m4a(vid: &str, title: &str, url: &str, ua: &str, total_len: u
         }
         let hi = if total > 0 { (cur + CHUNK - 1).min(total - 1) } else { cur + CHUNK - 1 };
         let range_hdr = format!("bytes={cur}-{hi}");
-        let mut resp_opt = None;
         let mut last_err = String::new();
-        for attempt in 0..3 {
+        let mut got_chunk = false;
+
+        // Buffer each 512KB chunk before writing to disk so transient Wi-Fi drops
+        // retry cleanly without corrupting or discarding the partial download!
+        for attempt in 0..4 {
+            chunk_buf.clear();
             match ag.get(url).set("User-Agent", ua).set("Range", &range_hdr).call() {
-                Ok(r) => {
-                    resp_opt = Some(r);
-                    break;
+                Ok(resp) => {
+                    let mut reader = resp.into_reader();
+                    match reader.read_to_end(&mut chunk_buf) {
+                        Ok(_) => {
+                            got_chunk = true;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = e.to_string();
+                        }
+                    }
                 }
                 Err(e) => {
                     last_err = e.to_string();
-                    if attempt < 2 {
-                        std::thread::sleep(Duration::from_millis(250));
-                    }
                 }
             }
+            if attempt < 3 {
+                std::thread::sleep(Duration::from_millis(350 * (attempt as u64 + 1)));
+            }
         }
-        let Some(resp) = resp_opt else {
+        if !got_chunk {
             let _ = fs::remove_file(&part);
             return Err(last_err);
-        };
-        let mut reader = resp.into_reader();
-        let mut chunk_read = 0u64;
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    f.write_all(&buf[..n]).map_err(|e| {
-                        let _ = fs::remove_file(&part);
-                        e.to_string()
-                    })?;
-                    chunk_read += n as u64;
-                }
-                Err(e) => {
-                    let _ = fs::remove_file(&part);
-                    return Err(e.to_string());
-                }
-            }
         }
-        if chunk_read == 0 {
+        if chunk_buf.is_empty() {
             break;
         }
+        f.write_all(&chunk_buf).map_err(|e| {
+            let _ = fs::remove_file(&part);
+            e.to_string()
+        })?;
+        let chunk_read = chunk_buf.len() as u64;
         let expected = hi - cur + 1;
         cur += chunk_read;
         if total > 0 {
             let pct = ((cur * 100) / total).min(100) as i32;
-            if pct >= last_pct + 15 || pct == 100 {
+            if pct >= last_pct + 10 || pct == 100 {
                 last_pct = pct;
                 let short: String = title.chars().take(34).collect();
                 controller::work_notif(
                     &format!("tube-dl-{vid}"),
                     "tube",
-                    "Unduh Offline",
+                    "Offline Download",
                     &format!("{short} ({pct}%)"),
                     Some(pct as f32 / 100.0),
                 );
@@ -1161,57 +1190,95 @@ fn download_direct_m4a(vid: &str, title: &str, url: &str, ua: &str, total_len: u
     let sz = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     if sz < 4096 {
         let _ = fs::remove_file(&part);
-        return Err("File audio terlalu kecil / gagal".into());
+        return Err("Audio file too small or corrupt".into());
     }
     fs::rename(&part, dst).map_err(|e| e.to_string())?;
     Ok(sz)
 }
 
 #[cfg(feature = "native")]
+fn download_hls_m4a(hls_url: &str, ua: &str, dst: &PathBuf) -> Result<u64, String> {
+    let part = dst.with_extension("m4a.part");
+    let out = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-user_agent",
+            ua,
+            "-i",
+            hls_url,
+            "-vn",
+            "-c:a",
+            "copy",
+            "-bsf:a",
+            "aac_adtstoasc",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ])
+        .arg(&part)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() && fs::metadata(&part).map(|m| m.len() > 4096).unwrap_or(false) {
+        fs::rename(&part, dst).map_err(|e| e.to_string())?;
+        Ok(fs::metadata(dst).map(|m| m.len()).unwrap_or(0))
+    } else {
+        let _ = fs::remove_file(&part);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.lines().next().unwrap_or("ffmpeg HLS download failed");
+        Err(detail.to_string())
+    }
+}
+
+#[cfg(feature = "native")]
 fn start_download_item(ui: &AppWindow, item: TrackItem, quiet_toast: bool) {
     if is_offline(&item.vid) {
         if !quiet_toast {
-            controller::toast(ui, "Audio sudah tersimpan offline");
+            controller::toast(ui, "Already saved offline");
         }
         return;
     }
     let already = STATE.with(|s| !s.borrow_mut().downloading.insert(item.vid.clone()));
     if already {
         if !quiet_toast {
-            controller::toast(ui, "Sedang mengunduh audio ini…");
+            controller::toast(ui, "Download already in progress…");
         }
         return;
     }
     push_all_lists(ui);
     let short: String = item.title.chars().take(36).collect();
     if !quiet_toast {
-        controller::toast(ui, &format!("Mengunduh offline: {short}…"));
+        controller::toast(ui, &format!("Downloading offline: {short}…"));
     }
-    controller::work_notif(&format!("tube-dl-{}", item.vid), "tube", "Unduh Offline", &format!("{short}…"), Some(-1.0));
+    controller::work_notif(&format!("tube-dl-{}", item.vid), "tube", "Offline Download", &format!("{short}…"), Some(-1.0));
 
     let w = ui.as_weak();
     crate::bg(move || {
         ensure_thumb_sync(&item.vid);
         let dst = offline_path(&item.vid);
         let result = yt_resolve_audio(&item.vid).and_then(|aud| {
-            if let Some(durl) = aud.direct_url {
+            let direct_res = if let Some(durl) = aud.direct_url {
                 download_direct_m4a(&item.vid, &item.title, &durl, &aud.direct_ua, aud.direct_len, &dst)
             } else {
-                // Fallback to ffmpeg for HLS-only streams
-                let part = dst.with_extension("m4a.part");
-                let out = std::process::Command::new("ffmpeg")
-                    .args(["-y", "-v", "error", "-i", &aud.play_url, "-vn", "-c:a", "copy", "-f", "mp4"])
-                    .arg(&part)
-                    .output()
-                    .map_err(|e| e.to_string())?;
-                if out.status.success() && fs::rename(&part, &dst).is_ok() {
-                    Ok(fs::metadata(&dst).map(|m| m.len()).unwrap_or(0))
-                } else {
-                    let _ = fs::remove_file(&part);
-                    Err("ffmpeg gagal unduh HLS".into())
+                Err("No direct stream available".into())
+            };
+            match direct_res {
+                Ok(sz) => Ok(sz),
+                Err(err) => {
+                    eprintln!("tube: direct download {} failed ({err}), trying HLS fallback", item.vid);
+                    if let Some(hurl) = aud.hls_url {
+                        download_hls_m4a(&hurl, &aud.direct_ua, &dst)
+                    } else {
+                        Err(err)
+                    }
                 }
             }
         });
+        if let Err(ref e) = result {
+            eprintln!("tube: offline download failed for {}: {e}", item.vid);
+        }
 
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = w.upgrade() else { return };
@@ -1238,12 +1305,12 @@ fn start_download_item(ui: &AppWindow, item: TrackItem, quiet_toast: bool) {
                     controller::work_notif(
                         &format!("tube-dl-{}", item.vid),
                         "tube",
-                        "Tersimpan Offline",
+                        "Saved Offline",
                         &format!("{} ({})", short, fmt_size(sz)),
                         None,
                     );
                     if !quiet_toast {
-                        controller::toast(&ui, &format!("Tersimpan offline: {short}"));
+                        controller::toast(&ui, &format!("Saved offline: {short}"));
                     }
                     if ui.global::<TubeG>().get_cur_vid().as_str() == item.vid.as_str() {
                         ui.global::<TubeG>().set_cur_offline(true);
@@ -1252,9 +1319,9 @@ fn start_download_item(ui: &AppWindow, item: TrackItem, quiet_toast: bool) {
                 }
                 Err(e) => {
                     let msg: String = e.chars().take(55).collect();
-                    controller::work_notif(&format!("tube-dl-{}", item.vid), "tube", "Unduh Gagal", &msg, None);
+                    controller::work_notif(&format!("tube-dl-{}", item.vid), "tube", "Download Failed", &msg, None);
                     if !quiet_toast {
-                        controller::toast(&ui, &format!("Gagal unduh: {msg}"));
+                        controller::toast(&ui, &format!("Download failed: {msg}"));
                     }
                 }
             }
@@ -1299,7 +1366,7 @@ fn run_search(ui: &AppWindow, query: String) {
                         fetch_thumbs(&ui, vids);
                     }
                     Err(e) => {
-                        g.set_error(format!("Offline / gagal memuat YouTube: {}", e.chars().take(65).collect::<String>()).into());
+                        g.set_error(format!("Offline / failed to load YouTube: {}", e.chars().take(65).collect::<String>()).into());
                     }
                 }
             });
@@ -1412,7 +1479,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     .collect()
             });
             if list.is_empty() {
-                controller::toast(&ui, "Belum ada audio offline");
+                controller::toast(&ui, "No offline audio yet");
                 return;
             }
             if shuffle {
@@ -1436,7 +1503,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     .unwrap_or_default()
             });
             if list.is_empty() {
-                controller::toast(&ui, "Koleksi masih kosong");
+                controller::toast(&ui, "Collection is empty");
                 return;
             }
             if shuffle {
@@ -1478,7 +1545,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 ui.global::<TubeG>().set_cur_offline(false);
             }
             push_all_lists(&ui);
-            controller::toast(&ui, "Audio offline dihapus");
+            controller::toast(&ui, "Offline audio deleted");
         }
     });
 
@@ -1496,11 +1563,11 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                     .unwrap_or_default()
             });
             if items.is_empty() {
-                controller::toast(&ui, "Semua audio di koleksi ini sudah offline!");
+                controller::toast(&ui, "All tracks in this collection are already offline");
                 return;
             }
             let n = items.len();
-            controller::toast(&ui, &format!("Mengunduh {n} audio untuk mode offline…"));
+            controller::toast(&ui, &format!("Downloading {n} track(s) for offline playback…"));
             for it in items.into_iter().take(20) {
                 start_download_item(&ui, it, true);
             }
@@ -1552,7 +1619,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 save_db(&s.db);
             });
             push_all_lists(&ui);
-            controller::toast(&ui, &format!("Koleksi \"{name}\" dibuat"));
+            controller::toast(&ui, &format!("Collection \"{name}\" created"));
         }
     });
 
@@ -1561,7 +1628,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
         move |cid| {
             let Some(ui) = w.upgrade() else { return };
             if cid.as_str() == "fav" {
-                controller::toast(&ui, "Koleksi Favorit tidak dapat dihapus");
+                controller::toast(&ui, "Favorites collection cannot be deleted");
                 return;
             }
             STATE.with(|s| {
@@ -1574,7 +1641,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 g.set_open_col_id("".into());
             }
             push_all_lists(&ui);
-            controller::toast(&ui, "Koleksi dihapus");
+            controller::toast(&ui, "Collection deleted");
         }
     });
 
@@ -1619,9 +1686,9 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 };
                 save_db(&s.db);
                 Some(if added {
-                    format!("Ditambahkan ke {cname}")
+                    format!("Added to {cname}")
                 } else {
-                    format!("Dihapus dari {cname}")
+                    format!("Removed from {cname}")
                 })
             });
             push_all_lists(&ui);
@@ -1643,7 +1710,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 save_db(&s.db);
             });
             push_all_lists(&ui);
-            controller::toast(&ui, "Dihapus dari koleksi");
+            controller::toast(&ui, "Removed from collection");
         }
     });
 
@@ -1675,7 +1742,7 @@ pub fn wire(ui: &AppWindow, _st: &Shared) {
                 save_db(&s.db);
             });
             push_all_lists(&ui);
-            controller::toast(&ui, "Riwayat dibersihkan");
+            controller::toast(&ui, "History cleared");
         }
     });
 }

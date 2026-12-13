@@ -880,6 +880,12 @@ fn apply_screen_off(ui: &AppWindow, s: &mut State, off: bool) {
     if s.screen_off {
         g.set_controls_open(false);
         g.set_screen(ScreenId::Lock);
+        // Re-lock WhatsApp & Telegram automatically whenever screen locks
+        let sysg = ui.global::<Sys>();
+        if sysg.get_lock_type() != 0 {
+            sysg.set_wa_unlocked(false);
+            sysg.set_tg_unlocked(false);
+        }
     }
     g.set_screen_off(s.screen_off);
     g.set_power_menu(false);
@@ -2164,6 +2170,12 @@ fn capture_app(ui: &AppWindow) {
         return;
     }
     let id = g.get_app_id().to_string();
+    // Never capture/cache screenshots of PIN-locked WhatsApp or Telegram chats
+    let sysg = ui.global::<Sys>();
+    if sysg.get_lock_type() != 0 && ((id == "wa" && sysg.get_lock_wa()) || (id == "tg" && sysg.get_lock_tg())) {
+        SHOTS.with(|m| { m.borrow_mut().remove(id.as_str()); });
+        return;
+    }
     ui.global::<Shell>().set_capturing(true);
     let buf = ui.window().take_snapshot();
     ui.global::<Shell>().set_capturing(false);
@@ -3152,12 +3164,27 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         s.recents.retain(|r| r.id != id.as_str());
         crate::ctl_mem::revived(id.as_str());
         s.recents.insert(0, Recent { id: id.to_string(), name, android });
-        // Its last picture (if any) carries the opening animation
+        // Re-lock WA/TG whenever switching to another app (unless "Unlock once until screen locks" is enabled),
+        // and never show cached shot for locked chat apps
         {
+            let sysg = ui.global::<Sys>();
+            let stay = sysg.get_lock_stay_unlocked();
+            if !stay && id.as_str() != "wa" && sysg.get_lock_type() != 0 {
+                sysg.set_wa_unlocked(false);
+            }
+            if !stay && id.as_str() != "tg" && sysg.get_lock_type() != 0 {
+                sysg.set_tg_unlocked(false);
+            }
             let g = ui.global::<Shell>();
-            match SHOTS.with(|m| m.borrow().get(id.as_str()).cloned()) {
-                Some(img) => { g.set_app_shot(img); g.set_has_app_shot(true); }
-                None => g.set_has_app_shot(false),
+            let hide_shot = sysg.get_lock_type() != 0
+                && ((id.as_str() == "wa" && sysg.get_lock_wa()) || (id.as_str() == "tg" && sysg.get_lock_tg()));
+            if hide_shot {
+                g.set_has_app_shot(false);
+            } else {
+                match SHOTS.with(|m| m.borrow().get(id.as_str()).cloned()) {
+                    Some(img) => { g.set_app_shot(img); g.set_has_app_shot(true); }
+                    None => g.set_has_app_shot(false),
+                }
             }
         }
         // Android apps open through the compositor (ctl_wl): container, session, window
@@ -3215,8 +3242,17 @@ pub fn wire(ui: &AppWindow, store: Store, now: NaiveDateTime, live: bool) -> Sha
         if ui.global::<Shell>().get_close_drag() <= 0.0 {
             capture_app(&ui);
         }
-        if ui.global::<Shell>().get_app_id() == "tube" {
+        let closing_id = ui.global::<Shell>().get_app_id().to_string();
+        if closing_id == "tube" {
             crate::ctl_tube::on_leave(&ui);
+        }
+        if !ui.global::<Sys>().get_lock_stay_unlocked() {
+            if closing_id == "wa" && ui.global::<Sys>().get_lock_type() != 0 {
+                ui.global::<Sys>().set_wa_unlocked(false);
+            }
+            if closing_id == "tg" && ui.global::<Sys>().get_lock_type() != 0 {
+                ui.global::<Sys>().set_tg_unlocked(false);
+            }
         }
         ui.global::<Shell>().set_app_open(false);
         #[cfg(feature = "native")]

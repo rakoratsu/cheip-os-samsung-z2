@@ -938,6 +938,18 @@ PY
 		sync; umount "$m"
 		setsid sh -c 'sleep 2; reboot' >/dev/null 2>&1 &
 		;;
+	set-theme)
+		t="${2:-basic}"
+		case "$t" in
+			basic|classic2008) ;;
+			*) echo "usage: set-theme basic|classic2008" >&2; exit 2 ;;
+		esac
+		mkdir -p /var/lib/cheip
+		printf '%s\n' "$t" > /var/lib/cheip/ui-theme
+		rm -f /run/user/*/gpu-ui-fails /run/user/*/gpu-ui-started 2>/dev/null || true
+		sync
+		setsid sh -c 'sleep 0.4; pkill -TERM -f "^/usr/bin/cheip-shell" 2>/dev/null || rc-service cheip-shell restart >/dev/null 2>&1' >/dev/null 2>&1 &
+		;;
 	power)
 		# Boot files right before any restart (an update may have regenerated
 		# them), but never in the way of the restart itself: 0.6.16 hung here

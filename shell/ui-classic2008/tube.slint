@@ -1,0 +1,582 @@
+// CheipTube: Classic 2008 iPhone OS 2 Audio-First YouTube + Offline + Koleksi
+import { Theme } from "theme.slint";
+import { Audio, TubeG, TubeRow, TubeColRow } from "data.slint";
+import { Icon, Icons, StatusBar, Field, CheipLoader, IosNavBar, IosNavBtn, PinstripeBg } from "components.slint";
+import { NowBar, NowFull } from "audio.slint";
+
+component TubeTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 30px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.on ? #18428c : #8c96a4;
+    background: root.on
+        ? @linear-gradient(180deg, #5e9cf7 0%, #2a6ee0 49%, #1f5fc9 50%, #296cd9 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #dfe4ec 100%);
+    Text {
+        text: root.label;
+        color: root.on ? #ffffff : #24303e;
+        font-family: Theme.body;
+        font-size: 11.5px;
+        font-weight: 700;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component CatChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    width: lb.preferred-width + 18px;
+    height: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.on ? #18428c : #9ba5b3;
+    background: root.on
+        ? @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%)
+        : @linear-gradient(180deg, #ffffff 0%, #e1e6ed 100%);
+    lb := Text {
+        text: root.label;
+        color: root.on ? #ffffff : #24303e;
+        font-family: Theme.body;
+        font-size: 11.5px;
+        font-weight: 700;
+    }
+    TouchArea { clicked => { root.clicked(); } }
+}
+
+component SmallPill inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph: "";
+    in property <bool> primary: false;
+    in property <bool> active: false;
+    in property <bool> dark: false;
+    callback clicked();
+    width: hl.preferred-width + 16px;
+    height: 30px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.primary ? #18428c : root.active ? #1c6b0c : root.dark ? #0b0d10 : #939dab;
+    background: root.primary
+        ? (ta.pressed ? @linear-gradient(180deg, #1b4fa8 0%, #2f6fd6 100%) : @linear-gradient(180deg, #5e9cf7 0%, #2a6ee0 49%, #1f5fc9 50%, #296cd9 100%))
+        : root.active
+            ? @linear-gradient(180deg, #72d64b 0%, #3ca81a 49%, #2b920d 50%, #37a316 100%)
+            : root.dark
+                ? (ta.pressed ? #1a1e24 : @linear-gradient(180deg, #5a6069 0%, #31353b 49%, #22252a 50%, #2b2f35 100%))
+                : (ta.pressed ? #cfd7e3 : @linear-gradient(180deg, #ffffff 0%, #dfe4ec 100%));
+    hl := HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+        if root.glyph != "": Icon {
+            d: root.glyph;
+            size: 14px;
+            y: 8px;
+            tint: (root.primary || root.active || root.dark) ? #ffffff : #24303e;
+        }
+        Text {
+            text: root.label;
+            color: (root.primary || root.active || root.dark) ? #ffffff : #24303e;
+            font-family: Theme.body;
+            font-size: 11.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component AudioTrackRow inherits Rectangle {
+    in property <TubeRow> item;
+    in property <bool> show-trash: false;
+    callback play();
+    callback add-col();
+    callback dl-or-del();
+
+    height: 72px;
+    background: ta.pressed ? #256be0 : (root.item.playing ? #eaf2ff : #ffffff);
+    ta := TouchArea { clicked => { root.play(); } }
+
+    // Classic framed 2008 thumbnail
+    Rectangle {
+        x: 10px; y: 9px; width: 70px; height: 54px; border-radius: 4px;
+        border-width: 1px; border-color: #9ba5b3;
+        clip: true;
+        background: #232830;
+        if root.item.has-thumb: Image {
+            width: parent.width; height: parent.height;
+            source: root.item.thumb;
+            image-fit: cover;
+        }
+        if !root.item.has-thumb: Icon {
+            d: Icons.music-f; size: 22px; tint: #89bfff;
+        }
+        if root.item.dur != "": Rectangle {
+            x: parent.width - self.width - 2px;
+            y: parent.height - self.height - 2px;
+            width: dt.preferred-width + 6px;
+            height: 14px;
+            border-radius: 3px;
+            background: #000000cc;
+            dt := Text {
+                text: root.item.dur; color: #ffffff;
+                font-family: Theme.body; font-size: 9px; font-weight: 700;
+            }
+        }
+    }
+
+    Text {
+        x: 88px; y: 8px; width: parent.width - 170px; height: 34px;
+        text: root.item.title;
+        color: ta.pressed ? #ffffff : (root.item.playing ? #256be0 : #11151b);
+        font-family: Theme.body; font-size: 13px; font-weight: 700;
+        wrap: word-wrap; overflow: elide;
+    }
+    HorizontalLayout {
+        x: 88px; y: 46px; width: parent.width - 170px; height: 18px; spacing: 5px;
+        if root.item.offline: Rectangle {
+            width: 48px; height: 15px; border-radius: 4px;
+            background: #2ba314;
+            Text { text: "OFFLINE"; color: #ffffff; font-family: Theme.body; font-size: 8.5px; font-weight: 700; }
+        }
+        if root.item.downloading: Rectangle {
+            width: 56px; height: 15px; border-radius: 4px;
+            background: #256be0;
+            Text { text: "SAVING…"; color: #ffffff; font-family: Theme.body; font-size: 8.5px; font-weight: 700; }
+        }
+        Text {
+            text: root.item.channel;
+            color: ta.pressed ? #dbeaff : #5b6778;
+            font-family: Theme.body; font-size: 11.5px;
+            vertical-alignment: center; overflow: elide;
+        }
+    }
+
+    // Glossy beveled "+ Koleksi" button
+    Rectangle {
+        x: parent.width - 76px; y: 19px; width: 32px; height: 32px; border-radius: 6px;
+        border-width: 1px; border-color: #9ba5b3;
+        background: cta.pressed ? #cfd7e3 : @linear-gradient(180deg, #ffffff 0%, #dfe4ec 100%);
+        Icon { d: Icons.plus; size: 17px; tint: #24303e; }
+        cta := TouchArea { clicked => { root.add-col(); } }
+    }
+
+    // Glossy beveled Download / Offline / Trash button
+    Rectangle {
+        x: parent.width - 40px; y: 19px; width: 32px; height: 32px; border-radius: 6px;
+        border-width: 1px;
+        border-color: root.show-trash ? #8c1717 : (!root.show-trash && root.item.offline ? #1c6b0c : #9ba5b3);
+        background: root.show-trash
+            ? (dta.pressed ? #9c1a1a : @linear-gradient(180deg, #f05a5a 0%, #c41e1e 100%))
+            : (!root.show-trash && root.item.offline
+                ? @linear-gradient(180deg, #72d64b 0%, #2ba314 100%)
+                : (dta.pressed ? #cfd7e3 : @linear-gradient(180deg, #ffffff 0%, #dfe4ec 100%)));
+        Icon {
+            d: root.show-trash ? Icons.trash : (root.item.offline ? Icons.check : Icons.download);
+            size: 16px;
+            tint: (root.show-trash || root.item.offline) ? #ffffff : #256be0;
+        }
+        dta := TouchArea { clicked => { root.dl-or-del(); } }
+    }
+
+    Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #dcdfe5; }
+}
+
+component ColCard inherits Rectangle {
+    in property <TubeColRow> entry;
+    callback open();
+    callback play();
+    callback del();
+
+    height: 66px;
+    border-radius: 10px;
+    border-width: 1px; border-color: Theme.ios-card-border;
+    background: ta.pressed ? #e6eef8 : #ffffff;
+    ta := TouchArea { clicked => { root.open(); } }
+
+    Rectangle {
+        x: 10px; y: 11px; width: 44px; height: 44px; border-radius: 8px;
+        border-width: 1px; border-color: root.entry.id == "fav" ? #8c1434 : #1a4796;
+        background: root.entry.id == "fav"
+            ? @linear-gradient(180deg, #f45c7d 0%, #cf1b44 100%)
+            : @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%);
+        Icon { d: root.entry.id == "fav" ? Icons.star-f : Icons.music-f; size: 22px; tint: #ffffff; }
+    }
+    Text {
+        x: 64px; y: 12px; width: parent.width - 154px;
+        text: root.entry.name;
+        color: #11151b; font-family: Theme.body; font-size: 15px; font-weight: 700;
+        overflow: elide;
+    }
+    Text {
+        x: 64px; y: 35px; width: parent.width - 154px;
+        text: root.entry.count + " tracks" + (root.entry.offline-count > 0 ? " · " + root.entry.offline-count + " offline" : "");
+        color: #5b6778; font-family: Theme.body; font-size: 12px;
+        overflow: elide;
+    }
+    Rectangle {
+        x: parent.width - (root.entry.id == "fav" ? 46px : 84px);
+        y: 16px; width: 34px; height: 34px; border-radius: 7px;
+        border-width: 1px; border-color: #1c6b0c;
+        background: pta.pressed ? #2b8f16 : @linear-gradient(180deg, #72d64b 0%, #2ba314 100%);
+        Icon { d: Icons.play-f; size: 17px; tint: #ffffff; }
+        pta := TouchArea { clicked => { root.play(); } }
+    }
+    if root.entry.id != "fav": Rectangle {
+        x: parent.width - 44px; y: 16px; width: 34px; height: 34px; border-radius: 7px;
+        border-width: 1px; border-color: #8c1717;
+        background: dta.pressed ? #9c1a1a : @linear-gradient(180deg, #f05a5a 0%, #c41e1e 100%);
+        Icon { d: Icons.trash; size: 17px; tint: #ffffff; }
+        dta := TouchArea { clicked => { root.del(); } }
+    }
+}
+
+export component TubeApp inherits Rectangle {
+    background: #ffffff;
+    init => { TubeG.init-tab(); }
+
+    property <[string]> cats: ["Trending", "Music", "Lofi", "Podcast", "News", "Acoustic", "Focus"];
+    property <string> new-col-name: "";
+    property <string> pick-new-col: "";
+    property <bool> show-tube-bar: Audio.active && Audio.source == "CheipTube";
+    property <length> bottom-space: (Audio.active ? 76px : 0px) + (root.show-tube-bar ? 42px : 0px);
+
+    StatusBar { y: 0; width: parent.width; }
+
+    // Classic 2008 Glossy Black Navigation Bar (like Classic iPhone YouTube)
+    if TubeG.open-col-id == "": IosNavBar {
+        y: 28px; width: parent.width; style: 1;
+        title: "CheipTube Audio";
+        // Retro crimson "TV" emblem on left
+        Rectangle {
+            x: 10px; y: 9px; width: 26px; height: 26px; border-radius: 6px;
+            border-width: 1px; border-color: #7c1414;
+            background: @linear-gradient(180deg, #f25959 0%, #c41a1a 100%);
+            Icon { d: Icons.music-f; size: 15px; tint: #ffffff; }
+        }
+        IosNavBtn {
+            x: parent.width - 44px; y: 7px; bar-style: 1;
+            icon: TubeG.tab == 3 ? Icons.trash : Icons.refresh;
+            clicked => {
+                if (TubeG.tab == 3) { TubeG.clear-history(); }
+                else { TubeG.load-cat(TubeG.cat); }
+            }
+        }
+    }
+
+    // Brushed metallic 4-tab bar directly under NavBar
+    if TubeG.open-col-id == "": Rectangle {
+        x: 0; y: 72px; width: parent.width; height: 42px;
+        background: @linear-gradient(180deg, #e5e9ef 0%, #c6ced9 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #98a2b0; }
+        HorizontalLayout {
+            x: 8px; y: 6px; width: parent.width - 16px; height: 30px; spacing: 4px;
+            TubeTab { label: "Search"; on: TubeG.tab == 0; clicked => { TubeG.tab = 0; } }
+            TubeTab { label: "Offline (" + TubeG.offline-list.length + ")"; on: TubeG.tab == 1; clicked => { TubeG.tab = 1; } }
+            TubeTab { label: "Playlists"; on: TubeG.tab == 2; clicked => { TubeG.tab = 2; } }
+            TubeTab { label: "History"; on: TubeG.tab == 3; clicked => { TubeG.tab = 3; } }
+        }
+    }
+
+    // ================ TAB 0: SEARCH ================
+    if TubeG.open-col-id == "" && TubeG.tab == 0: Rectangle {
+        x: 0; y: 114px; width: parent.width; height: parent.height - 114px - root.bottom-space;
+        background: #ffffff;
+
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 86px;
+            background: @linear-gradient(180deg, #eff2f6 0%, #dce2ea 100%);
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #aeb6c2; }
+            Field {
+                x: 10px; y: 6px; width: parent.width - 20px; height: 38px;
+                placeholder: "Search songs, podcasts, audio on YouTube…";
+                accepted(t) => { TubeG.search(t); }
+            }
+            Flickable {
+                x: 10px; y: 50px; width: parent.width - 20px; height: 30px;
+                content-width: catrow.preferred-width + 8px;
+                content-height: 30px;
+                catrow := HorizontalLayout {
+                    spacing: 6px;
+                    for c[i] in root.cats: CatChip {
+                        label: c;
+                        on: TubeG.cat == i && TubeG.query == "";
+                        clicked => { TubeG.load-cat(i); }
+                    }
+                }
+            }
+        }
+        if TubeG.error != "": Text {
+            x: 12px; y: 90px; width: parent.width - 24px;
+            text: TubeG.error; color: #c41e1e; font-family: Theme.body; font-size: 12px; wrap: word-wrap;
+        }
+        if TubeG.loading: CheipLoader { x: (parent.width - 40px) / 2; y: 132px; size: 40px; }
+        Flickable {
+            x: 0; y: TubeG.error != "" ? 124px : 86px;
+            width: parent.width; height: parent.height - self.y;
+            content-height: TubeG.feed.length * 72px + 12px;
+            for item[i] in TubeG.feed: AudioTrackRow {
+                y: i * 72px; width: parent.width; item: item;
+                play => { TubeG.play-item("feed", i); }
+                add-col => { TubeG.open-picker(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.download-item(item.vid, item.title, item.channel, item.dur); }
+            }
+        }
+    }
+
+    // ================ TAB 1: OFFLINE ================
+    if TubeG.open-col-id == "" && TubeG.tab == 1: Rectangle {
+        x: 0; y: 114px; width: parent.width; height: parent.height - 114px - root.bottom-space;
+        background: #ffffff;
+
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 68px;
+            background: @linear-gradient(180deg, #eff2f6 0%, #dce2ea 100%);
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #aeb6c2; }
+            Text {
+                x: 12px; y: 6px; width: parent.width - 24px;
+                text: TubeG.offline-summary;
+                color: #465366; font-family: Theme.body; font-size: 12px; font-weight: 700;
+            }
+            HorizontalLayout {
+                x: 12px; y: 28px; height: 32px; spacing: 8px;
+                SmallPill { label: "Play All"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-all-offline(false); } }
+                SmallPill { label: "Shuffle"; glyph: Icons.shuffle; clicked => { TubeG.play-all-offline(true); } }
+            }
+        }
+        if TubeG.offline-list.length == 0: Text {
+            x: 24px; y: 112px; width: parent.width - 48px;
+            horizontal-alignment: center; wrap: word-wrap;
+            text: "No offline audio yet.\nTap the Download button in Search or Playlists to save tracks for offline listening.";
+            color: #5b6778; font-family: Theme.body; font-size: 13.5px;
+        }
+        Flickable {
+            x: 0; y: 68px; width: parent.width; height: parent.height - 68px;
+            content-height: TubeG.offline-list.length * 72px + 12px;
+            for item[i] in TubeG.offline-list: AudioTrackRow {
+                y: i * 72px; width: parent.width; item: item; show-trash: true;
+                play => { TubeG.play-item("offline", i); }
+                add-col => { TubeG.open-picker(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.delete-offline(item.vid); }
+            }
+        }
+    }
+
+    // ================ TAB 2: PLAYLISTS (Pinstripe + Grouped White Cards) ================
+    if TubeG.open-col-id == "" && TubeG.tab == 2: Rectangle {
+        x: 0; y: 114px; width: parent.width; height: parent.height - 114px - root.bottom-space;
+        PinstripeBg { width: parent.width; height: parent.height; }
+
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 52px;
+            background: @linear-gradient(180deg, #eff2f6 0%, #dce2ea 100%);
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #aeb6c2; }
+            Field {
+                x: 10px; y: 6px; width: parent.width - 96px; height: 38px;
+                text <=> root.new-col-name;
+                placeholder: "New playlist name…";
+                accepted(t) => { TubeG.create-col(t); root.new-col-name = ""; }
+            }
+            Rectangle {
+                x: parent.width - 80px; y: 8px; width: 70px; height: 34px; border-radius: 7px;
+                border-width: 1px; border-color: #18428c;
+                background: bct.pressed ? #1b4fa8 : @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%);
+                Text { text: "+ New"; color: #ffffff; font-family: Theme.body; font-size: 12.5px; font-weight: 700; }
+                bct := TouchArea {
+                    clicked => {
+                        if (root.new-col-name != "") {
+                            TubeG.create-col(root.new-col-name);
+                            root.new-col-name = "";
+                        }
+                    }
+                }
+            }
+        }
+        Flickable {
+            x: 12px; y: 60px; width: parent.width - 24px; height: parent.height - 60px;
+            content-height: TubeG.collections.length * 74px + 16px;
+            for c[i] in TubeG.collections: ColCard {
+                y: i * 74px; width: parent.width; entry: c;
+                open => { TubeG.open-col(c.id); }
+                play => { TubeG.play-collection(c.id, false); }
+                del => { TubeG.delete-col(c.id); }
+            }
+        }
+    }
+
+    // ================ TAB 3: HISTORY ================
+    if TubeG.open-col-id == "" && TubeG.tab == 3: Rectangle {
+        x: 0; y: 114px; width: parent.width; height: parent.height - 114px - root.bottom-space;
+        background: #ffffff;
+
+        if TubeG.history.length == 0: Text {
+            x: 24px; y: 110px; width: parent.width - 48px;
+            horizontal-alignment: center;
+            text: "Playback history is empty.";
+            color: #5b6778; font-family: Theme.body; font-size: 13.5px;
+        }
+        Flickable {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            content-height: TubeG.history.length * 72px + 12px;
+            for item[i] in TubeG.history: AudioTrackRow {
+                y: i * 72px; width: parent.width; item: item;
+                play => { TubeG.play-item("history", i); }
+                add-col => { TubeG.open-picker(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.download-item(item.vid, item.title, item.channel, item.dur); }
+            }
+        }
+    }
+
+    // ================ INSIDE OPEN PLAYLIST ================
+    if TubeG.open-col-id != "": Rectangle {
+        x: 0; y: 28px; width: parent.width; height: parent.height - 28px - root.bottom-space;
+        background: #ffffff;
+
+        IosNavBar {
+            y: 0; width: parent.width; style: 1;
+            title: TubeG.open-col-name;
+            back: true; back-label: "Playlists";
+            go-back => { TubeG.close-col(); }
+        }
+        Rectangle {
+            x: 0; y: 44px; width: parent.width; height: 44px;
+            background: @linear-gradient(180deg, #eff2f6 0%, #dce2ea 100%);
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #aeb6c2; }
+            HorizontalLayout {
+                x: 10px; y: 7px; height: 30px; spacing: 7px;
+                SmallPill { label: "Play"; glyph: Icons.play-f; primary: true; clicked => { TubeG.play-collection(TubeG.open-col-id, false); } }
+                SmallPill { label: "Shuffle"; glyph: Icons.shuffle; clicked => { TubeG.play-collection(TubeG.open-col-id, true); } }
+                SmallPill { label: "Download All"; glyph: Icons.download; clicked => { TubeG.download-collection(TubeG.open-col-id); } }
+            }
+        }
+        if TubeG.col-items.length == 0: Text {
+            x: 24px; y: 132px; width: parent.width - 48px;
+            horizontal-alignment: center; wrap: word-wrap;
+            text: "No tracks in this playlist yet.\nTap (+) on any track to add it here.";
+            color: #5b6778; font-family: Theme.body; font-size: 13.5px;
+        }
+        Flickable {
+            x: 0; y: 88px; width: parent.width; height: parent.height - 88px;
+            content-height: TubeG.col-items.length * 72px + 12px;
+            for item[i] in TubeG.col-items: AudioTrackRow {
+                y: i * 72px; width: parent.width; item: item; show-trash: true;
+                play => { TubeG.play-item("col", i); }
+                add-col => { TubeG.download-item(item.vid, item.title, item.channel, item.dur); }
+                dl-or-del => { TubeG.remove-from-col(TubeG.open-col-id, item.vid); }
+            }
+        }
+    }
+
+    // Resolving toast
+    if TubeG.cur-resolving: Rectangle {
+        x: (parent.width - 186px) / 2;
+        y: parent.height - root.bottom-space - 42px;
+        width: 186px; height: 32px; border-radius: 8px;
+        border-width: 1px; border-color: #4f5763;
+        background: #14171ce8;
+        Text { text: "Loading audio…"; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+    }
+
+    // Dark glossy audio control strip right above NowBar
+    if root.show-tube-bar: Rectangle {
+        x: 0; y: parent.height - 118px; width: parent.width; height: 42px;
+        background: @linear-gradient(180deg, #32363c 0%, #1c1f24 100%);
+        Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff33; }
+        HorizontalLayout {
+            padding-left: 8px; padding-right: 8px; padding-top: 6px; spacing: 5px; alignment: space-between;
+            SmallPill { dark: true; label: "-15s"; clicked => { TubeG.skip(-15); } }
+            SmallPill { dark: true; label: "+15s"; clicked => { TubeG.skip(15); } }
+            SmallPill { dark: true; label: TubeG.speed; clicked => { TubeG.cycle-speed(); } }
+            SmallPill { dark: true; label: "Repeat"; active: TubeG.loop-on; clicked => { TubeG.loop-on = !TubeG.loop-on; } }
+            SmallPill {
+                dark: true;
+                label: TubeG.cur-offline ? "Offline" : "Save";
+                active: TubeG.cur-offline;
+                clicked => {
+                    if (!TubeG.cur-offline && TubeG.cur-vid != "") {
+                        TubeG.download-item(TubeG.cur-vid, TubeG.cur-title, TubeG.cur-channel, "");
+                    }
+                }
+            }
+        }
+    }
+
+    NowBar { x: 0; y: parent.height - 76px; width: parent.width; }
+
+    // "Save to Playlist" Modal
+    if TubeG.pick-open: Rectangle {
+        width: parent.width; height: parent.height;
+        background: #00000088;
+        TouchArea { clicked => { TubeG.pick-open = false; } }
+
+        Rectangle {
+            x: 12px; y: parent.height - self.height - 14px;
+            width: parent.width - 24px; height: min(parent.height - 90px, 370px);
+            border-radius: 12px; border-width: 1px; border-color: #5b6675;
+            background: #e6ebf2; clip: true;
+            TouchArea { }
+
+            IosNavBar {
+                y: 0; width: parent.width; style: 1;
+                title: "Save to Playlist";
+                IosNavBtn { x: parent.width - self.width - 8px; y: 7px; bar-style: 1; label: "Done"; clicked => { TubeG.pick-open = false; } }
+            }
+            Text {
+                x: 14px; y: 50px; width: parent.width - 28px;
+                text: TubeG.pick-title;
+                color: #465366; font-family: Theme.body; font-size: 12px; font-weight: 600; overflow: elide;
+            }
+            Field {
+                x: 12px; y: 72px; width: parent.width - 92px; height: 38px;
+                text <=> root.pick-new-col;
+                placeholder: "Create new playlist…";
+                accepted(t) => { TubeG.create-col(t); root.pick-new-col = ""; }
+            }
+            Rectangle {
+                x: parent.width - 74px; y: 74px; width: 62px; height: 34px; border-radius: 7px;
+                border-width: 1px; border-color: #18428c;
+                background: @linear-gradient(180deg, #5e9cf7 0%, #2464d1 100%);
+                Text { text: "+ New"; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 700; }
+                TouchArea {
+                    clicked => {
+                        if (root.pick-new-col != "") {
+                            TubeG.create-col(root.pick-new-col);
+                            root.pick-new-col = "";
+                        }
+                    }
+                }
+            }
+            Flickable {
+                x: 12px; y: 120px; width: parent.width - 24px; height: parent.height - 130px;
+                content-height: TubeG.collections.length * 48px + 8px;
+                for c[i] in TubeG.collections: Rectangle {
+                    y: i * 48px; width: parent.width; height: 42px; border-radius: 8px;
+                    border-width: 1px; border-color: c.has-item ? #18428c : #aeb6c2;
+                    background: c.has-item ? #e6f0ff : #ffffff;
+                    Icon {
+                        x: 12px; y: 11px;
+                        d: c.has-item ? Icons.check : Icons.plus;
+                        size: 18px;
+                        tint: c.has-item ? #256be0 : #5b6778;
+                    }
+                    Text {
+                        x: 38px; y: 11px; width: parent.width - 92px;
+                        text: c.name;
+                        color: c.has-item ? #1a4796 : #11151b;
+                        font-family: Theme.body; font-size: 14px; font-weight: 700; overflow: elide;
+                    }
+                    Text {
+                        x: parent.width - 48px; y: 13px; width: 36px; horizontal-alignment: right;
+                        text: c.count + "";
+                        color: #5b6778; font-family: Theme.body; font-size: 12px; font-weight: 600;
+                    }
+                    TouchArea { clicked => { TubeG.toggle-in-col(c.id); } }
+                }
+            }
+        }
+    }
+
+    if Audio.full: NowFull { width: parent.width; height: parent.height; }
+}

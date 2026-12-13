@@ -1,0 +1,2764 @@
+import { Theme } from "theme.slint";
+import { Sys, Shell, Settings, AppEntry, RecentItem, ScreenId, NotifItem, Style, Clock, Weather, Audio, Cal, Notes, DetoxG } from "data.slint";
+import { Icon, Icons, StatusBar, Badge, AppIcon, Dot, RoundButton, PillButton, Card, Title, Slider, Segmented, BottomSheet, Switch } from "components.slint";
+
+// Sfondo con velo leggero per la leggibilita
+export component Wallpaper inherits Rectangle {
+    in property <float> dim: 0;
+    clip: true;
+    background: Style.amoled ? #000000 : transparent;
+    if !Style.amoled: Image {
+        width: root.width; height: root.height;
+        source: Style.wp-image;
+        image-fit: cover;
+    }
+    Rectangle { background: #000000.with-alpha(root.dim); animate background { duration: Theme.slow; } }
+}
+
+// ---------- Classic Dark Glossy Notification Card ----------
+export component NotifCard inherits Rectangle {
+    in property <NotifItem> item;
+    in property <bool> compact: false;
+    in property <bool> first: true;
+    in property <bool> last: true;
+    callback open();
+    callback dismiss();
+    property <length> dx: 0px;
+    property <bool> gone: false;
+    height: 70px;
+    Rectangle {
+        x: root.gone ? (root.dx > 0 ? root.width * 1.2 : -root.width * 1.2) : root.dx;
+        width: root.width; height: root.height - 4px; y: 2px;
+        opacity: 1 - min(1, abs(self.x) / (root.width * 0.9));
+        animate x { duration: nt.pressed ? 0ms : 320ms; easing: Theme.ease; }
+        border-radius: 10px;
+        border-width: 1px; border-color: #ffffff26;
+        background: nt.pressed && abs(root.dx) < 6px
+            ? @linear-gradient(180deg, #3c6db8e8 0%, #244f94e8 100%)
+            : @linear-gradient(180deg, #343942e8 0%, #23272ee8 52%, #1c2026e8 100%);
+        Rectangle {
+            x: 12px; width: 38px; height: 38px; border-radius: 8px;
+            border-width: 1px; border-color: #ffffff33;
+            background: root.item.android
+                ? @linear-gradient(180deg, #56c93a 0%, #2f8f1c 100%)
+                : @linear-gradient(180deg, #5b9bf5 0%, #2463cf 100%);
+            Icon { d: root.item.glyph; size: 20px; tint: #ffffff; }
+        }
+        VerticalLayout {
+            x: 60px; width: parent.width - 72px;
+            alignment: center; spacing: 2px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: root.item.app; color: #ffffff; font-family: Theme.body; font-size: 14px; font-weight: 700; overflow: elide; }
+                Text { text: "· " + root.item.time; color: #aeb7c4; font-family: Theme.body; font-size: 12px; vertical-alignment: center; }
+                Rectangle { }
+            }
+            Text { text: root.item.text; color: #dce3ec; font-family: Theme.body; font-size: 13px; wrap: word-wrap; overflow: elide; max-height: 36px; }
+            if root.item.progress >= 0: Rectangle {
+                height: 5px; border-radius: 2.5px; background: #101216;
+                Rectangle {
+                    x: 0; height: parent.height; border-radius: 2.5px;
+                    background: @linear-gradient(180deg, #62a5ff 0%, #2468db 100%);
+                    width: parent.width * max(0.04, min(1, root.item.progress));
+                    animate width { duration: 300ms; easing: Theme.ease; }
+                }
+            }
+        }
+        nt := TouchArea {
+            moved => { root.dx = self.mouse-x - self.pressed-x; }
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.up) {
+                    if (abs(root.dx) > 100px) { root.gone = true; root.dismiss(); }
+                    else if (abs(root.dx) < 6px) { root.open(); }
+                    root.dx = root.gone ? root.dx : 0px;
+                }
+            }
+        }
+    }
+}
+
+// Classic Dark Brushed-Metal iPod Now Playing Card (Lock Screen + SBSettings Shade)
+export component MediaCard inherits Rectangle {
+    callback tapped();
+    height: 92px; border-radius: 10px;
+    border-width: 1px; border-color: #ffffff30;
+    background: @linear-gradient(180deg, #353942e8 0%, #1c1f25ec 50%, #14161aec 100%);
+    TouchArea { clicked => { root.tapped(); } }
+    Rectangle {
+        x: 12px; y: 12px; width: 68px; height: 68px; border-radius: 8px; clip: true;
+        border-width: 1px; border-color: #ffffff38;
+        background: @linear-gradient(180deg, #f58025 0%, #c94e0c 100%);
+        if Audio.has-art: Image { width: parent.width; height: parent.height; source: Audio.art; image-fit: cover; }
+        if !Audio.has-art: Icon { d: Audio.live ? Icons.radio-f : Icons.music-f; size: 32px; tint: #ffffff; }
+    }
+    Text { x: 92px; y: 12px; width: parent.width - 104px; text: Audio.title; color: #ffffff; font-family: Theme.body; font-size: 14.5px; font-weight: 700; overflow: elide; }
+    Text { x: 92px; y: 31px; width: parent.width - 104px; text: Audio.sub; color: #b8c2cf; font-family: Theme.body; font-size: 12px; overflow: elide; }
+    if !Audio.live: Rectangle {
+        x: 92px; y: 68px; width: parent.width - 92px - 144px; height: 6px; border-radius: 3px;
+        background: #0d0f12; border-width: 1px; border-color: #ffffff22; clip: true;
+        Rectangle {
+            x: 0; width: parent.width * Audio.progress; border-radius: 2px;
+            background: @linear-gradient(180deg, #6db0ff 0%, #2468db 100%);
+        }
+    }
+    HorizontalLayout {
+        x: parent.width - 138px; y: 48px; width: 128px; height: 36px; alignment: end; spacing: 6px;
+        if !Audio.live: Rectangle {
+            width: 36px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #ffffff28;
+            background: pv.pressed ? #4b525e : @linear-gradient(180deg, #4b505a 0%, #2a2d34 100%);
+            Icon { d: Icons.prev-f; size: 19px; tint: #ffffff; }
+            pv := TouchArea { clicked => { Audio.prev(); } }
+        }
+        Rectangle {
+            width: 42px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #82b8ff;
+            background: pp.pressed ? #1c53b5 : @linear-gradient(180deg, #5da0fa 0%, #2466d6 50%, #1c58bf 100%);
+            Icon { d: Audio.playing ? Icons.pause-f : Icons.play-f; size: 21px; tint: #ffffff; }
+            pp := TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                clicked => { Audio.toggle(); }
+            }
+        }
+        if !Audio.live: Rectangle {
+            width: 36px; height: 34px; border-radius: 7px;
+            border-width: 1px; border-color: #ffffff28;
+            background: nx.pressed ? #4b525e : @linear-gradient(180deg, #4b505a 0%, #2a2d34 100%);
+            Icon { d: Icons.next-f; size: 19px; tint: #ffffff; }
+            nx := TouchArea { clicked => { Audio.next(); } }
+        }
+    }
+}
+
+// Compact glossy lock-screen quick button (Torch / Camera)
+component LockKey inherits Rectangle {
+    in property <string> id;
+    callback activated();
+    in property <string> glyph;
+    out property <string> g: root.id == "torcia" ? (Sys.torch-on ? Icons.torch-f : Icons.torch) : root.id == "" ? "" : root.glyph;
+    width: 42px; height: 42px;
+    Rectangle {
+        width: 42px; height: 42px; border-radius: 9px;
+        border-width: 1px; border-color: #ffffff44;
+        background: root.id == "torcia" && Sys.torch-on
+            ? @linear-gradient(180deg, #ffd84d 0%, #e09f14 100%)
+            : kt.pressed
+            ? @linear-gradient(180deg, #525761cc 0%, #2c2f36cc 100%)
+            : @linear-gradient(180deg, #3a3e46cc 0%, #16181ccc 52%, #0c0d0fcc 100%);
+        Icon { d: root.g; size: 20px; tint: root.id == "torcia" && Sys.torch-on ? #1a1a1a : #ffffff; }
+    }
+    kt := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+        clicked => { root.activated(); }
+    }
+}
+
+// Classic 2008 iPhone OS 2 Passcode Screen (PIN, Dynamic 10s PIN+ with live HH:MM:SS clock, and Pattern)
+export component LockAuth inherits Rectangle {
+    in-out property <bool> shown;
+    in property <int> kind: Sys.lock-type;
+    in property <bool> set-mode: false;
+    in property <string> heading: "";
+    callback done(string);
+    callback cancelled();
+    property <string> entry;
+    property <string> first;
+    property <bool> wrong;
+    property <[int]> path;
+    property <length> dot-gap: 84px;
+    property <bool> land: root.width > root.height;
+    property <length> hw: root.land ? root.width / 2 : root.width;
+    property <bool> is-pin-plus: root.kind == 3;
+    property <bool> is-keypad: root.kind == 1 || root.kind == 3;
+    property <int> max-digits: root.is-pin-plus ? (root.set-mode ? 4 : 6) : 8;
+
+    // Live HH:MM:SS ticker ONLY while PIN+ unlock keypad is visible on screen
+    Timer {
+        interval: 250ms;
+        running: root.shown && root.is-pin-plus && !root.set-mode;
+        triggered => { Sys.sync-hms(); }
+    }
+    init => {
+        if (root.shown && root.is-pin-plus) { Sys.sync-hms(); }
+    }
+
+    function code-of-path() -> string {
+        return (root.path.length > 0 ? root.path[0] + "" : "") + (root.path.length > 1 ? root.path[1] + "" : "") + (root.path.length > 2 ? root.path[2] + "" : "")
+            + (root.path.length > 3 ? root.path[3] + "" : "") + (root.path.length > 4 ? root.path[4] + "" : "") + (root.path.length > 5 ? root.path[5] + "" : "")
+            + (root.path.length > 6 ? root.path[6] + "" : "") + (root.path.length > 7 ? root.path[7] + "" : "") + (root.path.length > 8 ? root.path[8] + "" : "");
+    }
+    function submit(code: string) {
+        if (root.is-pin-plus && root.set-mode && code.character-count != 4) { root.wrong = true; root.entry = ""; return; }
+        if (root.is-pin-plus && !root.set-mode && code.character-count != 6) { root.wrong = true; root.entry = ""; return; }
+        if (code.character-count < 4) { root.wrong = true; return; }
+        if (!root.set-mode) {
+            if (Sys.lock-check(code)) { root.reset(); root.done(code); }
+            else { root.wrong = true; root.entry = ""; }
+        } else if (root.first == "") {
+            root.first = code; root.entry = ""; root.path = [];
+        } else if (root.first == code) {
+            root.reset(); root.done(code);
+        } else {
+            root.first = ""; root.entry = ""; root.wrong = true;
+        }
+    }
+    function reset() { root.entry = ""; root.path = []; root.first = ""; root.wrong = false; }
+    pure function has(d: int) -> bool {
+        return (root.path.length > 0 && root.path[0] == d) || (root.path.length > 1 && root.path[1] == d) || (root.path.length > 2 && root.path[2] == d)
+            || (root.path.length > 3 && root.path[3] == d) || (root.path.length > 4 && root.path[4] == d) || (root.path.length > 5 && root.path[5] == d)
+            || (root.path.length > 6 && root.path[6] == d) || (root.path.length > 7 && root.path[7] == d) || (root.path.length > 8 && root.path[8] == d);
+    }
+    changed shown => {
+        if (root.shown && root.is-pin-plus) { Sys.sync-hms(); }
+        root.reset();
+    }
+    background: #1b1f26;
+    visible: root.shown;
+    TouchArea { }
+
+    // Classic dark glossy Enter Passcode top bar
+    Rectangle {
+        x: 0; y: 28px; width: parent.width; height: 46px;
+        background: @linear-gradient(180deg, #4b5059 0%, #24272c 49%, #141619 50%, #1d2024 100%);
+        Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #000000; }
+        Text {
+            x: 12px; width: parent.width - 90px; height: parent.height;
+            text: root.wrong
+                    ? (root.set-mode ? "Try Again" : "Wrong Passcode")
+                : root.set-mode
+                    ? (root.first == "" ? "Set Passcode" : "Re-enter Passcode")
+                : root.heading != ""
+                    ? root.heading
+                : "Enter Passcode";
+            color: root.wrong ? #ff7070 : #ffffff;
+            font-family: Theme.display; font-size: 17px; font-weight: 700;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        }
+        Rectangle {
+            x: parent.width - 74px; y: 8px; width: 64px; height: 30px; border-radius: 6px;
+            border-width: 1px; border-color: #0b0c0e;
+            background: cb.pressed ? #1f2226 : @linear-gradient(180deg, #595e66 0%, #31343a 49%, #23262b 50%, #2c3036 100%);
+            Text { text: "Cancel"; color: #ffffff; font-family: Theme.body; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            cb := TouchArea { clicked => { root.shown = false; root.cancelled(); } }
+        }
+    }
+
+    // Clean live HH:MM:SS clock (no hints or algorithm labels!)
+    if root.is-pin-plus && !root.set-mode: Text {
+        x: 0; y: root.land ? 96px : 104px; width: root.hw; height: 48px;
+        text: Sys.time-hms;
+        color: #ffffff;
+        font-family: Theme.display; font-size: 38px; font-weight: 300; letter-spacing: 2px;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+
+    // 6 uniform plain white recessed passcode boxes (looks identical to a standard 6-digit PIN)
+    if root.is-pin-plus && !root.set-mode: HorizontalLayout {
+        x: 0; width: root.hw;
+        y: root.land ? 168px : 176px; height: 50px; alignment: center; spacing: 8px;
+        for idx in 6: Rectangle {
+            width: 44px; height: 46px;
+            border-radius: 5px;
+            border-width: 1.5px; border-color: #5b636e;
+            background: @linear-gradient(180deg, #e3e7ec 0%, #ffffff 28%, #ffffff 100%);
+            if idx < root.entry.character-count: Rectangle {
+                width: 14px; height: 14px; border-radius: 7px; background: #14171c;
+            }
+        }
+    }
+
+    // Classic 4 white recessed square passcode boxes (Normal PIN, or PIN+ 4-digit setup)
+    if root.kind == 1 || (root.is-pin-plus && root.set-mode): HorizontalLayout {
+        x: 0; width: root.hw;
+        y: root.land ? root.height / 2 - 24px : (root.is-pin-plus ? 168px : 132px); height: 52px; alignment: center; spacing: 10px;
+        for idx in max(4, root.entry.character-count): Rectangle {
+            width: root.entry.character-count > 4 ? 38px : 54px; height: 48px;
+            border-radius: 5px;
+            border-width: 1.5px; border-color: #5b636e;
+            background: @linear-gradient(180deg, #e3e7ec 0%, #ffffff 28%, #ffffff 100%);
+            if idx < root.entry.character-count: Rectangle {
+                width: 16px; height: 16px; border-radius: 8px; background: #14171c;
+            }
+        }
+    }
+
+    // Classic 2008 dark glossy brushed-steel 3x4 numeric keypad docked at bottom!
+    if root.is-keypad: Rectangle {
+        y: root.land ? 82px : root.height - 260px;
+        x: root.land ? root.hw : 0px;
+        width: root.land ? root.hw : root.width;
+        height: root.land ? root.height - 86px : 260px;
+        background: #0d0f12;
+        property <length> kw: self.width / 3;
+        property <length> kh: self.height / 4;
+        for k[i] in [
+            { n: "1", s: "" }, { n: "2", s: "ABC" }, { n: "3", s: "DEF" },
+            { n: "4", s: "GHI" }, { n: "5", s: "JKL" }, { n: "6", s: "MNO" },
+            { n: "7", s: "PQRS" }, { n: "8", s: "TUV" }, { n: "9", s: "WXYZ" },
+            { n: "OK", s: "" }, { n: "0", s: "" }, { n: "<", s: "" }
+        ]: Rectangle {
+            x: mod(i, 3) * parent.kw;
+            y: floor(i / 3) * parent.kh;
+            width: parent.kw - 1px; height: parent.kh - 1px;
+            background: kk.pressed
+                ? @linear-gradient(180deg, #4b8ff7 0%, #1d5ed4 100%)
+                : (k.n == "OK" || k.n == "<")
+                ? @linear-gradient(180deg, #2b2e35 0%, #17191d 52%, #1d2025 100%)
+                : @linear-gradient(180deg, #434852 0%, #272a31 49%, #1f2228 50%, #2a2e35 100%);
+            Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff22; }
+            if k.n != "<" && k.n != "OK": VerticalLayout {
+                alignment: center; spacing: 0px;
+                Text { text: k.n; color: #ffffff; font-family: Theme.display; font-size: 26px; font-weight: 700; horizontal-alignment: center; }
+                if k.s != "": Text { text: k.s; color: #aeb7c4; font-family: Theme.body; font-size: 9px; font-weight: 700; horizontal-alignment: center; }
+            }
+            if k.n == "OK": Text { text: "OK"; color: #7db4ff; font-family: Theme.body; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            if k.n == "<": Icon { d: Icons.backspace; size: 22px; tint: #d6dde6; }
+            kk := TouchArea {
+                pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                clicked => {
+                    root.wrong = false;
+                    if (k.n == "<") {
+                        root.entry = Sys.pop-char(root.entry);
+                    } else if (k.n == "OK") {
+                        root.submit(root.entry);
+                    } else if (root.entry.character-count < root.max-digits) {
+                        root.entry = root.entry + k.n;
+                        if (root.is-pin-plus) {
+                            if (root.set-mode && root.entry.character-count == 4) {
+                                root.submit(root.entry);
+                            } else if (!root.set-mode && root.entry.character-count == 6) {
+                                root.submit(root.entry);
+                            }
+                        } else if (!root.set-mode && root.entry.character-count >= 4 && Sys.lock-check(root.entry)) {
+                            root.submit(root.entry);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.kind == 2: Rectangle {
+        y: root.land ? (root.height - self.height) / 2 : 160px; width: 3 * root.dot-gap; height: self.width;
+        x: root.land ? root.hw + (root.hw - self.width) / 2 : (root.width - self.width) / 2;
+        for d in 9: Rectangle {
+            property <bool> on: root.has(d);
+            x: mod(d, 3) * root.dot-gap + root.dot-gap / 2 - self.width / 2;
+            y: floor(d / 3) * root.dot-gap + root.dot-gap / 2 - self.height / 2;
+            width: self.on ? 24px : 14px; height: self.width; border-radius: self.width / 2;
+            background: root.wrong ? Theme.error : self.on ? #4d9aff : #ffffff88;
+            animate width { duration: 160ms; }
+        }
+        TouchArea {
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) { root.path = []; root.wrong = false; }
+                if (ev.kind == PointerEventKind.up && root.path.length > 0) { root.submit(root.code-of-path()); root.path = []; }
+            }
+            moved => {
+                let c = floor(self.mouse-x / root.dot-gap); let r = floor(self.mouse-y / root.dot-gap);
+                let cx = c * root.dot-gap + root.dot-gap / 2; let cy = r * root.dot-gap + root.dot-gap / 2;
+                if (c >= 0 && c < 3 && r >= 0 && r < 3 && abs(self.mouse-x - cx) < 30px && abs(self.mouse-y - cy) < 30px) {
+                    let d = r * 3 + c;
+                    let used = root.has(d);
+                    if (!used && root.path.length < 9) {
+                        if (root.path.length == 0) { root.path = [d]; }
+                        else if (root.path.length == 1) { root.path = [root.path[0], d]; }
+                        else if (root.path.length == 2) { root.path = [root.path[0], root.path[1], d]; }
+                        else if (root.path.length == 3) { root.path = [root.path[0], root.path[1], root.path[2], d]; }
+                        else if (root.path.length == 4) { root.path = [root.path[0], root.path[1], root.path[2], root.path[3], d]; }
+                        else if (root.path.length == 5) { root.path = [root.path[0], root.path[1], root.path[2], root.path[3], root.path[4], d]; }
+                        else if (root.path.length == 6) { root.path = [root.path[0], root.path[1], root.path[2], root.path[3], root.path[4], root.path[5], d]; }
+                        else if (root.path.length == 7) { root.path = [root.path[0], root.path[1], root.path[2], root.path[3], root.path[4], root.path[5], root.path[6], d]; }
+                        else { root.path = [root.path[0], root.path[1], root.path[2], root.path[3], root.path[4], root.path[5], root.path[6], root.path[7], d]; }
+                        Shell.haptic();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ================================================================
+// ICONIC 2008 iPhone OS 2 LOCK SCREEN ("slide to unlock"!)
+// ================================================================
+export component LockScreen inherits Rectangle {
+    property <int> peek: -1;
+    property <bool> hint: false;
+    property <bool> asking: false;
+    property <string> pending: "";
+    property <length> slide-x: 0px;
+    property <bool> sliding: false;
+    function unlock() {
+        root.peek = -1;
+        root.slide-x = 0px;
+        root.sliding = false;
+        if (Sys.lock-type == 0) { Shell.unlock(); } else { root.asking = true; }
+    }
+    function shortcut(id: string, x: length, y: length) {
+        if (id == "torcia") { Sys.toggle("torcia"); return; }
+        if (Sys.lock-type == 0 || id == "camera") { Shell.unlock(); Shell.open-app(id, x, y, 56px); return; }
+        root.pending = id; root.asking = true;
+    }
+    changed asking => { if (!root.asking) { root.peek = -1; root.slide-x = 0px; } }
+    property <bool> land: root.width > root.height;
+
+    Wallpaper { dim: 0.12; }
+
+    TouchArea { clicked => { root.peek = -1; } }
+
+    Rectangle {
+        visible: !root.asking;
+
+        // Top glossy translucent black status bar
+        StatusBar { system: true; y: 0; width: parent.width; show-time: false; notifs: false; fg: #ffffff; }
+
+        // Iconic 2008 Glossy Translucent Black Clock Header Banner
+        Rectangle {
+            x: 0; y: 28px; width: parent.width; height: root.land ? 82px : 104px;
+            background: @linear-gradient(180deg, #2d3036bb 0%, #121417bb 49%, #000000cc 50%, #0d0f12c4 100%);
+            Rectangle { x: 0; y: parent.height - 1px; width: parent.width; height: 1px; background: #ffffff38; }
+
+            // Shadow + crisp large white light-weight clock
+            Text {
+                x: 0; y: root.land ? 2px : 8px; width: parent.width;
+                text: Sys.time; color: #00000099;
+                font-family: Theme.display; font-weight: 400; font-size: root.land ? 44px : 58px;
+                horizontal-alignment: center;
+            }
+            Text {
+                x: 0; y: root.land ? 1px : 7px; width: parent.width;
+                text: Sys.time; color: #ffffff;
+                font-family: Theme.display; font-weight: 400; font-size: root.land ? 44px : 58px;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                x: 0; y: root.land ? 56px : 74px; width: parent.width; height: 22px;
+                alignment: center; spacing: 8px;
+                Text { text: Sys.date; color: #e2e8f0; font-family: Theme.body; font-size: 14.5px; font-weight: 500; vertical-alignment: center; }
+                if Weather.temp != "": Text { text: "· " + Weather.temp; color: #b8d4ff; font-family: Theme.body; font-size: 13.5px; font-weight: 600; vertical-alignment: center; }
+                if Clock.next-alarm != "": Text { text: "· " + Clock.next-alarm; color: #ffd470; font-family: Theme.body; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+            }
+        }
+
+        // Now Playing glossy iPod card when audio active
+        if Audio.active && root.peek < 0: MediaCard {
+            x: 16px; y: root.land ? 120px : 154px; width: parent.width - 32px;
+            tapped => { Audio.full = true; root.shortcut(Audio.source == "Music" ? "music" : (Audio.source == "CheipTube" ? "tube" : "radio"), self.absolute-position.x, self.absolute-position.y); }
+        }
+
+        // Classic translucent iOS 2 Alert Box preview when tapping a notification icon
+        if root.peek >= 0 && root.peek < Sys.notif-apps.length: pv-card := Rectangle {
+            x: 20px; y: root.land ? 120px : 164px; width: parent.width - 40px; height: 92px;
+            border-radius: 12px;
+            border-width: 2px; border-color: #dbe6f5cc;
+            background: @linear-gradient(180deg, #3e5b88e6 0%, #1c3154ee 48%, #152747ee 100%);
+            property <NotifItem> it: Sys.notif-latest[root.peek];
+            Rectangle {
+                x: 12px; width: 40px; height: 40px; border-radius: 9px;
+                background: @linear-gradient(180deg, #62a3fa 0%, #2463d1 100%);
+                Icon { d: pv-card.it.glyph; size: 20px; tint: #ffffff; }
+            }
+            VerticalLayout {
+                x: 62px; width: parent.width - 74px; alignment: center; spacing: 2px;
+                Text { text: pv-card.it.app + "  ·  " + pv-card.it.time; color: #c4d8f7; font-family: Theme.body; font-size: 12px; font-weight: 700; overflow: elide; }
+                Text { text: Sys.lock-notifs ? pv-card.it.text : "Slide to unlock to read"; color: #ffffff; font-family: Theme.body; font-size: 14px; wrap: word-wrap; overflow: elide; max-height: 40px; }
+            }
+            TouchArea { clicked => { root.hint = true; } }
+        }
+        Timer { interval: 1600ms; running: root.hint; triggered => { root.hint = false; } }
+
+        // Notification app pills above the unlock dock
+        if !DetoxG.active && Sys.notif-icons.length > 0: HorizontalLayout {
+            x: 0; width: parent.width;
+            y: root.height - 150px; height: 40px; alignment: center; spacing: 10px;
+            for g[i] in Sys.notif-icons: Rectangle {
+                width: i < 5 ? 38px : 0px; visible: i < 5;
+                border-radius: 9px;
+                border-width: 1px; border-color: #ffffff55;
+                background: root.peek == i
+                    ? @linear-gradient(180deg, #62a3fa 0%, #2463d1 100%)
+                    : @linear-gradient(180deg, #3c4048cc 0%, #181a1ecc 100%);
+                Icon { d: g; size: 19px; tint: #ffffff; }
+                ni := TouchArea {
+                    pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { Shell.haptic(); } }
+                    clicked => { root.peek = root.peek == i ? -1 : i; }
+                }
+            }
+        }
+
+        // LEGENDARY 2008 "slide to unlock" Glossy Black Bottom Dock
+        Rectangle {
+            x: 0; y: parent.height - 96px; width: parent.width; height: 96px;
+            background: @linear-gradient(180deg, #33363cc8 0%, #14161ad8 48%, #000000e6 50%, #0c0d10e0 100%);
+            Rectangle { x: 0; y: 0; width: parent.width; height: 1px; background: #ffffff44; }
+
+            // Recessed dark metallic slider track
+            track := Rectangle {
+                x: 20px; y: 20px; width: parent.width - 40px; height: 54px;
+                border-radius: 13px;
+                border-width: 1px; border-color: #ffffff38;
+                background: @linear-gradient(180deg, #050608 0%, #121418 45%, #23262c 100%);
+                property <length> knob-w: 68px;
+                property <length> max-slide: max(1px, self.width - self.knob-w - 8px);
+
+                // Iconic silver "slide to unlock" text (fades out as knob glides right)
+                Text {
+                    x: 68px; y: 0; width: parent.width - 80px; height: parent.height;
+                    text: root.hint ? "slide to open" : "slide to unlock";
+                    color: #c6cdd6;
+                    opacity: max(0, 1 - root.slide-x / 72px);
+                    font-family: Theme.display; font-size: 20px; font-weight: 400;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+
+                // Iconic Glossy Brushed-Silver Metallic Arrow Knob
+                knob := Rectangle {
+                    x: 4px + root.slide-x;
+                    y: 4px;
+                    width: track.knob-w; height: 46px;
+                    border-radius: 10px;
+                    border-width: 1px; border-color: #9ba3ae;
+                    background: @linear-gradient(180deg, #ffffff 0%, #e7eaef 48%, #cfd5dd 50%, #dfe4ea 100%);
+                    animate x { duration: root.sliding ? 0ms : 260ms; easing: Theme.ease; }
+                    // Top specular shine
+                    Rectangle { x: 2px; y: 1px; width: parent.width - 4px; height: 1px; background: #ffffff; }
+                    // Classic thick dark metallic right arrow
+                    Path {
+                        x: (parent.width - 26px) / 2; y: (parent.height - 20px) / 2;
+                        width: 26px; height: 20px;
+                        viewbox-width: 26; viewbox-height: 20;
+                        commands: "M 2 7 L 14 7 L 14 2 L 24 10 L 14 18 L 14 13 L 2 13 Z";
+                        fill: #6c737d;
+                    }
+                }
+
+                slta := TouchArea {
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            root.sliding = true;
+                            root.slide-x = 0px;
+                            Shell.haptic();
+                        } else if (ev.kind == PointerEventKind.up) {
+                            if (root.slide-x >= track.max-slide * 0.68) {
+                                Shell.haptic();
+                                root.unlock();
+                            } else {
+                                root.sliding = false;
+                                root.slide-x = 0px;
+                            }
+                        } else if (ev.kind == PointerEventKind.cancel) {
+                            root.sliding = false;
+                            root.slide-x = 0px;
+                        }
+                    }
+                    moved => {
+                        if (root.sliding) {
+                            root.slide-x = clamp(self.mouse-x - self.pressed-x, 0px, track.max-slide);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Compact Lock Shortcuts (tucked cleanly just above the unlock bar)
+    LockKey {
+        visible: !root.asking && self.g != "";
+        x: 18px; y: root.height - 150px; id: Sys.lock-left; glyph: Sys.lock-left-glyph;
+        activated => { root.shortcut(Sys.lock-left, self.absolute-position.x, self.absolute-position.y); }
+    }
+    LockKey {
+        visible: !root.asking && self.g != "";
+        x: root.width - 18px - self.width; y: root.height - 150px; id: Sys.lock-right; glyph: Sys.lock-right-glyph;
+        activated => { root.shortcut(Sys.lock-right, self.absolute-position.x, self.absolute-position.y); }
+    }
+
+    LockAuth {
+        width: root.width; height: root.height;
+        shown <=> root.asking;
+        done(code) => {
+            root.asking = false; Shell.unlock();
+            if (root.pending != "") { Shell.open-app(root.pending, root.width / 2 - 28px, root.height - 100px, 56px); root.pending = ""; }
+        }
+    }
+}
+
+// ---------- Home ----------
+component MenuRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 48px;
+    background: ta.pressed ? Theme.state-pressed : transparent;
+    opacity: root.enabled ? 1 : 0.38;
+    Icon { x: 16px; d: root.icon; size: 22px; tint: root.danger ? Theme.error : Theme.on-surface-variant; }
+    Text { x: 52px; height: parent.height; text: root.label; color: root.danger ? Theme.error : Theme.on-surface; font-family: Theme.body; font-size: 15px; vertical-alignment: center; }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+// One home widget, the same size for every kind: a glance at an app's
+// latest state. Tapping it opens the app (the shell decides which)
+// The big home widget, Material 3 Expressive: a huge rounded clock on a
+// soft shape, the date, and up to three chosen readings as round chips
+component HeroItem inherits Rectangle {
+    in property <string> kind;
+    // colours of the widget it sits on (they follow its tone and glass)
+    in property <color> ink: Theme.on-primary-container;
+    in property <color> accent: Theme.primary;
+    in property <color> on-accent: Theme.on-primary;
+    // a small widget: smaller circle, tighter rows
+    in property <bool> compact: false;
+    property <length> ring: root.compact ? 32px : 40px;
+    property <string> icon: root.kind == "weather" ? (Weather.glyph != "" ? Weather.glyph : Icons.sun-f) : root.kind == "alarm" ? Icons.alarm-f
+        : root.kind == "ram" ? Icons.chip-f : root.kind == "bat" ? (Sys.charging ? Icons.bolt-f : Icons.battery-f)
+        : root.kind == "calendar" ? Icons.calendar-f : Icons.music-f;
+    property <string> value: root.kind == "weather" ? (Weather.temp != "" ? Weather.temp : "Weather")
+        : root.kind == "alarm" ? (Clock.next-alarm != "" ? Clock.next-alarm : "No alarm")
+        : root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) + " MB"
+        : root.kind == "bat" ? (Sys.has-battery ? Sys.battery + "%" : "--")
+        : root.kind == "calendar" ? (Cal.upcoming.length > 0 ? Cal.upcoming[0].title : "No events")
+        : (Audio.active ? Audio.title : "Nothing playing");
+    property <string> sub: root.kind == "weather" ? Weather.desc : root.kind == "ram" ? "of " + (Sys.mem-total + Sys.swap-total) + " MB, Android " + Sys.mem-android
+        : root.kind == "calendar" ? (Cal.upcoming.length > 0 ? Cal.upcoming[0].time : "") : root.kind == "music" ? (Audio.active ? Audio.sub : "") : "";
+    property <float> frac: root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) / max(1, Sys.mem-total + Sys.swap-total) : root.kind == "bat" ? Sys.battery / 100 : -1;
+    height: root.ring + 4px;
+    Rectangle {
+        x: 0; width: root.ring; height: root.ring; y: 2px; border-radius: root.ring / 2;
+        background: root.accent;
+        // a ring that fills for memory and battery
+        if root.frac >= 0: Path {
+            width: root.ring; height: root.ring;
+            viewbox-width: 40; viewbox-height: 40;
+            stroke: root.on-accent.with-alpha(0.9); stroke-width: 3px;
+            MoveTo { x: 20; y: 2; }
+            ArcTo { x: 20 + 18 * sin(360deg * min(0.999, root.frac)); y: 20 - 18 * cos(360deg * min(0.999, root.frac)); radius-x: 18; radius-y: 18; large-arc: root.frac > 0.5; sweep: true; }
+        }
+        Icon { d: root.icon; size: root.compact ? 17px : 20px; tint: root.on-accent; }
+    }
+    // narrow (small screen): a short value alone, never a cut text
+    property <bool> narrow: root.width < 150px;
+    property <bool> show-sub: root.sub != "" && !root.narrow;
+    property <string> short: root.kind == "weather" ? (Weather.temp != "" ? Weather.temp : "--")
+        : root.kind == "alarm" ? (Clock.next-alarm != "" ? Clock.next-alarm : "Off")
+        : root.kind == "ram" ? round(root.frac * 100) + "%"
+        : root.kind == "bat" ? (Sys.has-battery ? Sys.battery + "%" : "--")
+        : root.kind == "calendar" ? (Cal.upcoming.length > 0 ? Cal.upcoming[0].time : "Free")
+        : (Audio.active ? (Audio.playing ? "Playing" : "Paused") : "Off");
+    Text { x: root.ring + 8px; y: root.show-sub ? 3px : (root.ring + 4px - 20px) / 2; width: root.width - root.ring - 10px; text: root.narrow ? root.short : root.value; color: root.ink; font-family: Theme.body; font-size: 15px; font-weight: 600; overflow: elide; }
+    if root.show-sub: Text { x: root.ring + 8px; y: 23px; width: root.width - root.ring - 10px; text: root.sub; color: root.ink.with-alpha(0.75); font-family: Theme.body; font-size: 12px; overflow: elide; }
+}
+
+// The big home widget, Material 3 Expressive: a huge rounded clock on a
+// soft shape, the date, and up to three chosen readings as round chips.
+// Its look comes from Sys: tone, background opacity (down to clear glass)
+// and clock size, all chosen in its Customize sheet
+export component HeroWidget inherits Rectangle {
+    in property <float> glass: Sys.hero-alpha;
+    in property <int> tone: Sys.hero-tone;
+    in property <int> size: Sys.hero-size;
+    property <color> base: root.tone == 1 ? Theme.secondary-container : root.tone == 2 ? Theme.tertiary-container : root.tone == 3 ? Theme.surface : Theme.primary-container;
+    // almost clear: the wallpaper ink reads better than the tone's own ink
+    property <color> ink: root.glass < 0.35 ? Style.wp-ink
+        : root.tone == 1 ? Theme.on-secondary-container : root.tone == 2 ? Theme.on-tertiary-container : root.tone == 3 ? Theme.on-surface : Theme.on-primary-container;
+    property <color> accent: root.tone == 1 ? Theme.secondary : root.tone == 2 ? Theme.tertiary : Theme.primary;
+    property <color> on-accent: root.tone == 1 ? Theme.on-secondary : root.tone == 2 ? Theme.on-tertiary : Theme.on-primary;
+    border-radius: 36px;
+    background: root.base.with-alpha(root.glass);
+    // a thin rim keeps the shape visible when it is almost glass
+    border-width: root.glass < 0.5 ? 1px : 0px;
+    border-color: Style.wp-ink.with-alpha(0.18);
+    clip: true;
+    // soft expressive shapes behind the clock
+    Rectangle {
+        x: -root.height * 0.25; y: -root.height * 0.3; width: root.height * 1.1; height: self.width;
+        border-radius: self.width / 2; background: root.accent.with-alpha(0.16 * root.glass);
+    }
+    Rectangle {
+        x: root.width * 0.34; y: root.height * 0.62; width: root.height * 0.7; height: self.width;
+        border-radius: self.width * 0.32; background: Theme.tertiary.with-alpha(0.14 * root.glass);
+        transform-rotation: 18deg;
+    }
+    // readings that fit whole under the date (date about 40px, each reading 50px)
+    // a small widget packs the readings tighter
+    property <bool> compact: root.height < 170px || root.width - root.clock-w < 150px;
+    property <length> pitch: root.compact ? 40px : 50px;
+    property <int> fit: max(0, floor((root.height - 28px - (root.width < 320px ? 44px : 24px)) / root.pitch));
+    property <int> n: Sys.hero-items.length;
+    property <int> shown: min(root.fit, root.n);
+    property <bool> rotating: root.shown > 0 && root.shown < root.n;
+    property <int> rot: 0;
+    Timer { interval: 5s; running: root.rotating; triggered => { root.rot = mod(root.rot + 1, root.n); } }
+    property <length> clock-w: root.width * (root.size == 0 ? 0.4 : root.size == 2 ? 0.52 : 0.46);
+    // the digits fit their column in both directions, centred, never cut
+    // two stacked lines of digits (a line is about 1.2 times the font size,
+    // less the negative spacing) always fit the widget's real height
+    property <length> digit: min((root.height - 20px) / 2.1, root.clock-w * 0.56) * (root.size == 0 ? 0.8 : 1);
+    VerticalLayout {
+        x: 10px; y: 0; width: root.clock-w; height: root.height;
+        alignment: center; spacing: -root.digit * 0.12;
+        Text {
+            text: Sys.hours; color: root.ink; horizontal-alignment: center;
+            font-family: Theme.display; font-weight: 800; font-size: root.digit; letter-spacing: -1px;
+        }
+        Text {
+            text: Sys.minutes; color: root.glass < 0.35 ? Style.wp-ink : root.accent; horizontal-alignment: center;
+            font-family: Theme.display; font-weight: 800; font-size: root.digit; letter-spacing: -1px;
+        }
+    }
+    VerticalLayout {
+        x: root.clock-w + 10px; y: 14px; width: root.width - root.clock-w - 24px; height: root.height - 28px;
+        spacing: 6px; alignment: center;
+        Text { text: Sys.date; color: root.ink; font-family: Theme.body; font-size: root.width < 320px ? 11px : 13px; font-weight: 600; wrap: word-wrap; }
+        // only the readings that fit whole; if more were chosen, they take
+        // turns every 5 s (shared axis: the top one slides up and fades, the
+        // next comes in from below). Only y and opacity of the rows move
+        if root.shown > 0: Rectangle {
+            height: root.shown * root.pitch - 6px;
+            clip: true;
+            for k[i] in Sys.hero-items: HeroItem {
+                property <int> slot: mod(i - root.rot + 3 * root.n, root.n);
+                property <bool> leaving: root.rotating && i == mod(root.rot - 1 + root.n, root.n);
+                x: 0; width: parent.width;
+                y: self.slot < root.shown ? self.slot * root.pitch : self.leaving ? -12px : root.shown * root.pitch + 12px;
+                opacity: self.slot < root.shown ? 1 : 0;
+                animate y, opacity { duration: root.rotating ? 300ms : 0ms; easing: Theme.decel; }
+                kind: k; ink: root.ink; accent: root.accent; on-accent: root.on-accent; compact: root.compact;
+            }
+        }
+    }
+}
+
+component WidgetTile inherits Rectangle {
+    in property <string> kind;
+    property <bool> has-event: Cal.upcoming.length > 0;
+    property <bool> has-note: Notes.notes.length > 0;
+    border-radius: 24px;
+    // the look comes from the small widgets' Customize sheet: glass to
+    // solid, one of four tones, text size, and what each kind shows
+    in property <float> glass: Sys.w-alpha;
+    in property <int> tone: Sys.w-tone;
+    property <float> ts: Sys.w-text == 0 ? 0.88 : Sys.w-text == 2 ? 1.14 : 1;
+    property <color> base: root.tone == 0 ? Theme.primary-container : root.tone == 1 ? Theme.secondary-container : root.tone == 2 ? Theme.tertiary-container : Theme.surface;
+    property <color> accent: root.tone == 1 ? Theme.secondary : root.tone == 2 ? Theme.tertiary : Theme.primary;
+    background: root.base.with-alpha(root.glass);
+    // a thin rim keeps the tile visible when it is almost glass
+    border-width: root.glass < 0.5 ? 1px : 0px;
+    border-color: Style.wp-ink.with-alpha(0.18);
+    clip: true;
+    // almost clear: the wallpaper ink reads better than the surface's
+    property <color> ink: root.glass < 0.35 ? Style.wp-ink
+        : root.tone == 0 ? Theme.on-primary-container : root.tone == 1 ? Theme.on-secondary-container : root.tone == 2 ? Theme.on-tertiary-container : Theme.on-surface;
+    property <color> ink2: root.glass < 0.35 ? Style.wp-ink.with-alpha(0.8) : root.tone == 3 ? Theme.on-surface-variant : root.ink.with-alpha(0.78);
+    property <string> glyph: root.kind == "ram" ? Icons.chip-f : root.kind == "bat" ? (Sys.charging ? Icons.bolt-f : Icons.battery-f)
+        : root.kind == "disk" ? Icons.storage-f : root.kind == "weather" ? (Weather.glyph != "" ? Weather.glyph : Icons.sun-f)
+        : root.kind == "music" ? Icons.music-f : root.kind == "calendar" ? Icons.calendar-f : root.kind == "alarm" ? Icons.alarm-f : Icons.edit-f;
+    property <string> label: root.kind == "ram" ? "Memory" : root.kind == "bat" ? (Sys.charging ? "Charging" : "Battery")
+        : root.kind == "disk" ? "Storage" : root.kind == "weather" ? (Weather.place != "" ? Weather.place : "Weather")
+        : root.kind == "music" ? (Audio.active ? (Audio.playing ? "Playing" : "Paused") : "Music")
+        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].day : "Calendar")
+        : root.kind == "alarm" ? "Alarm" : "Notes";
+    property <string> value: root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) + " / " + (Sys.mem-total + Sys.swap-total) + " MB"
+        : root.kind == "bat" ? (Sys.has-battery ? Sys.battery + "%" : "--")
+        : root.kind == "disk" ? Sys.disk-used
+        : root.kind == "weather" ? (Weather.temp != "" ? Weather.temp : "--")
+        : root.kind == "music" ? (Audio.active ? Audio.title : "Nothing playing")
+        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].title : "No events")
+        : root.kind == "alarm" ? (Clock.next-alarm != "" ? Clock.next-alarm : "None set")
+        : (root.has-note ? (Notes.notes[0].title != "" ? Notes.notes[0].title : Notes.notes[0].body) : "No notes");
+    property <string> sub: root.kind == "weather" ? Weather.desc : root.kind == "music" ? (Audio.active ? Audio.sub : "")
+        : root.kind == "ram" ? "System " + max(0, Sys.mem-used - Sys.mem-android) + (Sys.mem-android > 0 ? ", Android " + Sys.mem-android : "") + ", swap " + Sys.swap-used
+        : root.kind == "calendar" ? (root.has-event ? Cal.upcoming[0].time : "") : "";
+    property <float> frac: root.kind == "ram" ? (Sys.mem-used + Sys.swap-used) / max(1, Sys.mem-total + Sys.swap-total) : root.kind == "bat" ? (Sys.has-battery ? Sys.battery / 100 : 0)
+        : root.kind == "disk" ? Sys.disk-frac : -1;
+    // a short tile (small screen, many rows) keeps the value and the bar only
+    property <bool> sub-on: root.kind == "weather" ? Sys.w-sub-weather : root.kind == "music" ? Sys.w-sub-music
+        : root.kind == "calendar" ? Sys.w-sub-calendar : root.kind == "ram" ? Sys.w-sub-ram : true;
+    property <bool> has-sub: root.sub-on && root.sub != "" && root.height >= 84px;
+    // the bar of memory, battery and storage can be turned off
+    property <bool> bar: root.frac >= 0 && (root.kind == "ram" ? Sys.w-bar-ram : root.kind == "bat" ? Sys.w-bar-bat : root.kind == "disk" ? Sys.w-bar-disk : true);
+    property <bool> warn: root.kind == "bat" && Sys.has-battery && Sys.battery <= 20 && !Sys.charging;
+    Icon { x: 14px; y: 13px; d: root.glyph; size: 16px * root.ts; tint: root.warn ? Theme.error : root.glass < 0.35 && root.tone != 3 ? Style.wp-ink : root.accent; }
+    Text { x: 20px + 16px * root.ts; y: 12px; width: parent.width - 34px - 16px * root.ts; text: root.label; color: root.ink2; font-family: Theme.body; font-size: 12px * root.ts; overflow: elide; }
+    Text {
+        // music and events: the title on two lines, the rest under it
+        property <bool> two: root.kind == "music" || root.kind == "calendar" || root.kind == "notes";
+        x: 14px; y: root.height < 84px ? 26px : 32px; width: parent.width - 28px;
+        text: root.value; color: root.warn ? Theme.error : root.ink; font-family: Theme.display;
+        font-size: (root.height < 70px ? 15px : root.kind == "weather" || root.kind == "bat" || root.kind == "alarm" ? 24px : self.two ? 15px : 17px) * root.ts; font-weight: 500;
+        wrap: self.two || (!root.bar && !root.has-sub) ? word-wrap : no-wrap; overflow: elide;
+        height: self.two ? (root.has-sub ? 38px * root.ts : parent.height - 42px) : root.bar || root.has-sub ? 26px * root.ts : max(20px, parent.height - 42px);
+    }
+    if root.has-sub: Text { x: 14px; y: 32px + (root.kind == "music" || root.kind == "calendar" ? 40px : 30px) * root.ts; width: parent.width - 28px; text: root.sub; color: root.ink2; font-family: Theme.body; font-size: 12px * root.ts; overflow: elide; }
+    if root.bar: Rectangle {
+        x: 14px; y: parent.height - (root.has-sub || root.height < 84px ? 10px : 24px); width: parent.width - 28px; height: root.has-sub || root.height < 84px ? 5px : 10px; border-radius: self.height / 2;
+        background: root.tone == 3 ? Theme.secondary-container : root.ink.with-alpha(0.16); clip: true;
+        if root.kind != "ram": Rectangle { x: 0; width: parent.width * max(0, min(1, root.frac)); border-radius: 5px; background: root.warn ? Theme.error : root.accent; animate width { duration: 400ms; easing: Theme.ease; } }
+        // memory: system, Android and swap side by side
+        if root.kind == "ram": Rectangle {
+            property <int> all: max(1, Sys.mem-total + Sys.swap-total);
+            property <length> a: parent.width * max(0, Sys.mem-used - Sys.mem-android) / self.all;
+            property <length> b: parent.width * min(Sys.mem-android, Sys.mem-used) / self.all;
+            Rectangle { x: 0; width: parent.a; background: Theme.primary; animate width { duration: 400ms; easing: Theme.ease; } }
+            Rectangle { x: parent.a; width: parent.b; background: Theme.tertiary; animate x, width { duration: 400ms; easing: Theme.ease; } }
+            Rectangle { x: parent.a + parent.b; width: Sys.swap-used > 0 ? max(4px, parent.width * Sys.swap-used / parent.all) : 0px; background: Theme.tertiary; animate x, width { duration: 400ms; easing: Theme.ease; } }
+        }
+    }
+}
+
+export component HomeScreen inherits Rectangle {
+    in property <bool> shown: true;
+    // an app is closing into its icon: the home stays still (the hop moved
+    // the icons while the window flew back to them, a small snap at the end)
+    in property <bool> app-closing: false;
+    // Landscape (tablets, a turned screen): the big clock becomes a panel on
+    // the left, the apps fill the right with more columns, the dock is a
+    // centred pill sized to its icons, like a tablet home
+    property <bool> land: root.width > root.height;
+    // the date (or the big clock) is a panel on the left, the apps and the
+    // dock share the right: a landscape phone is only 360 px tall
+    // only the big clock keeps a panel on the left; the date alone is one
+    // line at the top and the apps take the whole width (like a Pixel)
+    property <length> lw: root.land && root.hero ? floor(root.width * 0.4 / 1px) * 1px : 0px;
+    property <length> gx: 12px + root.lw;
+    property <length> gw: root.uw - 24px - root.lw;
+    property <length> col-w: root.gw / root.cols;
+    property <length> row-h: root.land ? max(78px, root.base-icon + 26px) : max(88px, root.base-icon + 30px);
+    property <length> base-icon: (root.land ? 48px : 56px) * (Style.icon-size == 0 ? 0.9 : Style.icon-size == 2 ? 1.08 : 1);
+    property <length> icon: max(36px, min(root.base-icon, root.row-step - 24px, root.col-w - 18px));
+    property <length> dicon: min((root.land ? 42px : 52px) * (Style.icon-size == 0 ? 0.9 : Style.icon-size == 2 ? 1.06 : 1), 56px);
+    in property <length> inset: 0px;
+    in property <length> inset-r: 0px;
+    property <length> uw: root.width - root.inset-r;
+    property <length> dock-h: root.land ? 74px : 92px;
+    property <length> dock-y: root.height - root.inset - root.dock-h;
+    property <int> wn: Shell.widgets.length;
+    // Pure 2008 SpringBoard: no giant Android Material clock blob at the top
+    property <bool> hero: false;
+    property <bool> widget: Sys.w-show && root.wn > 0 && !Shell.searching;
+    property <int> srows: root.widget ? min(ceil(root.wn / 2), root.rows) : 0;
+    property <int> hrows: 0;
+    property <int> wrows: min(root.rows, root.hrows + root.srows);
+    property <length> wtile-w: (root.gw - 8px) / 2;
+    property <length> wtile-h: min(96px, root.row-step - 8px);
+    property <length> grid-y: root.land ? 34px : 38px;
+    property <int> wdrag: -1;
+    property <int> wtarget: -1;
+    // widgets held at the side of the screen: they move to that page
+    property <int> wedge: 0;
+    property <bool> wblock: false;
+    function widget-edge(sx: length) {
+        root.wedge = sx < 28px ? -1 : sx > root.width - 28px ? 1 : 0;
+    }
+    // finger position while a widget is held, in the widget area
+    property <length> wpx; property <length> wpy;
+    pure function wslot(i: int) -> int {
+        if (root.wdrag < 0 || root.wtarget < 0) { return i; }
+        if (root.wdrag < root.wtarget && i > root.wdrag && i <= root.wtarget) { return i - 1; }
+        if (root.wdrag > root.wtarget && i >= root.wtarget && i < root.wdrag) { return i + 1; }
+        return i;
+    }
+    property <int> n: Shell.apps.length;
+    property <int> press-index: -1;
+    property <int> drag-index: -1;
+    property <int> target-index: -1;
+    // an app held over the middle of another: drop makes a folder
+    property <int> merge-index: -1;
+    property <int> hover-index: -1;
+    property <bool> long-fired: false;
+    property <bool> moved-far: false;
+    property <length> px; property <length> py;
+    property <int> menu-index: -1;
+    property <bool> menu-dock: false;
+    property <AppEntry> menu-app;
+    property <length> menu-x; property <length> menu-y;
+    property <length> menu-anchor-y;
+    property <length> menu-h: 44px + (root.menu-app.folder ? 2 : (root.menu-dock ? 2 : 3) + (root.menu-app.removable ? 1 : 0)) * 48px;
+
+    // Pages of apps, swiped sideways like Android
+    // at most four rows: a calm home, more apps go on the next page
+    // landscape: the rows set for portrait (Settings) don't fit 360 px, as
+    // many as the height holds instead
+    property <int> rows: Style.grid-rows > 0 && !root.land ? Style.grid-rows : max(1, min(4, floor((root.dock-y - root.grid-y - 8px) / root.row-h)));
+    // The rows share the whole height down to the dock: no empty band above it
+    property <length> row-step: (root.dock-y - root.grid-y - 8px) / root.rows;
+    // columns: 4, or 5 (Settings, Wallpaper & home)
+    property <int> pcols: Style.grid-cols == 2 ? 2 : Style.grid-cols == 3 ? 3 : 4;
+    // landscape: big icons (2 or 3 columns in portrait) stay big with one
+    // column more; the normal grid takes what the width holds
+    property <int> cols: root.land ? (root.pcols == 2 ? (root.hero ? 3 : 4) : root.pcols == 3 ? (root.hero ? 4 : 5) : max(4, min(7, floor(root.gw / 96px)))) : root.pcols;
+    property <int> per-page: root.rows * root.cols;
+    // apps on the first page (below the widgets)
+    property <int> first: (root.rows - root.wrows) * root.cols;
+    // the widgets live on page wp (the first one unless moved); that page
+    // has fewer app slots, the others are full pages
+    property <int> wp: (root.hero || root.widget) ? Sys.w-page : 0;
+    property <int> before: root.wp * root.per-page;
+    property <int> pages: root.n <= root.before ? root.wp + 1
+        : root.wp + 1 + (root.n - root.before - root.first > 0 ? ceil((root.n - root.before - root.first) / root.per-page) : 0);
+    property <int> page: 0;
+    // dragging an app to the side of the screen: -1 left, 1 right
+    property <int> edge: 0;
+    pure function page-of(s: int) -> int {
+        if (s < root.before) { return floor(s / root.per-page); }
+        if (s < root.before + root.first) { return root.wp; }
+        return root.wp + 1 + floor((s - root.before - root.first) / root.per-page);
+    }
+    pure function start-of(p: int) -> int {
+        return p <= root.wp ? p * root.per-page : root.before + root.first + (p - root.wp - 1) * root.per-page;
+    }
+    pure function local-of(s: int) -> int {
+        let p = root.page-of(s);
+        return p == root.wp ? s - root.before + root.wrows * root.cols : s - root.start-of(p);
+    }
+    pure function index-at(x: length, y: length) -> int {
+        if (x < 0 || y < 0) { return -1; }
+        let col = min(root.cols - 1, floor(x / root.col-w));
+        let row = min(root.rows - 1, floor(y / root.row-step));
+        if (root.page == root.wp && row < root.wrows) { return -1; }
+        let i = root.page == root.wp ? root.before + (row - root.wrows) * root.cols + col : root.start-of(root.page) + row * root.cols + col;
+        return i < root.n ? i : -1;
+    }
+    pure function slot-x(s: int) -> length {
+        return (root.page-of(s) - root.page) * root.gw + mod(root.local-of(s), root.cols) * root.col-w + (root.col-w - root.icon) / 2;
+    }
+    pure function slot-y(s: int) -> length {
+        return floor(root.local-of(s) / root.cols) * root.row-step + max(0px, (root.row-step - root.icon - 20px) / 2);
+    }
+    pure function slot-of(i: int) -> int {
+        if (root.drag-index < 0 || root.target-index < 0) { return i; }
+        if (root.drag-index < root.target-index && i > root.drag-index && i <= root.target-index) { return i - 1; }
+        if (root.drag-index > root.target-index && i >= root.target-index && i < root.drag-index) { return i + 1; }
+        return i;
+    }
+    function open-menu(i: int, dock: bool, a: AppEntry, ax: length, ay: length) {
+        root.menu-index = i;
+        root.menu-dock = dock;
+        root.menu-app = a;
+        root.menu-anchor-y = ay;
+        root.menu-x = max(12px, min(root.width - 236px, ax + root.icon / 2 - 112px));
+        root.menu-y = ay > root.height * 0.55 ? ay - 12px - root.menu-h : ay + root.icon + 12px;
+    }
+    function close-menu() { root.menu-index = -1; }
+    // edit mode or any sheet closes an open app menu: it must never stay under them
+    property <bool> covered: Shell.edit-mode || Shell.widget-picker || Sys.hero-sheet || Sys.w-style-sheet;
+    changed covered => { if (root.covered) { root.close-menu(); } }
+
+    Wallpaper { dim: Shell.edit-mode || root.menu-index >= 0 ? 0.35 : 0.08; }
+
+    // Android "At a Glance" header hidden in authentic iPhone OS 2 SpringBoard mode
+    Rectangle { visible: false; }
+
+    // Long press anywhere empty: edit the home (apps, widgets, dock)
+    bg-touch := TouchArea {
+        y: 40px; height: root.dock-y - 40px;
+        clicked => { if (Shell.edit-mode) { Shell.edit-mode = false; } }
+    }
+    Timer {
+        interval: 450ms;
+        running: bg-touch.pressed && !Shell.edit-mode
+            && abs(bg-touch.mouse-x - bg-touch.pressed-x) < 10px && abs(bg-touch.mouse-y - bg-touch.pressed-y) < 10px;
+        triggered => { Shell.haptic(); Shell.edit-mode = true; }
+    }
+
+    // Modalita modifica
+    // Edit bar: add a widget, done
+    // it takes the dock's place, like the Pixel's edit buttons: the top of
+    // the page stays free for the big widget
+    HorizontalLayout {
+        y: Shell.edit-mode ? root.dock-y + 18px : root.dock-y + 60px; height: 48px;
+        alignment: center; spacing: 10px;
+        opacity: Shell.edit-mode ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity, y { duration: 420ms; easing: spring(0.35); }
+        Rectangle {
+            // both buttons share the width on a narrow screen
+            width: min(150px, (root.width - 58px) * 0.58); border-radius: 24px;
+            background: wa.pressed ? Theme.secondary-container.darker(0.1) : Theme.secondary-container;
+            HorizontalLayout {
+                alignment: center; spacing: 6px;
+                Icon { d: Icons.plus; size: 20px; tint: Theme.on-secondary-container; y: (parent.height - self.height) / 2; }
+                Text { text: "Widget"; color: Theme.on-secondary-container; font-family: Theme.body; font-size: 16px; font-weight: 600; vertical-alignment: center; }
+            }
+            wa := TouchArea { clicked => { Shell.widget-picker = true; } }
+        }
+        Rectangle {
+            width: min(110px, (root.width - 58px) * 0.42); border-radius: 24px;
+            background: dn.pressed ? Theme.primary.darker(0.1) : Theme.primary;
+            Text { text: "Done"; color: Theme.on-primary; font-family: Theme.body; font-size: 16px; font-weight: 600; }
+            dn := TouchArea { clicked => { Shell.edit-mode = false; } }
+        }
+    }
+    Text {
+        y: root.land ? 48px : 102px; width: root.width;
+        text: "Hold and drag to rearrange";
+        color: Style.wp-ink; font-family: Theme.body; font-size: 14px; horizontal-alignment: center;
+        opacity: Shell.edit-mode && !root.hero ? 1 : 0;
+        animate opacity { duration: Theme.fast; }
+    }
+
+    // Landscape: the big clock as a panel on the left, always there while
+    // the apps on the right turn their pages
+    if root.land && root.hero: Rectangle {
+        x: 12px; y: root.grid-y + 6px + root.wrise;
+        width: root.lw - 12px; height: root.dock-y - root.grid-y - 20px;
+        opacity: Shell.searching ? 0 : 1;
+        lhero := Rectangle {
+            width: parent.width; height: min(parent.height, parent.width * 0.95); y: (parent.height - self.height) / 2;
+            HeroWidget { width: parent.width; height: parent.height; }
+        }
+        // the same as in portrait: hold to edit the home, tap to open Clock,
+        // in edit mode the pencil customizes and the x removes it
+        lht := TouchArea {
+            property <bool> long: false;
+            pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { self.long = false; } }
+            clicked => {
+                if (self.long) { return; }
+                if (Shell.edit-mode) { Sys.hero-sheet = true; }
+                else { Shell.open-app("clock", self.absolute-position.x, self.absolute-position.y, 56px); }
+            }
+        }
+        Timer {
+            interval: 400ms; running: lht.pressed && !lht.long && !Shell.edit-mode
+                && abs(lht.mouse-x - lht.pressed-x) < 12px && abs(lht.mouse-y - lht.pressed-y) < 12px;
+            triggered => { lht.long = true; Shell.haptic(); Shell.edit-mode = true; }
+        }
+        if Shell.edit-mode: Rectangle {
+            x: parent.width - 86px; y: lhero.y + 8px; width: 36px; height: 36px; border-radius: 18px; background: Theme.primary;
+            Icon { d: Icons.edit-f; size: 18px; tint: Theme.on-primary; }
+            TouchArea { clicked => { Sys.hero-sheet = true; } }
+        }
+        if Shell.edit-mode: Rectangle {
+            x: parent.width - 44px; y: lhero.y + 8px; width: 36px; height: 36px; border-radius: 18px; background: Theme.error;
+            Icon { d: Icons.close; size: 20px; tint: Theme.on-error; }
+            TouchArea { clicked => { Sys.hero-set(false); } }
+        }
+    }
+
+    grid := Rectangle {
+        x: root.gx; y: root.grid-y;
+        width: root.gw;
+        height: root.dock-y - root.grid-y - 8px;
+        clip: true;
+        property <length> content-height: self.height;
+        property <length> content-y: 0px;
+
+        for a[i] in Shell.apps: Rectangle {
+            property <int> slot: root.slot-of(i);
+            x: root.slot-x(slot);
+            y: root.slot-y(slot);
+            width: root.icon; height: root.icon;
+            animate x, y { duration: 380ms; easing: spring(0.3); }
+            // No fade or scale of each icon when an app opens or closes: one
+            // offscreen layer per icon and labels rasterized again at every
+            // scale made open and close run at about 5 fps (0.4.93)
+            opacity: i == root.drag-index ? 0 : 1;
+            // the icon about to take the dropped app grows, a folder outline behind
+            transform-scale: i == root.merge-index ? 1.16 : 1;
+            animate transform-scale { duration: 260ms; easing: ease-out-back; }
+            if i == root.merge-index: Rectangle {
+                x: -8px; y: -8px; width: root.icon + 16px; height: root.icon + 16px;
+                border-radius: Style.icon-shape == 0 ? self.width / 2 : self.width * 0.32;
+                background: Theme.surface-bright.with-alpha(0.55);
+            }
+            transform-rotation: Shell.edit-mode && !Shell.widget-picker && !root.asking ? sin((animation-tick() / 1ms + i * 97) * 0.012rad) * 2.4deg : 0deg;
+            // home comes back: each row rises a little after the one above,
+            // like a wheel turning in. Only the cached icon texture moves and
+            // the label's colour fades: no scale, no layer, no re-layout
+            property <int> grid-row: floor(root.local-of(slot) / root.cols);
+            property <length> rise: root.hop ? 16px : 0px;
+            animate rise { duration: root.hop ? 0ms : 300ms; delay: root.hop ? 0ms : self.grid-row * 30ms; easing: Theme.decel; }
+            AppIcon {
+                y: parent.rise;
+                app: a; interactive: false; size: root.icon;
+                pressed: root.press-index == i && root.drag-index < 0 && !root.moved-far;
+            }
+            // Iconic SpringBoard always-visible crisp white label with dark drop shadow
+            Text {
+                x: -11px; y: root.icon + 5px + parent.rise; width: root.icon + 22px;
+                text: a.name; color: #000000cc;
+                font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center; overflow: elide;
+            }
+            Text {
+                x: -12px; y: root.icon + 4px + parent.rise; width: root.icon + 24px;
+                text: a.name; color: #ffffff;
+                font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center; overflow: elide;
+            }
+            Dot { x: root.icon - 14px; y: -5px; count: a.badge; }
+            if Shell.edit-mode && a.removable: Rectangle {
+                x: -5px; y: -5px; width: 22px; height: 22px; border-radius: 11px;
+                background: @linear-gradient(180deg, #4b4f56 0%, #1c1e22 100%);
+                border-width: 2px; border-color: #ffffff;
+                Icon { d: Icons.close; size: 12px; tint: #ffffff; }
+                TouchArea { clicked => { Shell.uninstall(a.id); } }
+            }
+        }
+
+        grid-touch := TouchArea {
+            width: parent.width;
+            height: grid.content-height;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.press-index = root.index-at(self.mouse-x, self.mouse-y);
+                    root.long-fired = false;
+                    root.moved-far = false;
+                    root.px = self.mouse-x; root.py = self.mouse-y;
+                    if (root.menu-index >= 0) { root.close-menu(); }
+                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                    if (root.drag-index >= 0) {
+                        if (root.merge-index >= 0) {
+                            Shell.merge-apps(root.drag-index, root.merge-index);
+                        } else if (root.target-index >= 0 && root.target-index != root.drag-index) {
+                            Shell.move-app(root.drag-index, root.target-index);
+                        }
+                        root.drag-index = -1;
+                        root.target-index = -1;
+                        root.merge-index = -1;
+                        root.hover-index = -1;
+                        root.edge = 0;
+                    } else if (!root.long-fired && root.moved-far && ev.kind == PointerEventKind.up
+                               && abs(self.mouse-x - self.pressed-x) > abs(self.mouse-y - self.pressed-y)
+                               && abs(self.mouse-x - self.pressed-x) > 50px) {
+                        // Horizontal swipe: next or previous page
+                        if (self.mouse-x < self.pressed-x) { root.page = min(root.pages - 1, root.page + 1); }
+                        else { root.page = max(0, root.page - 1); }
+                    } else if (!root.long-fired && !root.moved-far && ev.kind == PointerEventKind.up
+                               && Shell.edit-mode && root.press-index >= 0 && Shell.apps[root.press-index].removable
+                               && self.mouse-x < root.slot-x(root.press-index) + 26px
+                               && self.mouse-y < root.slot-y(root.press-index) + 26px) {
+                        // the red x of an app in edit mode (this touch area sits over the icons)
+                        root.ask-app = Shell.apps[root.press-index];
+                        root.asking = true;
+                    } else if (!root.long-fired && !root.moved-far && ev.kind == PointerEventKind.up) {
+                        if (root.press-index >= 0 && Shell.apps[root.press-index].folder) {
+                            // the card grows out of this icon
+                            root.fox = grid.absolute-position.x - root.absolute-position.x + root.slot-x(root.press-index) + root.icon / 2;
+                            root.foy = grid.absolute-position.y - root.absolute-position.y + root.slot-y(root.press-index) + root.icon / 2;
+                            Shell.open-folder(Shell.apps[root.press-index].id);
+                        } else if (root.press-index >= 0 && !Shell.edit-mode) {
+                            Shell.open-app(Shell.apps[root.press-index].id,
+                                grid.absolute-position.x + root.slot-x(root.press-index),
+                                grid.absolute-position.y + root.slot-y(root.press-index), root.icon);
+                        } else if (root.press-index < 0 && Shell.edit-mode) {
+                            Shell.edit-mode = false;
+                        }
+                    }
+                    root.press-index = -1;
+                    root.long-fired = false;
+                }
+            }
+            moved => {
+                root.px = self.mouse-x; root.py = self.mouse-y;
+                if (abs(self.mouse-x - self.pressed-x) > 10px || abs(self.mouse-y - self.pressed-y) > 10px) {
+                    root.moved-far = true;
+                }
+                if (root.drag-index >= 0) {
+                    let t = root.index-at(max(0, min(self.width - 1px, self.mouse-x)), max(0, self.mouse-y));
+                    // near the middle of another icon: a folder; near its edge: move
+                    let cx = root.slot-x(t) + root.icon / 2;
+                    let cy = root.slot-y(t) + root.icon / 2;
+                    let near = t >= 0 && t != root.drag-index && !Shell.apps[root.drag-index].folder
+                        && abs(self.mouse-x - cx) < root.icon * 0.6 && abs(self.mouse-y - cy) < root.icon * 0.6;
+                    root.edge = self.mouse-x < 18px ? -1 : self.mouse-x > self.width - 18px ? 1 : 0;
+                    if (t < 0 && root.page >= root.pages - 1) { root.target-index = root.n - 1; }
+                    if (near) {
+                        // resting over an app: after a short wait the folder
+                        // ring shows (see the Timer below); nothing moves meanwhile
+                        if (root.hover-index != t) { root.hover-index = t; root.merge-index = -1; }
+                        root.target-index = root.drag-index;
+                    } else if (t >= 0) {
+                        root.hover-index = -1;
+                        root.merge-index = -1;
+                        root.target-index = t;
+                    }
+                } else if (root.long-fired && root.moved-far && root.press-index >= 0) {
+                    root.close-menu();
+                    Shell.edit-mode = true;
+                    root.drag-index = root.press-index;
+                    root.target-index = root.press-index;
+                }
+            }
+        }
+
+        // an app held over another for 300 ms: the folder ring, drop makes the folder
+        Timer {
+            interval: 300ms;
+            running: root.drag-index >= 0 && root.hover-index >= 0 && root.merge-index != root.hover-index;
+            triggered => { root.merge-index = root.hover-index; Shell.haptic(); }
+        }
+        // widgets held at the side: the page turns and the widgets move there
+        Timer {
+            interval: 550ms;
+            running: root.wedge != 0;
+            triggered => {
+                let p = root.page + root.wedge;
+                if (p >= 0 && p <= root.pages) {
+                    root.page = p;
+                    Sys.pref("w_page", p);
+                    Shell.haptic();
+                }
+            }
+        }
+        // held at the side while dragging: the next page slides in
+        Timer {
+            interval: 550ms;
+            running: root.drag-index >= 0 && root.edge != 0;
+            triggered => {
+                let p = root.page + root.edge;
+                if (p >= 0 && p <= root.pages - 1 + (root.edge > 0 ? 1 : 0)) {
+                    root.page = p;
+                    Shell.haptic();
+                }
+            }
+        }
+        Timer {
+            interval: 400ms;
+            running: grid-touch.pressed && !root.long-fired && !root.moved-far && (root.press-index >= 0 || !Shell.edit-mode);
+            triggered => {
+                root.long-fired = true;
+                Shell.haptic();
+                if (root.press-index < 0) {
+                    // an empty spot: edit the home
+                    Shell.edit-mode = true;
+                } else if (Shell.edit-mode) {
+                    root.drag-index = root.press-index;
+                    root.target-index = root.press-index;
+                } else {
+                    root.open-menu(root.press-index, false, Shell.apps[root.press-index],
+                        grid.absolute-position.x + root.slot-x(root.press-index),
+                        grid.absolute-position.y + root.slot-y(root.press-index));
+                }
+            }
+        }
+
+        // The big widget, on the first page. Tap: the Clock (or Customize
+        // in edit mode); hold: edit mode, with its remove and edit buttons
+        if root.hero && root.hrows > 0: hero-box := Rectangle {
+            x: (root.wp - root.page) * root.gw; y: 6px + root.wrise; width: root.gw; height: root.hrows * root.row-step - 12px;
+            animate x { duration: 380ms; easing: spring(0.3); }
+            transform-rotation: Shell.edit-mode && !Shell.widget-picker && !Sys.hero-sheet ? sin((animation-tick() / 1ms) * 0.012rad) * 0.6deg : 0deg;
+            transform-scale: root.wblock ? 1.04 : ht.pressed && !Shell.edit-mode ? 0.97 : 1;
+            animate transform-scale { duration: 140ms; easing: Theme.ease; }
+            HeroWidget { width: parent.width; height: parent.height; }
+            ht := TouchArea {
+                property <bool> long: false;
+                // a sideways swipe over the widget turns the page, like on the icons
+                property <bool> slid: false;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down) { self.long = false; self.slid = false; }
+                    if (ev.kind == PointerEventKind.up && !self.long && !root.wblock && root.swipe-page(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y)) { self.slid = true; }
+                    if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) { root.wblock = false; root.wedge = 0; }
+                }
+                moved => {
+                    if (abs(self.mouse-x - self.pressed-x) > 12px || abs(self.mouse-y - self.pressed-y) > 12px) { self.slid = true; }
+                    // edit mode: held and dragged to a side, the widgets go to that page
+                    if (Shell.edit-mode && self.slid) { root.wblock = true; root.widget-edge(self.absolute-position.x + self.mouse-x); }
+                }
+                clicked => {
+                    if (self.long || self.slid) { return; }
+                    if (Shell.edit-mode) { Sys.hero-sheet = true; }
+                    else { Shell.open-app("clock", hero-box.absolute-position.x, hero-box.absolute-position.y, 56px); }
+                }
+            }
+            Timer {
+                interval: 400ms; running: ht.pressed && !ht.long && !ht.slid && !Shell.edit-mode;
+                triggered => { ht.long = true; Shell.haptic(); Shell.edit-mode = true; }
+            }
+            // edit mode: Customize (pencil) and Remove (red x), big enough for a thumb
+            if Shell.edit-mode: Rectangle {
+                x: parent.width - 86px; y: 8px; width: 36px; height: 36px; border-radius: 18px; background: Theme.primary;
+                Icon { d: Icons.edit-f; size: 18px; tint: Theme.on-primary; }
+                TouchArea { clicked => { Sys.hero-sheet = true; } }
+            }
+            if Shell.edit-mode: Rectangle {
+                x: parent.width - 44px; y: 8px; width: 36px; height: 36px; border-radius: 18px; background: Theme.error;
+                Icon { d: Icons.close; size: 20px; tint: Theme.on-error; }
+                TouchArea { clicked => { Sys.hero-set(false); } }
+            }
+        }
+
+        // Widgets: same size each, two per row, under the big one; in edit
+        // mode they wiggle, move with a long press and drag, close with the x
+        if root.widget && root.srows > 0: wbox := Rectangle {
+            x: (root.wp - root.page) * root.gw; y: root.hrows * root.row-step + root.wrise; width: root.gw; height: root.srows * root.row-step;
+            animate x { duration: 380ms; easing: spring(0.3); }
+            for w[i] in Shell.widgets: Rectangle {
+                visible: i < root.srows * 2;
+                property <int> slot: root.wslot(i);
+                property <bool> held: i == root.wdrag;
+                x: self.held ? root.wpx - root.wtile-w / 2 : mod(slot, 2) * (root.wtile-w + 8px);
+                y: self.held ? root.wpy - root.wtile-h / 2 : floor(slot / 2) * root.row-step + (root.row-step - root.wtile-h) / 2;
+                z: self.held ? 10 : 0;
+                width: root.wtile-w; height: root.wtile-h;
+                // the held widget follows the finger at once, the others glide
+                animate x, y { duration: self.held ? 0ms : 380ms; easing: spring(0.3); }
+                transform-rotation: Shell.edit-mode && !Shell.widget-picker && root.wdrag < 0 ? sin((animation-tick() / 1ms + i * 131) * 0.012rad) * 1.2deg : 0deg;
+                transform-scale: i == root.wdrag ? 1.06 : wt.pressed && !Shell.edit-mode ? 0.96 : 1;
+                animate transform-scale { duration: 160ms; easing: Theme.ease; }
+                WidgetTile { width: parent.width; height: parent.height; kind: w; }
+                wt := TouchArea {
+                    property <bool> long: false;
+                    property <bool> slid: false;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) { self.long = false; self.slid = false; }
+                        if (ev.kind == PointerEventKind.up && !self.long && root.wdrag < 0 && root.swipe-page(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y)) { self.slid = true; }
+                        if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            root.wedge = 0;
+                            if (root.wdrag >= 0 && root.wtarget >= 0 && root.wtarget != root.wdrag) { Shell.widget-move(root.wdrag, root.wtarget); }
+                            root.wdrag = -1; root.wtarget = -1;
+                        }
+                    }
+                    moved => {
+                        if (root.wdrag < 0 && (abs(self.mouse-x - self.pressed-x) > 12px || abs(self.mouse-y - self.pressed-y) > 12px)) { self.slid = true; }
+                        if (root.wdrag >= 0) {
+                            root.widget-edge(self.absolute-position.x + self.mouse-x);
+                            // screen coordinates: the widget itself moves under the finger
+                            let gx = self.absolute-position.x + self.mouse-x - wbox.absolute-position.x;
+                            let gy = self.absolute-position.y + self.mouse-y - wbox.absolute-position.y;
+                            root.wpx = gx; root.wpy = gy;
+                            let col = gx > root.wtile-w ? 1 : 0;
+                            let row = max(0, min(root.srows - 1, floor(gy / root.row-step)));
+                            let t = min(min(Shell.widgets.length, root.srows * 2) - 1, row * 2 + col);
+                            if (t != root.wtarget) { Shell.haptic(); }
+                            root.wtarget = t;
+                        }
+                    }
+                    clicked => {
+                        if (self.long || self.slid) { return; }
+                        // edit mode: a tap opens the look of the small widgets
+                        if (Shell.edit-mode) { root.wedit = w; Sys.w-style-sheet = true; } else { Shell.widget-open(w); }
+                    }
+                }
+                Timer {
+                    interval: 400ms; running: wt.pressed && !wt.long && !wt.slid;
+                    triggered => {
+                        wt.long = true; Shell.haptic();
+                        if (!Shell.edit-mode) { Shell.edit-mode = true; }
+                        root.wpx = parent.x + wt.mouse-x; root.wpy = parent.y + wt.mouse-y;
+                        root.wdrag = i; root.wtarget = i;
+                    }
+                }
+                // edit mode: pencil (customize) and red x (remove), like the big clock
+                if Shell.edit-mode && root.wdrag < 0: Rectangle {
+                    x: parent.width - 68px; y: 6px; width: 28px; height: 28px; border-radius: 14px; background: Theme.primary;
+                    Icon { d: Icons.edit-f; size: 15px; tint: Theme.on-primary; }
+                    TouchArea { clicked => { root.wedit = w; Sys.w-style-sheet = true; } }
+                }
+                if Shell.edit-mode && root.wdrag < 0: Rectangle {
+                    x: parent.width - 34px; y: 6px; width: 28px; height: 28px; border-radius: 14px; background: Theme.error;
+                    Icon { d: Icons.close; size: 16px; tint: Theme.on-error; }
+                    TouchArea { clicked => { Shell.widget-remove(w); } }
+                }
+            }
+        }
+
+        if root.drag-index >= 0: Rectangle {
+            x: root.px - root.icon / 2; y: root.py - root.icon * 0.7;
+            width: root.icon; height: root.icon;
+            transform-scale: 1.2;
+            AppIcon { app: Shell.apps[root.drag-index]; interactive: false; size: root.icon; }
+        }
+    }
+
+    // a sideways swipe (on a widget or the icons): next or previous page
+    function swipe-page(dx: length, dy: length) -> bool {
+        if (abs(dx) > 50px && abs(dx) > abs(dy)) {
+            if (dx < 0) { root.page = min(root.pages - 1, root.page + 1); } else { root.page = max(0, root.page - 1); }
+            return true;
+        }
+        return false;
+    }
+
+    // Classic 2008 SpringBoard white pagination dots
+    if root.pages > 1: HorizontalLayout {
+        x: root.lw; width: root.uw - root.lw;
+        y: root.dock-y - 12px; height: 7px;
+        alignment: center; spacing: 8px;
+        for p in root.pages: Rectangle {
+            width: 6.5px; height: 6.5px; border-radius: 3.25px;
+            background: p == root.page ? #ffffff : #ffffff58;
+        }
+    }
+
+    // ================================================================
+    // LEGENDARY 2008 iPhone OS 2 3D PERSPECTIVE GLASS SHELF DOCK
+    // ================================================================
+    property <int> dn: Shell.dock.length;
+    property <int> dock-drag: -1;
+    property <length> dock-drag-x;
+    property <int> dock-target: -1;
+    pure function dock-slot(i: int) -> int {
+        if (root.dock-drag < 0 || root.dock-target < 0) { return i; }
+        if (root.dock-drag < root.dock-target && i > root.dock-drag && i <= root.dock-target) { return i - 1; }
+        if (root.dock-drag > root.dock-target && i >= root.dock-target && i < root.dock-drag) { return i + 1; }
+        return i;
+    }
+    property <length> dock-cw: root.dn <= 2 || root.land ? root.dicon + (root.land ? 36px : 26px) : (root.uw - 20px) / root.dn;
+    property <length> dock-w: root.uw;
+    property <bool> hop: false;
+    property <length> wrise: root.hop ? 16px : 0px;
+    animate wrise { duration: root.hop ? 0ms : 260ms; easing: Theme.decel; }
+    changed shown => { if (root.shown && !root.app-closing) { root.hop = true; } }
+    Timer { interval: 32ms; running: root.hop; triggered => { root.hop = false; } }
+    dock := Rectangle {
+        x: 0px; width: root.dock-w;
+        property <length> rise: root.hop ? 18px : 0px;
+        animate rise { duration: root.hop ? 0ms : 280ms; easing: Theme.decel; }
+        opacity: root.dn > 0 && !Shell.edit-mode ? 1 : 0;
+        visible: self.opacity > 0.01;
+        animate opacity { duration: 180ms; }
+        y: root.dock-y + self.rise; height: root.dock-h;
+        background: transparent;
+
+        // 3D Perspective Brushed Silver-Glass Shelf Surface
+        Rectangle {
+            x: 0; y: parent.height - 46px; width: parent.width; height: 46px;
+            background: transparent;
+            Path {
+                x: 0; y: 0; width: parent.width; height: 37px;
+                viewbox-width: 1000; viewbox-height: 37;
+                commands: "M 32 0 L 968 0 L 1000 37 L 0 37 Z";
+                fill: @linear-gradient(180deg, #9faab899 0%, #ccd5e0c8 50%, #e4ebf2d8 100%);
+                stroke: #ffffff88; stroke-width: 1px;
+            }
+            // Bright front glass reflection lip
+            Rectangle { x: 0; y: 36px; width: parent.width; height: 1.5px; background: #ffffffdd; }
+            // Dark brushed-aluminum front shelf thickness
+            Rectangle {
+                x: 0; y: 37.5px; width: parent.width; height: 8.5px;
+                background: @linear-gradient(180deg, #656f7d 0%, #313742 50%, #181c22 100%);
+            }
+        }
+
+        for a[i] in Shell.dock: Rectangle {
+            property <bool> dragging: root.dock-drag == i;
+            property <int> slot: root.dock-slot(i);
+            x: self.dragging ? root.dock-drag-x - root.dicon / 2 : (dock.width - root.dn * root.dock-cw) / 2 + self.slot * root.dock-cw + (root.dock-cw - root.dicon) / 2;
+            animate x { duration: self.dragging ? 0ms : 300ms; easing: Theme.ease; }
+            z: self.dragging ? 5 : 0;
+            transform-scale: self.dragging ? 1.12 : 1;
+            animate transform-scale { duration: 180ms; }
+            y: 8px;
+            width: root.dicon; height: root.dicon + 20px;
+
+            // Subtle mirrored reflection shimmer onto the glass shelf underneath icon
+            Rectangle {
+                x: 2px; y: root.dicon + 1px;
+                width: root.dicon - 4px; height: 12px;
+                border-bottom-left-radius: 8px; border-bottom-right-radius: 8px;
+                background: @linear-gradient(180deg, a.tone.with-alpha(0.32) 0%, #ffffff00 100%);
+            }
+            AppIcon { app: a; size: root.dicon; interactive: false; pressed: dt.pressed && !dt.long; }
+            Dot { x: root.dicon - 14px; y: -5px; count: a.badge; }
+            // Crisp drop-shadowed white label on the front shelf
+            Text {
+                x: -11px; y: root.dicon + 4px; width: root.dicon + 22px;
+                text: a.name; color: #000000cc;
+                font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center; overflow: elide;
+            }
+            Text {
+                x: -12px; y: root.dicon + 3px; width: root.dicon + 24px;
+                text: a.name; color: #ffffff;
+                font-family: Theme.body; font-size: 11px; font-weight: 700;
+                horizontal-alignment: center; overflow: elide;
+            }
+            dt := TouchArea {
+                property <bool> long: false;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down) { self.long = false; if (root.menu-index >= 0) { root.close-menu(); } }
+                    if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        if (root.dock-drag == i) {
+                            if (ev.kind == PointerEventKind.up && root.dock-target != i) { Shell.dock-move(i, root.dock-target); }
+                            root.dock-drag = -1;
+                        }
+                    }
+                }
+                moved => {
+                    // held, then moved: the menu goes and the icon is dragged
+                    if (self.long && (abs(self.mouse-x - self.pressed-x) > 10px || abs(self.mouse-y - self.pressed-y) > 10px)) {
+                        if (root.menu-index >= 0) { root.close-menu(); }
+                        root.dock-drag = i;
+                        root.dock-drag-x = self.absolute-position.x - dock.absolute-position.x + self.mouse-x;
+                        let left = (dock.width - root.dn * root.dock-cw) / 2;
+                        root.dock-target = max(0, min(root.dn - 1, floor((root.dock-drag-x - left) / root.dock-cw)));
+                    }
+                }
+                clicked => {
+                    if (!self.long) { Shell.open-app(a.id, self.absolute-position.x, self.absolute-position.y, root.dicon); }
+                }
+            }
+            Timer {
+                interval: 400ms;
+                running: dt.pressed && !dt.long;
+                triggered => {
+                    dt.long = true;
+                    root.open-menu(i, true, a, dt.absolute-position.x, dt.absolute-position.y);
+                }
+            }
+        }
+    }
+
+    // Widget picker, like the Pixel's: a sheet that scrolls, a live preview
+    // of every widget and a clear Add on each. Adding never removes another
+    // widget: the big clock and the small ones live together
+    property <[{id: string, name: string, desc: string}]> wkinds: [
+        { id: "weather", name: "Weather", desc: "Temperature and sky" },
+        { id: "music", name: "Now playing", desc: "Music and radio" },
+        { id: "calendar", name: "Next event", desc: "Your next appointment" },
+        { id: "alarm", name: "Alarm", desc: "The next alarm" },
+        { id: "notes", name: "Notes", desc: "Your latest note" },
+        { id: "bat", name: "Battery", desc: "Level and charging" },
+        { id: "ram", name: "Memory", desc: "RAM in use" },
+        { id: "disk", name: "Storage", desc: "Space used" },
+    ];
+    property <length> pk-cw: (root.width - 32px - 12px) / 2;
+    property <bool> wfull: Shell.widgets.length >= 4;
+    picker := BottomSheet {
+        width: root.width; height: root.height;
+        open: Shell.widget-picker;
+        sheet-height: root.height * 0.88;
+        closed => { Shell.widget-picker = false; }
+        Text { x: 24px; y: 26px; text: "Widgets"; color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500; }
+        Text {
+            x: 24px; y: 58px; width: parent.width - 48px;
+            text: root.wfull ? "Four at most: remove one first" : "Tap + to add, hold to move";
+            color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; overflow: elide;
+        }
+        Flickable {
+            y: 86px; height: parent.height - 86px;
+            // room at the end for the navigation bar: the last row was cut
+            content-height: 16px + 276px + ceil(root.wkinds.length / 2) * 168px + 140px;
+            // the big clock first, at full width
+            Rectangle {
+                x: 16px; y: 8px; width: parent.width - 32px; height: 264px; border-radius: 28px;
+                background: Theme.container;
+                HeroWidget { x: 12px; y: 12px; width: parent.width - 24px; height: 190px; }
+                Text { x: 20px; y: 212px; width: parent.width - hadd.width - 44px; overflow: elide; text: "Big clock"; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 600; }
+                Text { x: 20px; y: 234px; width: parent.width - hadd.width - 44px; text: "Clock and three readings"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; }
+                hadd := PillButton {
+                    x: parent.width - self.width - 14px; y: 214px;
+                    // narrow: the icon alone, the name keeps its room
+                    label: parent.width < 300px ? "" : Sys.w-hero ? "On home" : "Add"; icon: Sys.w-hero ? Icons.check : Icons.plus;
+                    solid: !Sys.w-hero; active: Sys.w-hero;
+                    clicked => { if (!Sys.w-hero) { Sys.hero-set(true); Shell.widget-picker = false; } }
+                }
+            }
+            for k[i] in root.wkinds: cell := Rectangle {
+                property <bool> added: k.id == Shell.widgets[0] || k.id == Shell.widgets[1] || k.id == Shell.widgets[2] || k.id == Shell.widgets[3];
+                x: 16px + mod(i, 2) * (root.pk-cw + 12px); y: 288px + floor(i / 2) * 168px;
+                width: root.pk-cw; height: 156px; border-radius: 24px;
+                background: Theme.container;
+                WidgetTile { x: 8px; y: 8px; width: parent.width - 16px; height: 96px; kind: k.id; glass: 1; opacity: parent.added ? 0.5 : 1; }
+                Text { x: 12px; y: 110px; width: parent.width - 60px; text: k.name; color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; overflow: elide; }
+                Text { x: 12px; y: 130px; width: parent.width - 60px; text: parent.added ? "On home" : k.desc; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; overflow: elide; }
+                // the add button: filled when it can be added
+                Rectangle {
+                    x: parent.width - 46px; y: 112px; width: 36px; height: 36px; border-radius: 18px;
+                    background: parent.added ? Theme.secondary-container : root.wfull ? Theme.container-highest : (ka.pressed ? Theme.primary.darker(0.1) : Theme.primary);
+                    Icon { d: cell.added ? Icons.check : Icons.plus; size: 20px; tint: cell.added ? Theme.on-secondary-container : root.wfull ? Theme.on-surface-variant : Theme.on-primary; }
+                }
+                ka := TouchArea {
+                    enabled: !parent.added && !root.wfull;
+                    clicked => { Shell.haptic(); Shell.widget-add(k.id); Shell.widget-picker = false; }
+                }
+            }
+        }
+    }
+
+    // Customize the big clock: look, size, colour and what it shows
+    property <[{id: string, name: string, icon: string}]> hkinds: [
+        { id: "weather", name: "Weather", icon: Icons.sun-f },
+        { id: "alarm", name: "Next alarm", icon: Icons.alarm-f },
+        { id: "ram", name: "Memory", icon: Icons.chip-f },
+        { id: "bat", name: "Battery", icon: Icons.battery-f },
+        { id: "calendar", name: "Next event", icon: Icons.calendar-f },
+        { id: "music", name: "Now playing", icon: Icons.music-f },
+    ];
+    BottomSheet {
+        width: root.width; height: root.height;
+        open: Sys.hero-sheet;
+        sheet-height: root.height * 0.9;
+        closed => { Sys.hero-sheet = false; }
+        Text { x: 24px; y: 26px; text: "Customize big clock"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
+        Flickable {
+            y: 64px; height: parent.height - 64px;
+            // room under the buttons for the navigation bar and the gesture handle
+            content-height: 524px + root.hkinds.length * 52px + 150px;
+            // live preview on the wallpaper, so glass is seen as it will be
+            Rectangle {
+                x: 16px; y: 4px; width: parent.width - 32px; height: 210px; border-radius: 28px; clip: true;
+                Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
+                HeroWidget { x: 10px; y: 10px; width: parent.width - 20px; height: parent.height - 20px; }
+            }
+            Text { x: 24px; y: 230px; text: "Background"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 254px; text: "Glass"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Text { x: parent.width - self.width - 24px; y: 254px; text: "Solid"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Slider {
+                x: 20px; y: 270px; width: parent.width - 40px; track: 20px;
+                value: Sys.hero-alpha;
+                changed(v) => { Sys.hero-alpha = v; }
+                released(v) => { Sys.pref("hero_alpha", round(v * 100)); }
+            }
+            Text { x: 24px; y: 330px; text: "Colour"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            HorizontalLayout {
+                x: 20px; y: 354px; height: 48px; spacing: 14px; alignment: start;
+                for c[i] in [Theme.primary-container, Theme.secondary-container, Theme.tertiary-container, Theme.surface]: Rectangle {
+                    width: 48px; height: 48px; border-radius: 24px; background: c;
+                    border-width: Sys.hero-tone == i ? 3px : 1px;
+                    border-color: Sys.hero-tone == i ? Theme.primary : Theme.outline-variant;
+                    // the tick in the ink that goes with that colour
+                    if Sys.hero-tone == i: Icon { d: Icons.check; size: 22px; tint: i == 0 ? Theme.on-primary-container : i == 1 ? Theme.on-secondary-container : i == 2 ? Theme.on-tertiary-container : Theme.on-surface; }
+                    TouchArea { clicked => { Shell.haptic(); Sys.pref("hero_tone", i); } }
+                }
+            }
+            Text { x: 24px; y: 418px; text: "Clock size"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Segmented {
+                x: 16px; y: 442px; width: parent.width - 32px;
+                items: ["Small", "Medium", "Large"];
+                selected: Sys.hero-size;
+                picked(i) => { Sys.pref("hero_size", i); }
+            }
+            Text { x: 24px; y: 502px; text: "Shows (up to three)"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            for k[i] in root.hkinds: Rectangle {
+                property <bool> on: k.id == Sys.hero-items[0] || k.id == Sys.hero-items[1] || k.id == Sys.hero-items[2];
+                x: 12px; y: 524px + i * 52px; width: parent.width - 24px; height: 50px; border-radius: 18px;
+                background: hk.pressed ? Theme.state-pressed : transparent;
+                Rectangle {
+                    x: 12px; width: 36px; height: 36px; border-radius: 18px; background: Theme.primary-container;
+                    Icon { d: k.icon; size: 20px; tint: Theme.on-primary-container; }
+                }
+                Text { x: 60px; text: k.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; }
+                Rectangle {
+                    x: parent.width - 44px; width: 24px; height: 24px; border-radius: 6px;
+                    border-width: parent.on ? 0px : 2px; border-color: Theme.outline;
+                    background: parent.on ? Theme.primary : transparent;
+                    if parent.on: Icon { d: Icons.check; size: 18px; tint: Theme.on-primary; }
+                }
+                hk := TouchArea { clicked => { Sys.hero-toggle(k.id); } }
+            }
+            HorizontalLayout {
+                y: 524px + root.hkinds.length * 52px + 14px; height: 40px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
+                PillButton { label: "Remove"; icon: Icons.close; clicked => { Sys.hero-sheet = false; Sys.hero-set(false); } }
+                PillButton { label: "Done"; solid: true; clicked => { Sys.hero-sheet = false; } }
+            }
+        }
+    }
+
+    // Customize one small widget (the one whose pencil was tapped): the same
+    // sheet as the big clock. Its look, and only its own options
+    property <string> wedit: "weather";
+    property <string> wedit-name: root.wedit == "ram" ? "Memory" : root.wedit == "bat" ? "Battery" : root.wedit == "disk" ? "Storage"
+        : root.wedit == "weather" ? "Weather" : root.wedit == "music" ? "Music" : root.wedit == "calendar" ? "Calendar"
+        : root.wedit == "alarm" ? "Alarm" : "Notes";
+    property <[{key: string, name: string, icon: string}]> wshow:
+        root.wedit == "weather" ? [{ key: "w_sub_weather", name: "Show the description", icon: Icons.sun-f }]
+        : root.wedit == "calendar" ? [{ key: "w_sub_calendar", name: "Show the time of the event", icon: Icons.calendar-f }]
+        : root.wedit == "music" ? [{ key: "w_sub_music", name: "Show the artist", icon: Icons.music-f }]
+        : root.wedit == "ram" ? [{ key: "w_sub_ram", name: "Show system, Android and swap", icon: Icons.chip-f }, { key: "w_bar_ram", name: "Show the bar", icon: Icons.chip-f }]
+        : root.wedit == "bat" ? [{ key: "w_bar_bat", name: "Show the bar", icon: Icons.battery-f }]
+        : root.wedit == "disk" ? [{ key: "w_bar_disk", name: "Show the bar", icon: Icons.storage-f }]
+        : [];
+    pure function wshow-on(k: string) -> bool {
+        return k == "w_sub_weather" ? Sys.w-sub-weather : k == "w_sub_calendar" ? Sys.w-sub-calendar : k == "w_sub_music" ? Sys.w-sub-music
+            : k == "w_sub_ram" ? Sys.w-sub-ram : k == "w_bar_ram" ? Sys.w-bar-ram : k == "w_bar_bat" ? Sys.w-bar-bat : Sys.w-bar-disk;
+    }
+    BottomSheet {
+        width: root.width; height: root.height;
+        open: Sys.w-style-sheet;
+        sheet-height: root.height * 0.9;
+        closed => { Sys.w-style-sheet = false; }
+        Text { x: 24px; y: 26px; text: "Customize " + root.wedit-name; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; }
+        Flickable {
+            y: 64px; height: parent.height - 64px;
+            // room under the buttons for the navigation bar and the gesture handle
+            content-height: 500px + root.wshow.length * 56px + 150px;
+            // live preview on the wallpaper
+            Rectangle {
+                x: 16px; y: 4px; width: parent.width - 32px; height: 128px; border-radius: 28px; clip: true;
+                Image { width: parent.width; height: parent.height; source: Style.wp-image; image-fit: cover; }
+                WidgetTile { x: (parent.width - self.width) / 2; y: 16px; width: (parent.width - 36px) / 2; height: 96px; kind: root.wedit; }
+            }
+            Text { x: 24px; y: 148px; text: "Background"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Text { x: 24px; y: 172px; text: "Glass"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Text { x: parent.width - self.width - 24px; y: 172px; text: "Solid"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; }
+            Slider {
+                x: 20px; y: 188px; width: parent.width - 40px; track: 20px;
+                value: Sys.w-alpha;
+                changed(v) => { Sys.w-alpha = v; }
+                released(v) => { Sys.pref("w_alpha", round(v * 100)); }
+            }
+            Text { x: 24px; y: 248px; text: "Colour"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            HorizontalLayout {
+                x: 20px; y: 272px; height: 48px; spacing: 14px; alignment: start;
+                for c[i] in [Theme.primary-container, Theme.secondary-container, Theme.tertiary-container, Theme.surface]: Rectangle {
+                    width: 48px; height: 48px; border-radius: 24px; background: c;
+                    border-width: Sys.w-tone == i ? 3px : 1px;
+                    border-color: Sys.w-tone == i ? Theme.primary : Theme.outline-variant;
+                    if Sys.w-tone == i: Icon { d: Icons.check; size: 22px; tint: i == 0 ? Theme.on-primary-container : i == 1 ? Theme.on-secondary-container : i == 2 ? Theme.on-tertiary-container : Theme.on-surface; }
+                    TouchArea { clicked => { Shell.haptic(); Sys.pref("w_tone", i); } }
+                }
+            }
+            Text { x: 24px; y: 336px; text: "Text size"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            Segmented {
+                x: 16px; y: 360px; width: parent.width - 32px;
+                items: ["Small", "Medium", "Large"];
+                selected: Sys.w-text;
+                picked(i) => { Sys.pref("w_text", i); }
+            }
+            if root.wshow.length > 0: Text { x: 24px; y: 420px; text: "Shows"; color: Theme.primary; font-family: Theme.body; font-size: 14px; font-weight: 700; }
+            for k[i] in root.wshow: Rectangle {
+                property <bool> on: root.wshow-on(k.key);
+                x: 12px; y: 446px + i * 56px; width: parent.width - 24px; height: 54px; border-radius: 18px;
+                background: wk.pressed ? Theme.state-pressed : transparent;
+                Rectangle {
+                    x: 12px; width: 36px; height: 36px; border-radius: 18px; background: Theme.primary-container;
+                    Icon { d: k.icon; size: 20px; tint: Theme.on-primary-container; }
+                }
+                Text { x: 60px; width: parent.width - 140px; text: k.name; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; vertical-alignment: center; wrap: word-wrap; }
+                wk := TouchArea { clicked => { Shell.haptic(); Sys.pref(k.key, parent.on ? 0 : 1); } }
+                Switch {
+                    x: parent.width - 68px; on: parent.on;
+                    toggled(v) => { Shell.haptic(); Sys.pref(k.key, v ? 1 : 0); }
+                }
+            }
+            HorizontalLayout {
+                y: (root.wshow.length > 0 ? 446px + root.wshow.length * 56px : 420px) + 14px; height: 40px; padding-left: 16px; padding-right: 16px; spacing: 12px; alignment: end;
+                PillButton { label: "Done"; solid: true; clicked => { Sys.w-style-sheet = false; } }
+            }
+        }
+    }
+
+    // Menu contestuale (over an open folder too: z)
+    if root.menu-index >= 0: Rectangle {
+        z: 30;
+        TouchArea { clicked => { root.close-menu(); } }
+    }
+    menu := Rectangle {
+        z: 31;
+        x: root.menu-x; y: root.menu-y;
+        width: 224px; height: root.menu-h;
+        border-radius: 24px; background: Theme.container;
+        drop-shadow-blur: (Theme.lite || Theme.flat) ? 0px : 16px; drop-shadow-offset-y: 4px; drop-shadow-color: #00000040;
+        opacity: root.menu-index >= 0 ? 1 : 0;
+        visible: self.opacity > 0.01;
+        transform-scale: root.menu-index >= 0 ? 1 : 0.8;
+        transform-origin: { x: self.width / 2, y: root.menu-anchor-y > root.menu-y ? self.height : 0px };
+        animate opacity { duration: 120ms; }
+        animate transform-scale { duration: 420ms; easing: spring(0.35); }
+        Rectangle {
+            clip: true; border-radius: 24px;
+            VerticalLayout {
+                padding-top: 8px; padding-bottom: 8px;
+                Text {
+                    height: 28px;
+                    text: "  " + root.menu-app.name; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px; font-weight: 600;
+                    vertical-alignment: center;
+                }
+                // a folder: edit the home, or delete it (its apps stay, on the home)
+                if root.menu-app.folder: MenuRow {
+                    icon: Icons.edit; label: "Edit home screen";
+                    clicked => { root.close-menu(); Shell.edit-mode = true; }
+                }
+                if root.menu-app.folder: MenuRow {
+                    icon: Icons.trash; label: "Delete folder"; danger: true;
+                    clicked => { Shell.folder-delete(root.menu-app.id); root.close-menu(); }
+                }
+                if !root.menu-dock && !root.menu-app.folder: MenuRow {
+                    icon: Icons.pin; label: Shell.dock-full ? "Dock is full" : "Add to dock"; enabled: !Shell.dock-full;
+                    clicked => { Shell.pin(root.menu-app.id); root.close-menu(); }
+                }
+                if root.menu-dock: MenuRow {
+                    icon: Icons.pin; label: "Remove from dock";
+                    clicked => { Shell.unpin(root.menu-app.id); root.close-menu(); }
+                }
+                if !root.menu-dock && !root.menu-app.folder: MenuRow {
+                    icon: Icons.edit; label: "Edit home screen";
+                    clicked => { root.close-menu(); Shell.edit-mode = true; }
+                }
+                if !root.menu-app.folder: MenuRow {
+                    icon: Icons.info; label: "App info";
+                    clicked => { root.close-menu(); Shell.app-info(root.menu-app.id); }
+                }
+                if root.menu-app.removable && !root.menu-app.folder: MenuRow {
+                    icon: Icons.trash; label: "Uninstall"; danger: true;
+                    clicked => { root.close-menu(); root.ask-app = root.menu-app; root.asking = true; }
+                }
+            }
+        }
+    }
+    // Uninstall: one confirmation, the data goes with the app
+    property <bool> asking: false;
+    property <AppEntry> ask-app;
+    Rectangle {
+        z: 32;
+        background: #000000.with-alpha(root.asking ? 0.55 : 0);
+        animate background { duration: 200ms; }
+        visible: root.asking || self.background.alpha > 0.01;
+        TouchArea { clicked => { root.asking = false; } }
+    }
+    Rectangle {
+        z: 33;
+        x: 24px; width: root.width - 48px; height: 290px;
+        y: (root.height - self.height) / 2;
+        border-radius: 32px; background: Theme.container-high;
+        opacity: root.asking ? 1 : 0; visible: self.opacity > 0.01;
+        transform-scale: root.asking ? 1 : 0.9;
+        animate opacity { duration: 160ms; }
+        animate transform-scale { duration: 380ms; easing: spring(0.35); }
+        TouchArea { }
+        AppIcon { x: (parent.width - 56px) / 2; y: 22px; app: root.ask-app; size: 56px; interactive: false; }
+        Text { x: 20px; y: 90px; width: parent.width - 40px; text: "Uninstall " + root.ask-app.name + "?"; color: Theme.on-surface; font-family: Theme.display; font-size: 22px; font-weight: 500; horizontal-alignment: center; overflow: elide; }
+        Text { x: 24px; y: 122px; width: parent.width - 48px; text: "The app and all its data are removed from the phone. You can install it again from the Store."; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; }
+        HorizontalLayout {
+            x: 20px; y: parent.height - 68px; width: parent.width - 40px; height: 48px; spacing: 12px;
+            Rectangle {
+                border-radius: 24px; background: cn.pressed ? Theme.state-pressed : Theme.container-highest;
+                Text { text: "Cancel"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+                cn := TouchArea { clicked => { root.asking = false; } }
+            }
+            Rectangle {
+                border-radius: 24px; background: un.pressed ? Theme.error.darker(0.15) : Theme.error;
+                Text { text: "Uninstall"; color: Theme.on-error; font-family: Theme.body; font-size: 15px; font-weight: 600; }
+                un := TouchArea { clicked => { root.asking = false; Shell.uninstall(root.ask-app.id); } }
+            }
+        }
+    }
+
+    // An open folder: the wallpaper blurred behind, a card with its name
+    // (tap to rename) and its apps. Tap outside to close, hold an app to
+    // take it out of the folder
+    property <bool> fopen: Shell.folder-open && root.shown;
+    property <length> fdx; property <length> fdy;
+    // one value drives the opening: the blurred wallpaper and the dim fade
+    // as plain leaves (no layer for the whole screen), the card grows
+    property <float> ft: root.fopen ? 1 : 0;
+    // Pixel-like: the card grows out of the folder icon and folds back into
+    // it. Opening decelerates (380 ms), closing eases in and out (320 ms)
+    animate ft { duration: root.fopen ? 380ms : 320ms; easing: root.fopen ? Theme.decel : cubic-bezier(0.3, 0.0, 0.0, 1.0); }
+    // centre of the folder icon that was tapped (the middle of the screen
+    // when opened another way)
+    property <length> fox: root.width / 2;
+    property <length> foy: root.height / 2;
+    // the apps inside appear in the second half of the movement
+    property <float> fin: max(0, min(1, (root.ft - 0.45) / 0.55));
+    // an app held outside the card: the card steps back, letting go puts
+    // the app on the home
+    property <bool> fout: false;
+    fov := Rectangle {
+        visible: root.ft > 0.01;
+        Image { visible: !Style.amoled; width: root.width; height: root.height; source: Style.wp-blur; image-fit: fill; opacity: root.fout ? 0.3 : root.ft; }
+        Rectangle { background: #000000.with-alpha(0.3 * root.ft); }
+        TouchArea { clicked => { Shell.folder-open = false; } }
+        property <int> cols: 4;
+        property <int> frows: max(1, ceil(Shell.folder-apps.length / 4));
+        fcard := Rectangle {
+            property <length> rest-y: (root.height - self.height) / 2 - 20px;
+            // from the icon (its centre, its size) to the card in the middle
+            property <float> s0: root.icon / max(1px, self.width);
+            x: 16px + (root.fox - 16px - self.width / 2) * (1 - root.ft);
+            width: root.width - 32px;
+            height: 84px + fov.frows * 96px + 12px;
+            y: self.rest-y + (root.foy - self.rest-y - self.height / 2) * (1 - root.ft);
+            transform-scale: root.fout ? 0.92 : self.s0 + (1 - self.s0) * root.ft;
+            // rounder while it is small, like the folder icon it came from
+            border-radius: 32px + 40px * (1 - root.ft);
+            // the card fades with its own colour, not with an opacity layer
+            background: Theme.surface-bright.with-alpha((root.fout ? 0.35 : 0.92) * min(1, root.ft * 2.5));
+            border-width: 1px; border-color: Style.wp-ink.with-alpha(0.08);
+            TouchArea { }
+            fname := TextInput {
+                x: 24px; y: 22px; width: parent.width - 48px; height: 40px;
+                opacity: root.fin;
+                text: Shell.folder-name;
+                color: Theme.on-surface; font-family: Theme.display; font-size: 24px; font-weight: 500;
+                horizontal-alignment: center; vertical-alignment: center;
+                single-line: true;
+                accepted => { Shell.rename-folder(Shell.folder-id, self.text); self.clear-focus(); }
+                edited => { Shell.rename-folder(Shell.folder-id, self.text); }
+            }
+            Rectangle {
+                x: (parent.width - 40px) / 2; y: 62px; width: 40px; height: 2px; border-radius: 1px;
+                background: fname.has-focus ? Theme.primary : transparent;
+            }
+            for a[i] in Shell.folder-apps: Rectangle {
+                property <length> cw: (fcard.width - 16px) / fov.cols;
+                x: 8px + mod(i, fov.cols) * self.cw + (self.cw - root.icon) / 2 + (self.held ? root.fdx : 0px);
+                y: 84px + floor(i / fov.cols) * 96px + (self.held ? root.fdy : 0px);
+                width: root.icon; height: root.icon;
+                // each icon comes in a few ms after the one before
+                property <float> k: max(0, min(1, (root.ft - 0.45 - i * 0.03) / 0.5));
+                opacity: self.k;
+                transform-scale: self.held ? 1.12 : 0.7 + 0.3 * self.k;
+                AppIcon { app: a; size: root.icon; interactive: false; pressed: fa.pressed && !fa.long; }
+                Dot { x: root.icon - 16px; y: -2px; count: a.badge; }
+                Text {
+                    x: -14px; y: root.icon + 4px; width: root.icon + 28px;
+                    text: a.name; color: Theme.on-surface; font-family: Theme.body; font-size: 12px;
+                    horizontal-alignment: center; overflow: elide;
+                }
+                // held: the icon follows the finger; let go outside the card
+                // and it goes back on the home, inside and it stays
+                property <bool> held: fa.long && fa.pressed;
+                z: self.held ? 10 : 0;
+                fa := TouchArea {
+                    property <bool> long: false;
+                    // where the finger went down, on the screen: the icon moves
+                    // under the finger, so its own coordinates would drift
+                    property <length> sx; property <length> sy;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down) {
+                            self.long = false; root.fdx = 0px; root.fdy = 0px; root.fout = false;
+                            self.sx = self.absolute-position.x + self.mouse-x; self.sy = self.absolute-position.y + self.mouse-y;
+                        }
+                        if ((ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) && self.long) {
+                            if (root.fout && ev.kind == PointerEventKind.up) { Shell.folder-remove(a.id); Shell.folder-open = false; }
+                            root.fdx = 0px; root.fdy = 0px; root.fout = false;
+                        }
+                    }
+                    moved => {
+                        if (self.long) {
+                            let gx = self.absolute-position.x + self.mouse-x; let gy = self.absolute-position.y + self.mouse-y;
+                            // dragged: the menu goes, the app follows the finger
+                            if (root.menu-index >= 0 && (abs(gx - self.sx) > 12px || abs(gy - self.sy) > 12px)) { root.close-menu(); }
+                            root.fdx = gx - self.sx; root.fdy = gy - self.sy;
+                            let cx = gx - fcard.absolute-position.x; let cy = gy - fcard.absolute-position.y;
+                            let out = cx < 0 || cy < 0 || cx > fcard.width || cy > fcard.height;
+                            if (out != root.fout) { Shell.haptic(); }
+                            root.fout = out;
+                        }
+                    }
+                    clicked => {
+                        if (!self.long) {
+                            Shell.folder-open = false;
+                            // from the folder's own icon on the home, the way
+                            // it goes back when closed (it went back to the
+                            // spot in the closed card: the app on the left of
+                            // the folder seemed to take it, 04/12)
+                            Shell.open-app(a.id, root.absolute-position.x + root.fox - root.icon / 2, root.absolute-position.y + root.foy - root.icon / 2, root.icon);
+                        }
+                    }
+                }
+                Timer {
+                    interval: 420ms; running: fa.pressed && !fa.long;
+                    // held: the app's menu (Add to dock, App info, Uninstall),
+                    // as on the home; moving the finger drags it out instead
+                    triggered => {
+                        fa.long = true; Shell.haptic();
+                        root.open-menu(i, false, a, fa.absolute-position.x, fa.absolute-position.y);
+                    }
+                }
+            }
+        }
+        Text {
+            y: fcard.y + fcard.height + 14px; width: root.width;
+            opacity: root.fin;
+            text: root.fout ? "Let go to put it on the home" : "Hold an app and drag it out";
+            color: #ffffffcc; font-family: Theme.body; font-size: 13px; horizontal-alignment: center;
+        }
+    }
+}
+
+// ---------- SBSettings 2008 Dark Brushed-Steel Quick Controls ----------
+component BigTile inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    callback long-pressed();
+    property <bool> long: false;
+    height: 50px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.on ? #7db8ff : #ffffff24;
+    background: root.on
+        ? @linear-gradient(180deg, #5da0fa 0%, #266ad8 50%, #1c58bf 100%)
+        : ta.pressed
+        ? @linear-gradient(180deg, #434852 0%, #262930 100%)
+        : @linear-gradient(180deg, #3c414a 0%, #24282e 50%, #1c1f24 100%);
+    clip: true;
+    Rectangle { x: 0; y: 0; width: parent.width; height: parent.height * 0.45; background: @linear-gradient(180deg, #ffffff28 0%, #ffffff05 100%); }
+    Rectangle {
+        x: 8px; width: 34px; height: 34px; border-radius: 7px;
+        background: root.on ? #ffffff22 : #00000044;
+        Icon { d: root.glyph; tint: root.on ? #ffffff : #b8c2cf; size: 20px; }
+    }
+    VerticalLayout {
+        x: 48px; width: parent.width - 54px; alignment: center; spacing: 0px;
+        Text { text: root.label; color: #ffffff; font-family: Theme.body; font-size: 13px; font-weight: 700; overflow: elide; }
+        Text { text: root.on ? "ON" : "OFF"; color: root.on ? #d6e9ff : #909aa8; font-family: Theme.body; font-size: 10.5px; font-weight: 700; }
+    }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { root.long = false; } }
+        clicked => { if (!root.long) { root.clicked(); } }
+    }
+    Timer {
+        interval: 450ms; running: ta.pressed && !root.long;
+        triggered => { root.long = true; Shell.haptic(); root.long-pressed(); }
+    }
+}
+
+component SmallTile inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked();
+    callback long-pressed();
+    property <bool> long: false;
+    height: 46px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.on ? #7db8ff : #ffffff24;
+    background: root.on
+        ? @linear-gradient(180deg, #5da0fa 0%, #266ad8 50%, #1c58bf 100%)
+        : ta.pressed
+        ? @linear-gradient(180deg, #434852 0%, #262930 100%)
+        : @linear-gradient(180deg, #3c414a 0%, #24282e 50%, #1c1f24 100%);
+    clip: true;
+    Rectangle { x: 0; y: 0; width: parent.width; height: parent.height * 0.45; background: @linear-gradient(180deg, #ffffff28 0%, #ffffff05 100%); }
+    accessible-role: button;
+    accessible-label: root.label;
+    Icon { d: root.glyph; tint: root.on ? #ffffff : #b8c2cf; size: 22px; }
+    ta := TouchArea {
+        pointer-event(ev) => { if (ev.kind == PointerEventKind.down) { root.long = false; } }
+        clicked => { if (!root.long) { root.clicked(); } }
+    }
+    Timer {
+        interval: 450ms; running: ta.pressed && !root.long;
+        triggered => { root.long = true; Shell.haptic(); root.long-pressed(); }
+    }
+}
+
+component QsEditor inherits Rectangle {
+    background: Theme.surface-dim;
+    property <length> pad: 14px;
+    property <length> gap: 8px;
+    property <length> cw: (root.width - 2 * root.pad - 3 * root.gap) / 4;
+    property <length> ch: 92px;
+    property <length> top: 118px;
+    property <int> n: Sys.toggles.length;
+    // drag: which tile, how far the finger went, where it would land
+    property <int> drag: -1;
+    property <length> ddx;
+    property <length> ddy;
+    property <int> target: root.drag < 0 ? -1 : max(0, min(root.n - 1,
+        round((mod(root.drag, 4) * (root.cw + root.gap) + root.ddx) / (root.cw + root.gap))
+        + 4 * round((floor(root.drag / 4) * root.ch + root.ddy) / root.ch)));
+    TouchArea { }
+    Text { x: 20px; y: 30px; text: "Edit tiles"; color: Theme.on-surface; font-family: Theme.display; font-size: 28px; font-weight: 500; }
+    PillButton {
+        x: root.width - 196px; y: 28px; height: 40px; pad: 16px; label: "Reset"; active: true;
+        clicked => { Sys.qs-reset(); }
+    }
+    PillButton {
+        x: root.width - 98px; y: 28px; height: 40px; pad: 18px; label: "Done"; solid: true;
+        clicked => { Sys.qs-edit = false; }
+    }
+    Text {
+        x: 20px; y: 78px; width: root.width - 40px;
+        text: "Hold and drag to move · tap − to remove";
+        color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+    }
+    for t[i] in Sys.toggles: cell := Rectangle {
+        // the others make room where the dragged tile would land
+        property <int> pos: root.drag < 0 || i == root.drag ? i
+            : (i - (i > root.drag ? 1 : 0)) + ((i - (i > root.drag ? 1 : 0)) >= root.target ? 1 : 0);
+        property <bool> lifted: i == root.drag;
+        x: root.pad + mod(self.pos, 4) * (root.cw + root.gap) + (self.lifted ? root.ddx : 0px);
+        y: root.top + floor(self.pos / 4) * root.ch + (self.lifted ? root.ddy : 0px);
+        animate x, y { duration: self.lifted ? 0ms : 220ms; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
+        width: root.cw; height: root.ch;
+        z: self.lifted ? 10 : 0;
+        Rectangle {
+            y: 8px; height: 56px; border-radius: 20px;
+            background: t.on ? Theme.primary : Theme.container-high;
+            transform-scale: cell.lifted ? 1.1 : 1;
+            animate transform-scale { duration: 160ms; }
+            drop-shadow-blur: cell.lifted ? 14px : 0px; drop-shadow-color: #00000060;
+            Icon { d: t.glyph; size: 24px; tint: t.on ? Theme.on-primary : Theme.on-surface-variant; }
+            mv := TouchArea {
+                property <bool> moving: false;
+                moved => {
+                    if (!self.moving && (abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px)) {
+                        self.moving = true; root.drag = i; Shell.haptic();
+                    }
+                    if (self.moving) { root.ddx = self.mouse-x - self.pressed-x; root.ddy = self.mouse-y - self.pressed-y; }
+                }
+                pointer-event(ev) => {
+                    if ((ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) && self.moving) {
+                        Sys.qs-move(i, root.target);
+                        self.moving = false; root.drag = -1; root.ddx = 0; root.ddy = 0;
+                    }
+                }
+            }
+        }
+        Text {
+            y: 68px; width: parent.width; text: t.label;
+            color: Theme.on-surface; font-family: Theme.body; font-size: 11px; horizontal-alignment: center; overflow: elide;
+        }
+        // remove badge
+        Rectangle {
+            x: parent.width - 26px; y: 0px; width: 24px; height: 24px; border-radius: 12px;
+            background: Theme.error; visible: !cell.lifted && root.n > 2;
+            Rectangle { width: 10px; height: 2px; background: Theme.on-error; }
+            TouchArea { clicked => { Sys.qs-remove(t.id); } }
+        }
+    }
+    property <length> add-y: root.top + ceil(root.n / 4) * root.ch + 16px;
+    if Sys.toggles-hidden.length > 0: Text {
+        x: 20px; y: root.add-y; text: "Add tiles"; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; font-weight: 600;
+    }
+    if Sys.toggles-hidden.length == 0: Text {
+        x: 20px; y: root.add-y; width: root.width - 40px; text: "Every tile is in use"; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 13px;
+    }
+    for t[i] in Sys.toggles-hidden: Rectangle {
+        x: root.pad + mod(i, 4) * (root.cw + root.gap);
+        y: root.add-y + 32px + floor(i / 4) * root.ch;
+        width: root.cw; height: root.ch;
+        Rectangle {
+            y: 8px; height: 56px; border-radius: 20px;
+            background: Theme.container; border-width: 1.5px; border-color: Theme.outline-variant;
+            Icon { d: t.glyph; size: 24px; tint: Theme.on-surface-variant; }
+            TouchArea { clicked => { Sys.qs-add(t.id); } }
+        }
+        Text { y: 68px; width: parent.width; text: t.label; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; horizontal-alignment: center; overflow: elide; }
+        Rectangle {
+            x: parent.width - 22px; y: 0px; width: 24px; height: 24px; border-radius: 12px; background: Theme.primary;
+            Icon { d: Icons.plus; size: 16px; tint: Theme.on-primary; }
+            TouchArea { clicked => { Sys.qs-add(t.id); } }
+        }
+    }
+}
+
+export component ControlsPanel inherits Rectangle {
+    // Classic SBSettings 2008 dark brushed-slate linen background
+    background: #1b1e24;
+    for i in 48: Rectangle {
+        x: i * 12px; y: 0; width: 4px; height: parent.height;
+        background: #21252d;
+    }
+    property <length> pad: 14px;
+    property <length> gap: root.short ? 6px : 8px;
+    property <bool> short: root.width > root.height && root.height < 500px;
+    // landscape (a turned phone, a tablet): controls in a column on the left,
+    // notifications beside them on the right
+    property <bool> land: root.width > root.height;
+    property <length> cw: root.land ? max(300px, min(440px, root.width * 0.44)) : root.width;
+    property <length> big-w: (root.cw - 2 * root.pad - root.gap) / 2;
+    property <length> small-w: (root.cw - 2 * root.pad - 3 * root.gap) / 4;
+    property <int> nbig: 2;
+    // compact tiles: more room for sliders and notifications
+    // a turned phone (360 px): sliders sit side-by-side so nothing clips
+    property <length> th: root.short ? 38px : 50px;
+    property <length> ty: root.short ? 76px : 84px;
+    out property <length> lift: 0px;
+    property <bool> open: Shell.controls-open;
+    // Collapsible Quick Settings in portrait: starts minimized (4 quick icons + expand bar)
+    // so notifications have ~70% of the screen; tap bar to expand all tiles + brightness/volume!
+    property <bool> qs-expanded: false;
+    property <bool> show-full: root.land || root.qs-expanded;
+    changed open => {
+        if (!self.open) {
+            Sys.qs-edit = false;
+            root.qs-expanded = false;
+        }
+    }
+    TouchArea {
+        moved => {
+            if (Theme.lite) {
+                if (self.pressed-y - self.mouse-y > 60px) { Shell.controls-open = false; }
+            } else {
+                root.lift = max(0px, self.pressed-y - self.mouse-y);
+            }
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                if (root.lift > 90px) { Shell.controls-open = false; }
+                root.lift = 0px;
+            }
+        }
+    }
+
+    StatusBar { system: true; y: 0; width: parent.width; show-time: false; pct: true; }
+
+    Text {
+        x: 16px; y: 28px;
+        text: Sys.time;
+        color: #ffffff; font-family: Theme.display; font-weight: 700; font-size: root.short ? 24px : 28px;
+    }
+    Text {
+        x: 17px; y: root.short ? 56px : 60px;
+        text: Sys.date; color: #aab4c2; font-family: Theme.body; font-size: 12px; font-weight: 600;
+    }
+    RoundButton {
+        x: root.cw - 178px; y: 32px; size: 36px; icon-size: 19px; icon: Icons.lock-f;
+        fill: #2d313a; tint: #e8eef5; outlined: true;
+        clicked => { Sys.lock-screen(); }
+    }
+    RoundButton {
+        x: root.cw - 136px; y: 32px; size: 36px; icon-size: 19px; icon: Icons.edit;
+        fill: #2d313a; tint: #e8eef5; outlined: true;
+        clicked => { Sys.qs-edit = true; }
+    }
+    RoundButton {
+        x: root.cw - 94px; y: 32px; size: 36px; icon-size: 19px; icon: Icons.power;
+        fill: #2d313a; tint: #ff7070; outlined: true;
+        clicked => { Shell.controls-open = false; Shell.power-menu = true; }
+    }
+    RoundButton {
+        x: root.cw - 52px; y: 32px; size: 36px; icon-size: 19px; icon: Icons.gear-f;
+        fill: #2d313a; tint: #e8eef5; outlined: true;
+        clicked => { Shell.controls-open = false; Settings.open-page(""); Shell.open-app("settings", root.width - 54px, 30px, 44px); }
+    }
+
+    // Compact mode (portrait default): 1 sleek row of top 4 quick toggles so notifications stay spacious
+    if !root.show-full: Rectangle {
+        x: 0; y: root.ty; width: root.cw; height: 48px;
+        for t[i] in Sys.toggles: Rectangle {
+            visible: i < 4;
+            x: root.pad + i * (root.small-w + root.gap);
+            y: 0;
+            width: root.small-w;
+            height: 46px;
+            if i < 4: SmallTile {
+                width: parent.width; height: 46px; glyph: t.glyph; label: t.label; on: t.on;
+                clicked => { Sys.toggle(t.id); }
+                long-pressed => { Sys.toggle-long(t.id); }
+            }
+        }
+    }
+
+    // Expanded mode (or landscape): full tiles grid + brightness & volume sliders
+    if root.show-full: Rectangle {
+        x: 0; y: 0; width: root.cw; height: root.sl-y + (root.short ? 46px : 104px);
+        for t[i] in Sys.toggles: Rectangle {
+            property <bool> big: i < root.nbig;
+            property <int> j: i - root.nbig;
+            x: self.big ? root.pad + mod(i, 2) * (root.big-w + root.gap) : root.pad + mod(self.j, 4) * (root.small-w + root.gap);
+            y: self.big ? root.ty + floor(i / 2) * (root.th + root.gap) : root.ty + ceil(root.nbig / 2) * (root.th + root.gap) + floor(self.j / 4) * (root.th + root.gap);
+            width: self.big ? root.big-w : root.small-w;
+            height: root.th;
+            if big: BigTile {
+                width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on;
+                clicked => { Sys.toggle(t.id); }
+                long-pressed => { Sys.toggle-long(t.id); }
+            }
+            if !big: SmallTile {
+                width: parent.width; height: root.th; glyph: t.glyph; label: t.label; on: t.on;
+                clicked => { Sys.toggle(t.id); }
+                long-pressed => { Sys.toggle-long(t.id); }
+            }
+        }
+        Slider {
+            x: root.pad; y: root.sl-y;
+            width: root.short ? root.sl-half : root.cw - 2 * root.pad;
+            track: root.short ? 36px : 40px;
+            icon: Icons.brightness; value <=> Sys.brightness;
+            changed(v) => { Sys.brightness = v; Sys.brightness-changed(v); }
+        }
+        Slider {
+            x: root.short ? root.pad + root.sl-half + root.gap : root.pad;
+            y: root.short ? root.sl-y : root.sl-y + 52px;
+            width: root.short ? root.sl-half : root.cw - 2 * root.pad;
+            track: root.short ? 36px : 40px;
+            icon: Icons.speaker-f; value <=> Sys.media-volume;
+            changed(v) => { Sys.media-volume = v; Sys.media-volume-changed(v); }
+        }
+    }
+
+    property <length> sl-y: root.ty + (ceil(root.nbig / 2) + ceil((Sys.toggles.length - root.nbig) / 4)) * (root.th + root.gap) + 4px;
+    property <length> sl-half: (root.cw - 2 * root.pad - root.gap) / 2;
+    property <length> toggle-bar-y: root.qs-expanded ? (root.sl-y + 100px) : (root.ty + 52px);
+
+    // Expand / Minimize Quick Controls glossy dark-steel bar (portrait)
+    if !root.land: Rectangle {
+        x: root.pad; y: root.toggle-bar-y;
+        width: root.cw - 2 * root.pad; height: 32px; border-radius: 8px;
+        border-width: 1px; border-color: #ffffff26;
+        background: qsta.pressed
+            ? @linear-gradient(180deg, #252930 0%, #3a404a 100%)
+            : @linear-gradient(180deg, #3c414b 0%, #252930 52%, #1d2026 100%);
+        HorizontalLayout {
+            padding-left: 12px; padding-right: 12px; spacing: 8px; alignment: space-between;
+            HorizontalLayout {
+                spacing: 6px; alignment: start;
+                if !root.qs-expanded: Icon { d: Icons.brightness; size: 15px; y: 8.5px; tint: #7db8ff; }
+                if !root.qs-expanded: Icon { d: Icons.speaker-f; size: 15px; y: 8.5px; tint: #7db8ff; }
+                Text {
+                    text: root.qs-expanded ? "Hide Controls & Sliders" : "Display, Volume & Quick Controls";
+                    color: #dce4ee; font-family: Theme.body; font-size: 12px; font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Icon {
+                d: root.qs-expanded ? Icons.expand-less : Icons.expand-more;
+                size: 18px; y: 7px; tint: #b8c2cf;
+            }
+        }
+        qsta := TouchArea {
+            clicked => {
+                Shell.haptic();
+                root.qs-expanded = !root.qs-expanded;
+            }
+        }
+    }
+
+    if root.land: Rectangle { x: root.cw - 1px; y: 32px; width: 1px; height: parent.height - 64px; background: Theme.outline-variant.with-alpha(0.5); }
+    // Notifiche
+    Flickable {
+        x: root.land ? root.cw + 8px : 12px;
+        y: root.land ? 30px : root.toggle-bar-y + 40px;
+        width: root.land ? parent.width - root.cw - 20px : parent.width - 24px;
+        height: parent.height - self.y - 34px;
+        content-height: col.preferred-height;
+        col := VerticalLayout {
+            width: parent.width;
+            spacing: 2px;
+            alignment: start;
+            HorizontalLayout {
+                height: 36px;
+                padding-left: 6px;
+                Text { text: Sys.notifications.length == 0 ? "No notifications" : "Notifications"; color: #d6dee8; font-family: Theme.body; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                Rectangle { }
+                if Sys.notifications.length > 0: PillButton {
+                    y: 2px; height: 30px; pad: 12px; label: "Clear all"; solid: true;
+                    clicked => { Shell.clear-notifications(); }
+                }
+            }
+            // Clock: running timer, stopwatch and the next alarm, live
+            if Clock.timer-state == 1 || Clock.timer-state == 2: Rectangle {
+                height: 72px; border-radius: 24px; background: Theme.primary-container;
+                Icon { x: 18px; d: Icons.hourglass-f; size: 24px; tint: Theme.on-primary-container; }
+                VerticalLayout {
+                    x: 56px; alignment: center; spacing: 0px;
+                    Text { text: Clock.timer-state == 2 ? "Timer paused" : "Timer"; color: Theme.on-primary-container; font-family: Theme.body; font-size: 13px; font-weight: 600; }
+                    Text { text: Clock.timer-label; color: Theme.on-primary-container; font-family: Theme.display; font-size: 26px; font-weight: 500; }
+                }
+                RoundButton {
+                    x: parent.width - 108px; y: 14px; size: 44px; fill: Theme.surface.with-alpha(0.6);
+                    icon: Clock.timer-state == 1 ? Icons.pause-f : Icons.play-f;
+                    clicked => { if (Clock.timer-state == 1) { Clock.timer-pause(); } else { Clock.timer-resume(); } }
+                }
+                RoundButton { x: parent.width - 58px; y: 14px; size: 44px; fill: Theme.surface.with-alpha(0.6); icon: Icons.close; clicked => { Clock.timer-reset(); } }
+            }
+            if Clock.sw-running: Rectangle {
+                height: 64px; border-radius: 24px; background: Theme.container-high;
+                Icon { x: 18px; d: Icons.timer-f; size: 24px; tint: Theme.primary; }
+                Text { x: 56px; height: parent.height; vertical-alignment: center; text: "Stopwatch  " + Clock.sw-label; color: Theme.on-surface; font-family: Theme.body; font-size: 16px; font-weight: 500; }
+            }
+            if Clock.next-alarm != "": Rectangle {
+                height: 56px; border-radius: 24px; background: Theme.container-high;
+                Icon { x: 18px; d: Icons.alarm-f; size: 22px; tint: Theme.primary; }
+                Text { x: 56px; height: parent.height; vertical-alignment: center; text: "Next alarm  " + Clock.next-alarm; color: Theme.on-surface; font-family: Theme.body; font-size: 15px; }
+                TouchArea { clicked => { Shell.controls-open = false; Clock.tab = 0; Shell.open-app("clock", 40px, 300px, 56px); } }
+            }
+            if Audio.active: MediaCard {
+                tapped => { Shell.controls-open = false; Audio.full = true; Shell.open-app(Audio.source == "Music" ? "music" : (Audio.source == "CheipTube" ? "tube" : "radio"), self.absolute-position.x, self.absolute-position.y, 56px); }
+            }
+            if Audio.active: Rectangle { height: 8px; }
+            for n[i] in Sys.notifications: NotifCard {
+                item: n;
+                first: i == 0; last: i == Sys.notifications.length - 1;
+                open => { Shell.controls-open = false; Shell.open-notification(n.id); }
+                dismiss => { Shell.dismiss-notification(n.id); }
+            }
+            // the system update card: only when there is something to do
+            if Sys.update-available || Sys.update-ready || Sys.update-progress >= 0: Rectangle { height: 10px; }
+            if Sys.update-available || Sys.update-ready || Sys.update-progress >= 0: Rectangle {
+                height: 64px; border-radius: 24px; background: Theme.container-high;
+                Icon { x: 16px; d: Icons.update-f; size: 22px; tint: Sys.update-available ? Theme.primary : Theme.on-surface-variant; }
+                VerticalLayout {
+                    x: 50px; width: parent.width - 160px;
+                    alignment: center; spacing: 1px;
+                    Text { text: "Cheip OS " + (Sys.update-available ? Sys.update-version : Sys.version); color: Theme.on-surface; font-family: Theme.body; font-size: 14px; font-weight: 600; }
+                    // the notes have one line per change: the card shows the
+                    // first one, Settings > System update shows them all
+                    Rectangle {
+                        height: 16px; clip: true;
+                        Text { x: 0; y: 0; width: parent.width; text: Sys.update-state; color: Theme.on-surface-variant; font-family: Theme.body; font-size: 12px; overflow: elide; wrap: no-wrap; }
+                    }
+                }
+                if Sys.update-progress < 0: PillButton {
+                    x: parent.width - self.width - 12px; y: 16px; height: 32px; pad: 14px;
+                    label: Sys.update-ready ? "Restart" : Sys.update-available ? "Install" : "Check";
+                    solid: Sys.update-available || Sys.update-ready; active: !(Sys.update-available || Sys.update-ready);
+                    clicked => {
+                        if (Sys.update-ready) { Sys.reboot-now(); }
+                        else if (Sys.update-available) { Sys.install-update(); } else { Sys.check-update(); }
+                    }
+                }
+                // download and install progress
+                if Sys.update-progress >= 0: Rectangle {
+                    x: 50px; y: parent.height - 12px; width: parent.width - 66px; height: 4px; border-radius: 2px;
+                    background: Theme.primary.with-alpha(0.2);
+                    Rectangle {
+                        x: 0; width: parent.width * max(0.03, Sys.update-progress); border-radius: 2px; background: Theme.primary;
+                        animate width { duration: 250ms; }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 30px; height: 30px;
+        Rectangle { width: 40px; height: 4px; border-radius: 2px; background: Theme.on-surface-variant.with-alpha(0.5); }
+        TouchArea {
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.up) { Shell.controls-open = false; }
+            }
+        }
+    }
+
+    // ---- Edit tiles: remove (−), add (+), hold and drag to move ----
+    if Sys.qs-edit: QsEditor { width: root.width; height: root.height; }
+}
+
+
+// ---------- Recent apps: a vertical carousel, swipe a card right to close ----------
+// One gesture handler for the whole screen decides the direction on the first
+// 10 px: up and down scroll the cards (they follow the finger and keep their
+// speed when let go), right on a card throws it away, a tap opens it.
+component RecentCard inherits Rectangle {
+    in property <RecentItem> item;
+    in property <length> swipe;      // finger drag to the right (>= 0), or up
+    // landscape carousel: a card is thrown away upwards
+    in property <bool> up: false;
+    in property <bool> gone;
+    in property <bool> swiping;
+    in property <bool> pressed;
+    in property <bool> hide-card;   // the app window is still shrinking into it
+    in property <float> label-alpha: 1;
+    Rectangle {
+        x: root.up ? 0px : root.gone ? root.width * 1.5 : root.swipe;
+        y: root.up ? (root.gone ? -root.height * 1.5 : -root.swipe) : 0px;
+        animate x, y { duration: root.swiping ? 0ms : 300ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1); }
+        width: root.width; height: root.height;
+        opacity: root.gone ? 0 : 1 - min(0.8, max(0px, root.swipe) / ((root.up ? root.height : root.width) * 1.1));
+        animate opacity { duration: 260ms; }
+        transform-rotation: root.up ? 0deg : max(0px, self.x) / root.width * 6deg;
+        transform-scale: root.pressed && !root.swiping ? 0.97 : 1;
+        animate transform-scale { duration: 140ms; easing: Theme.ease; }
+        // label above the card: icon and name
+        HorizontalLayout {
+            y: 0; height: 32px; padding-left: 4px; spacing: 8px;
+            opacity: root.label-alpha;
+            Rectangle {
+                width: 24px; height: 24px; y: 4px; border-radius: 8px; background: Theme.primary-container;
+                Icon { d: root.item.glyph; size: 15px; tint: Theme.on-primary-container; }
+            }
+            Text {
+                text: root.item.name; color: #ffffff; overflow: elide;
+                font-family: Theme.body; font-weight: 600; font-size: 14px; vertical-alignment: center;
+            }
+        }
+        // the card: the app as it was on screen
+        Rectangle {
+            y: 32px; width: parent.width; height: parent.height - 32px;
+            opacity: root.hide-card ? 0 : 1;
+            border-radius: 24px;
+            clip: true;
+            // no cached layer and no shadow: on the phone's GPU the cached
+            // layer came out black. A thin outline marks the card instead
+            background: root.item.has-shot ? Theme.surface : Theme.container-high;
+            border-width: 1px; border-color: Theme.outline-variant.with-alpha(0.6);
+            // the shot is the whole screen: its status bar stays out of view
+            // portrait or landscape: the picture keeps its own shape
+            if root.item.has-shot: Image {
+                y: -parent.width * 56 / max(1, root.item.shot.width); width: parent.width;
+                height: root.item.shot.width > 0 ? parent.width * root.item.shot.height / root.item.shot.width : parent.width * 640 / 360;
+                source: root.item.shot;
+                image-fit: fill;
+            }
+            if !root.item.has-shot: Rectangle {
+                Rectangle {
+                    width: 76px; height: 76px; y: (parent.height - 76px) / 2 - 16px; border-radius: 38px;
+                    background: Theme.primary-container;
+                    Icon { d: root.item.glyph; size: 40px; tint: Theme.on-primary-container; }
+                }
+                Text {
+                    y: parent.height / 2 + 34px; width: parent.width; text: root.item.name;
+                    color: Theme.on-surface; font-family: Theme.display; font-size: 17px; font-weight: 500; horizontal-alignment: center;
+                }
+                if root.item.android: Badge { x: parent.width - 26px; y: 12px; }
+            }
+            // how much memory the app takes, small in the bottom right corner
+            Rectangle {
+                height: 22px; width: memtxt.preferred-width + 14px;
+                x: parent.width - self.width - 10px; y: parent.height - self.height - 10px;
+                border-radius: 11px; background: root.item.mem == -2 ? #d93025 : Theme.surface.with-alpha(0.88);
+                border-width: root.item.mem == -2 ? 0 : 1px; border-color: Theme.outline-variant.with-alpha(0.5);
+                memtxt := Text {
+                    text: root.item.mem > 0 ? root.item.mem + " MB" : root.item.mem == 0 ? "..." : root.item.mem == -2 ? "Killed" : "Built in";
+                    color: root.item.mem == -2 ? #ffffff : Theme.on-surface-variant; font-family: Theme.body; font-size: 11px; font-weight: 600;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component SwitcherScreen inherits Rectangle {
+    in property <length> bottom-pad: 0px;
+    // the centre card (the window shrinks into it)
+    // a small card with the screen's own shape (no status bar), so the apps
+    // above and below show around it
+    // landscape: a landscape card, small enough to leave the memory bar
+    // and Clear all free under it
+    property <bool> land: root.width > root.height;
+    property <length> room: root.height - root.bottom-pad - 138px - 16px - 44px;
+    out property <length> card-w: root.land ? min(root.width * 0.52, (root.room - 32px) * root.width / root.height) : root.width * 0.52;
+    out property <length> card-h: root.land ? 32px + root.card-w * root.height / root.width : 32px + root.card-w * 1.32;
+    out property <length> card-x: (root.width - root.card-w) / 2;
+    out property <length> card-y: root.land ? 44px + (root.room - root.card-h) / 2 : (root.height - root.bottom-pad - 72px - root.card-h) / 2 + 20px;
+    // distance between two cards and finger travel for one card
+    // cards one under the other with a gap: never on top of each other
+    property <length> step: root.land ? root.card-w * 0.9 + 32px : root.card-h * 0.9 + 44px;
+    property <int> n: Shell.recents.length;
+    property <bool> open: Shell.screen == ScreenId.switcher;
+    // the card in the centre, as a float while scrolling (0 = latest app)
+    property <float> pos: 0;
+    property <bool> dragging: false;
+    animate pos { duration: root.dragging ? 0ms : 520ms; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    property <int> axis: 0;          // 0 undecided, 1 scroll, 2 swipe right
+    property <int> hit: -1;          // card under the finger
+    property <length> swipe: 0px;
+    property <int> gone-i: -1;
+    property <bool> clearing: false;
+    property <float> start-pos: 0;
+    // finger speed (cards per second) when let go
+    property <float> vel: 0;
+    property <length> last-y;
+    property <duration> last-t;
+    property <bool> arriving: false;
+    // memory: measured when the switcher opens and every 2 s while it is open
+    Timer { interval: 2s; running: root.open; triggered => { Shell.refresh-mem(); } }
+    changed open => {
+        if (root.open) { Shell.refresh-mem(); }
+        if (root.open) { root.pos = 0; root.gone-i = -1; root.clearing = false; root.swipe = 0px; root.arriving = Shell.from-h >= 0px; }
+    }
+    Timer { interval: 400ms; running: root.arriving; triggered => { root.arriving = false; } }
+    changed n => { root.pos = max(0, min(root.n - 1, round(root.pos))); }
+    // older apps above, newer below, the one in the middle in front
+    // landscape: a row, older apps to the left
+    pure function card-y-of(i: int) -> length {
+        return root.land ? root.card-y : root.card-y - (i - root.pos) * root.step;
+    }
+    pure function card-x-of(i: int) -> length {
+        return root.land ? root.card-x - (i - root.pos) * root.step : root.card-x;
+    }
+    pure function card-at(y: length) -> int {
+        let c = round(root.pos);
+        if (c < 0 || c >= root.n) { return -1; }
+        if (y >= root.card-y-of(c) && y <= root.card-y-of(c) + root.card-h) { return c; }
+        if (y < root.card-y-of(c)) { return c + 1 < root.n ? c + 1 : -1; }
+        return c - 1 >= 0 ? c - 1 : -1;
+    }
+    pure function card-at-x(x: length) -> int {
+        let c = round(root.pos);
+        if (c < 0 || c >= root.n) { return -1; }
+        if (x >= root.card-x-of(c) && x <= root.card-x-of(c) + root.card-w) { return c; }
+        if (x < root.card-x-of(c)) { return c + 1 < root.n ? c + 1 : -1; }
+        return c - 1 >= 0 ? c - 1 : -1;
+    }
+
+    Wallpaper { dim: 0.74; }
+    StatusBar { system: true; y: 0; width: parent.width; fg: #ffffff; }
+
+    // cards back to front: the one in the centre is drawn last (on top)
+    // the cards stay below the status bar and above the RAM bar
+    cards := Rectangle {
+      y: 44px; height: root.height - root.bottom-pad - 132px - 44px;
+      clip: true;
+      for r[i] in Shell.recents: RecentCard {
+        property <float> d: i - root.pos;
+        x: root.card-x-of(i);
+        y: root.card-y-of(i) - 44px;
+        up: root.land;
+        z: 100 - abs(self.d) * 10;
+        width: root.card-w; height: root.card-h;
+        transform-scale: 1 - min(1, abs(self.d)) * 0.08;
+        label-alpha: max(0, 1 - abs(self.d) * 1.4);
+        opacity: abs(self.d) > 2.2 ? 0 : 1 - max(0, abs(self.d) - 1.2);
+        visible: abs(self.d) < 2.3;
+        item: r;
+        swipe: i == root.hit && root.axis == 2 ? root.swipe : 0px;
+        swiping: i == root.hit && root.axis == 2 && strip.pressed;
+        pressed: i == root.hit && strip.pressed && root.axis == 0;
+        gone: root.clearing || i == root.gone-i;
+        hide-card: i == 0 && root.arriving;
+      }
+    }
+
+    strip := TouchArea {
+        z: 200;
+        y: 40px; height: root.height - root.bottom-pad - 120px;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.axis = 0;
+                root.swipe = 0px;
+                root.start-pos = root.pos;
+                root.vel = 0;
+                root.last-t = animation-tick();
+                root.hit = root.land
+                    ? (self.mouse-y + self.y > root.card-y && self.mouse-y + self.y < root.card-y + root.card-h ? root.card-at-x(self.mouse-x) : -1)
+                    : (self.mouse-x > root.card-x && self.mouse-x < root.card-x + root.card-w ? root.card-at(self.mouse-y + self.y) : -1);
+                root.last-y = root.land ? self.mouse-x : self.mouse-y;
+            }
+            if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                if (root.axis == 1) {
+                    root.dragging = false;
+                    // keeps going with the finger's speed, lands on a card
+                    root.pos = max(0, min(root.n - 1, round(root.pos + root.vel * 0.28)));
+                } else if (root.axis == 2) {
+                    if (root.swipe > (root.land ? root.card-h : root.card-w) * 0.32 && root.hit >= 0) {
+                        root.gone-i = root.hit;
+                    } else {
+                        root.swipe = 0px;
+                    }
+                } else if (ev.kind == PointerEventKind.up) {
+                    if (root.hit >= 0) {
+                        if (root.hit != round(root.pos)) {
+                            // a card behind: bring it to the centre first
+                            root.pos = root.hit;
+                        } else {
+                            Shell.screen = ScreenId.home;
+                            Shell.open-app(Shell.recents[root.hit].id, root.card-x-of(root.hit), root.card-y-of(root.hit) + 32px, root.card-w);
+                        }
+                    } else {
+                        Shell.screen = ScreenId.home;
+                    }
+                }
+                root.axis = 0;
+                root.hit = root.gone-i >= 0 ? root.hit : -1;
+            }
+        }
+        moved => {
+            // portrait: scroll up and down, throw right; landscape: scroll
+            // left and right, throw up
+            let along = root.land ? self.mouse-x - self.pressed-x : self.mouse-y - self.pressed-y;
+            let across = root.land ? self.pressed-y - self.mouse-y : self.mouse-x - self.pressed-x;
+            if (root.axis == 0) {
+                if (abs(along) > 10px && abs(along) > abs(across)) {
+                    root.axis = 1;
+                    root.dragging = true;
+                } else if (across > 10px && root.hit >= 0) {
+                    root.axis = 2;
+                }
+            }
+            if (root.axis == 1) {
+                // follows the finger 1:1, a little resistance past the ends
+                let p = root.start-pos + along / root.step;
+                root.pos = p < 0 ? p * 0.35 : p > root.n - 1 ? root.n - 1 + (p - root.n + 1) * 0.35 : p;
+                let dt = (animation-tick() - root.last-t) / 1ms;
+                let now = root.land ? self.mouse-x : self.mouse-y;
+                if (dt > 0) {
+                    root.vel = root.vel * 0.4 + ((now - root.last-y) / root.step) / (dt / 1000) * 0.6;
+                }
+                root.last-y = now; root.last-t = animation-tick();
+            }
+            if (root.axis == 2) {
+                root.swipe = across > 0px ? across : across * 0.2;
+            }
+        }
+    }
+
+    // the card thrown away leaves after its animation
+    Timer {
+        interval: 280ms;
+        running: root.gone-i >= 0;
+        triggered => {
+            if (root.gone-i >= 0 && root.gone-i < root.n) {
+                Shell.close-recent(Shell.recents[root.gone-i].id);
+            }
+            root.gone-i = -1;
+            root.hit = -1;
+            root.swipe = 0px;
+            if (Shell.recents.length == 0) { Shell.screen = ScreenId.home; }
+        }
+    }
+    Timer {
+        interval: 320ms;
+        running: root.clearing;
+        triggered => { root.clearing = false; Shell.close-all(); Shell.screen = ScreenId.home; }
+    }
+
+    if root.n == 0: Text {
+        y: root.height * 0.42; width: root.width;
+        text: "No recent apps"; color: #ffffffcc; font-family: Theme.body; font-size: 16px; horizontal-alignment: center;
+    }
+    // the memory bar: system, Android and swap over RAM plus swap, as the
+    // user wants it (a thin line marks where the RAM ends); it shrinks as soon
+    // as an app is closed
+    ram := Rectangle {
+        z: 300;
+        x: 28px; width: root.width - 56px; height: 50px;
+        y: root.height - root.bottom-pad - (root.n > 0 ? 138px : 96px);
+        property <int> all: max(1, Sys.mem-total + Sys.swap-total);
+        property <int> andr: min(Sys.mem-android, Sys.mem-used);
+        property <int> sysmb: max(0, Sys.mem-used - self.andr);
+        property <float> frac: min(1, (Sys.mem-used + Sys.swap-used) / self.all);
+        property <color> tone: self.frac > 0.90 ? #ff6b5e : self.frac > 0.70 ? #f9c74f : Theme.primary;
+        animate tone { duration: 400ms; }
+        Text {
+            x: 2px; y: 0; height: 16px;
+            text: Shell.mem-freed > 0 ? Shell.mem-freed + " MB freed" : (Sys.mem-used + Sys.swap-used) + " MB used";
+            color: Shell.mem-freed > 0 ? #9df0b4 : #ffffff; font-family: Theme.body; font-size: 13px; font-weight: 600;
+            animate color { duration: 300ms; }
+        }
+        Text {
+            x: parent.width - self.width - 2px; y: 0; height: 16px;
+            text: max(0, ram.all - Sys.mem-used - Sys.swap-used) + " MB free";
+            color: #ffffffb0; font-family: Theme.body; font-size: 13px;
+        }
+        bar := Rectangle {
+            y: 22px; height: 10px; border-radius: 5px; background: #ffffff2a; clip: true;
+            s1 := Rectangle {
+                x: 0; height: parent.height; width: parent.width * ram.sysmb / ram.all; background: ram.tone;
+                animate width { duration: 700ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1); }
+            }
+            s2 := Rectangle {
+                x: s1.width; height: parent.height; width: parent.width * ram.andr / ram.all; background: ram.tone.mix(#9df0b4, 0.45);
+                animate x, width { duration: 700ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1); }
+            }
+            // the swap in its own colour, never thinner than a sliver when used
+            Rectangle {
+                x: s1.width + s2.width; height: parent.height;
+                width: Sys.swap-used > 0 ? max(3px, parent.width * Sys.swap-used / ram.all) : 0;
+                background: Theme.tertiary;
+                animate x, width { duration: 700ms; easing: cubic-bezier(0.2, 0.9, 0.1, 1); }
+            }
+            Rectangle { x: parent.width * Sys.mem-total / ram.all - 1px; width: 2px; background: #00000080; }
+        }
+        HorizontalLayout {
+            y: 38px; height: 12px; spacing: 12px; alignment: start;
+            for l[i] in [{ t: "System " + ram.sysmb + " MB", a: 1.0 }, { t: "Android " + ram.andr + " MB", a: 0.7 }]: HorizontalLayout {
+                spacing: 4px;
+                visible: i != 1 || ram.andr > 0;
+                Rectangle { width: 8px; height: 8px; y: 2px; border-radius: 4px; background: i == 1 ? ram.tone.mix(#9df0b4, 0.45) : i == 2 ? Theme.tertiary : ram.tone; }
+                Text { text: l.t; color: #ffffffb0; font-family: Theme.body; font-size: 11px; }
+            }
+        }
+    }
+    // the swap on its own, at the right of the legend: three items on one
+    // line did not fit a 360 px screen and the swap was cut away (0.6.31)
+    Rectangle {
+        z: 300; width: 8px; height: 8px; border-radius: 4px; background: Theme.tertiary;
+        x: swapt.x - 12px; y: ram.y + 40px;
+    }
+    swapt := Text {
+        z: 300;
+        x: ram.x + ram.width - self.width - 2px; y: ram.y + 38px; height: 12px;
+        text: "Swap " + Sys.swap-used + " MB";
+        color: #ffffffb0; font-family: Theme.body; font-size: 11px;
+    }
+    if root.n > 0: PillButton {
+        z: 300;
+        x: (root.width - self.width) / 2; y: root.height - root.bottom-pad - 72px; height: 52px;
+        label: "Clear all"; icon: Icons.close; active: true;
+        clicked => { root.clearing = true; }
+    }
+}
