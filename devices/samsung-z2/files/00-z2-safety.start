@@ -15,7 +15,8 @@ if command -v amixer >/dev/null 2>&1; then
     amixer -q -c 0 sset 'Headphone Class-G' 16 2>/dev/null || true
 fi
 mkdir -p /var/lib/udhcpd && touch /var/lib/udhcpd/udhcpd.leases
-# 3. Clean stale usb0 if usb1 exists, start remote SSH, disarm failsafe once boot verified
+# 3. Clean stale usb0 if usb1 exists, optional remote SSH, and safely disarm
+#    the 180s hardware watchdog once boot is verified or cheip-shell is running
 (
     for i in $(seq 1 30); do
         if ip link show usb1 >/dev/null 2>&1; then
@@ -25,8 +26,26 @@ mkdir -p /var/lib/udhcpd && touch /var/lib/udhcpd/udhcpd.leases
         ip -4 addr show 2>/dev/null | grep -q "172.16.42.1/" && break
         sleep 1
     done
-    pgrep -x dropbear >/dev/null || /usr/libexec/cheip/cheip-remote >/var/log/cheip-remote.log 2>&1 &
-    if [ -f /var/lib/cheip/z2-boot-verified ] && [ -w /sys/module/restart/parameters/failsafe ]; then
-        echo 0 > /sys/module/restart/parameters/failsafe
+    if [ ! -e /var/lib/cheip/remote-off ] && [ -x /usr/libexec/cheip/cheip-remote ]; then
+        pgrep -x dropbear >/dev/null || /usr/libexec/cheip/cheip-remote >/var/log/cheip-remote.log 2>&1 &
+    fi
+    if [ -w /sys/module/restart/parameters/failsafe ]; then
+        if [ -f /var/lib/cheip/z2-boot-verified ]; then
+            echo 0 > /sys/module/restart/parameters/failsafe
+        else
+            # Wait until Cheip OS UI shell is confirmed alive, then disarm watchdog
+            for i in $(seq 1 60); do
+                if pgrep -f "/usr/bin/cheip-shell" >/dev/null 2>&1; then
+                    sleep 5
+                    if pgrep -f "/usr/bin/cheip-shell" >/dev/null 2>&1; then
+                        mkdir -p /var/lib/cheip
+                        touch /var/lib/cheip/z2-boot-verified
+                        echo 0 > /sys/module/restart/parameters/failsafe
+                        break
+                    fi
+                fi
+                sleep 2
+            done
+        fi
     fi
 ) &

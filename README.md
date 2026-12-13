@@ -1,105 +1,248 @@
-<p align="center">
-  <img src="docs/banner.jpg" alt="Cheip OS on a tablet and two phones: the home with its widgets and the Mail app" width="100%">
-</p>
+# Cheip OS for Samsung Z2 (`SM-Z200F`) (Unofficial Fork)
+
+> **🇮🇩 Pengguna dari Indonesia? [Baca Panduan Lengkap Bahasa Indonesia di sini (README.id.md)](README.id.md)**
+
+> **Unofficial Community Port / Fork** of [Cheip OS](https://github.com/cheipstudio-cmyk/cheip-os) (by Cheip Studio) running **Mainline Linux 7.3.1** on the **Samsung Z2 Tizen** smartphone (`SM-Z200F`, Spreadtrum `SC9830i` / `scx35l`).
+>
+> This is an **unofficial build** maintained independently by **rakoratsu**. It is not affiliated with Cheip Studio or Samsung Electronics, and does **not** use official Cheip OS OTA channels.
 
 <p align="center">
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/"><b>Website</b></a> ·
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/install.html"><b>Installer</b></a> ·
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/it/">Italiano</a> ·
-  <a href="https://cheipstudio-cmyk.github.io/cheip-os/demo/"><b>Live demo</b></a> ·
-  <a href="https://t.me/cheipos"><b>Telegram group</b></a> ·
-  <a href="https://github.com/cheipstudio-cmyk/cheip-os/releases/latest">Latest release</a> ·
-  <a href="https://buymeacoffee.com/M12oPyJwty">Buy me a coffee</a>
-</p>
-
-<p align="center">
-  <a href="https://buymeacoffee.com/M12oPyJwty"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-support%20Cheip%20OS-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
-</p>
-
-**Recycle your old phone.** Cheip OS is an operating system written in Rust on mainline Linux and postmarketOS, tuned to bring end-of-life devices back to life. A healthy detox, a beautiful system, no more e-waste.
-
-Any phone or tablet whose bootloader can be unlocked can run it. The Lumia 735 runs it today; each new device gets its own firmware, installed from a web page.
-
-<p align="center">
-  <img src="site/img/first-home.webp" width="19%" alt="First start home with the big clock">
-  <img src="site/img/first-custom.webp" width="19%" alt="Customizing the big clock">
-  <img src="site/img/first-widgets.webp" width="19%" alt="The big clock with small widgets">
-  <img src="site/img/lock.webp" width="19%" alt="Lock screen">
-  <img src="site/img/new-switcher.webp" width="19%" alt="Recent apps with the memory they use">
+  <img src="devices/samsung-z2/screenshots/01-lock-basic.png" width="230" alt="Lock Screen (Basic Material 3)" />
+  &nbsp;
+  <img src="devices/samsung-z2/screenshots/02-home-basic.png" width="230" alt="Home Screen (Basic Material 3)" />
+  &nbsp;
+  <img src="devices/samsung-z2/screenshots/03-lock-classic2008.png" width="230" alt="Lock Screen (Classic 2008 Theme)" />
 </p>
 <p align="center">
-  <img src="site/img/pack3-wp0.webp" width="19%" alt="Home on the Petal wallpaper">
-  <img src="site/img/wp1.webp" width="19%" alt="Home on the Lagoon wallpaper">
-  <img src="site/img/pack1-wp4.webp" width="19%" alt="Colourful icons">
-  <img src="site/img/store-android.webp" width="19%" alt="Store, Android apps">
-  <img src="site/img/mail.webp" width="19%" alt="Mail, the inbox">
+  <sub>Captured directly from Samsung Z2 (<code>SM-Z200F</code>, 480×800): Basic Material 3 Lock &amp; Home + Classic 2008 live theme.</sub>
 </p>
 
-## What you get
+---
 
-- **A real Linux.** The mainline kernel instead of a vendor kernel frozen years ago, with updates that keep coming over Wi-Fi.
-- **Fast on 1 GB.** The home screen and the everyday apps are written in Rust and drawn on the GPU.
-- **Android and Linux apps.** One Store with three shelves: Android apps through Waydroid (Aurora Store, F-Droid, VLC, NewPipe), Linux apps (Tuba, Dialect, Console, Chess) and the system's own apps.
-- **Yours.** Eleven wallpapers, four icon styles, light and dark, widgets you move like apps, a home grid of 4, 3 or 2 columns.
-- **Calm and private.** Detox turns the home quiet. No account, no ads, no analytics.
+## Highlights
 
-## Devices
+- **Non-destructive (keeps stock Tizen + ACL intact):** Internal eMMC (`/dev/mmcblk0*`) is locked **read-only** from early initramfs. Cheip OS runs entirely from your **microSD card**. Only the 8 MB `KERNEL` partition is replaced with the mainline `dzImage`, and you can return to stock Tizen (+ ACL) at any time.
+- **No bootloader unlock or custom recovery needed:** Stock Samsung Z2 S-Boot boots the custom `NZIT` `dzImage` directly via Download Mode (`Heimdall`).
+- **Plug-and-play Wi-Fi & Bluetooth (no proprietary blobs redistributed):** On first boot, the initramfs safely copies the four SC2331 Marlin firmware/calibration files from your phone's own read-only stock Tizen partition (`/dev/mmcblk0p25:/lib/firmware/`) to your microSD card.
+- **Auto-expanding microSD rootfs:** Flash the compact ~1.3 GB image to any **4 GB+ microSD card**; it automatically expands to fill your card on first boot.
+- **Built-in 180s hardware failsafe:** If boot fails (e.g., missing/bad microSD), the PMIC hardware watchdog automatically reboots back into Download Mode. Once the Cheip OS shell starts cleanly, it disarms itself automatically.
 
-<a href="https://cheipstudio-cmyk.github.io/cheip-os/#works"><img src="https://cheipstudio-cmyk.github.io/cheip-os/devices.svg" alt="Cheip OS devices: official, in testing and in progress, with what works on each" width="100%"></a>
+---
 
-This list updates itself: a pull request for a new device shows up as **in progress**, a merged port as **testing**, and a port becomes **official** once its install steps are tested. Each porter keeps the list of what works on their device in its `device.json`.
+## Hardware Status (`SM-Z200F`, Linux `7.3.1-z2+`)
 
-Want one ready to go? The **Cheip 735** is a refurbished Lumia 735 with a new battery and a new display, Windows 10 Mobile and Cheip OS side by side: the **Founder Edition** in grey, or the **VIP Edition** with a coloured cover and the Cheip OS logo. Both are in the [shop](https://cheipstudio-cmyk.github.io/cheip-os/#shop).
+### Working
+- **Display & GPU:** 480×800 LCD (`sprd-dispc` KMS, S6D77A1A01 panel), KTD2801 backlight, Mali-400 MP2 GPU via mainline **Lima + Mesa**
+- **Touch & Keys:** Melfas MIP4 touchscreen, capacitive Menu/Back keys, Home, Volume Up/Down, Power key
+- **Wi-Fi (2.4 GHz 802.11 b/g/n):** Custom mainline driver for Spreadtrum **SC2331 ("Marlin")** (UART0 FDL + SDIO1 firmware + RF calibration parser + WPA2 STA)
+- **Bluetooth (HCI + A2DP):** SC2331 Marlin Bluetooth HCI over 3.25 Mbps UART with Wi-Fi/BT SDIO coexistence, verified with BlueZ + BlueALSA A2DP headphones
+- **Audio & 3.5mm Jack:** SC9830i VBC + SC2723 codec (speaker, earpiece, microphone, 3.5mm 3/4-pole auto-switch + headset buttons, 81-step digital Master volume, live speaker ↔ Bluetooth switching)
+- **Rear Camera (5MP HI544):** Mainline HI544 CSI-2 + SC9830i DCAM RAW10 capture, live viewfinder, Pro Mode (`EV`, `ISO`, `Shutter`, `WB`, timer), filters (`Normal`, `Analog 35mm`, `B&W`), 5MP JPEG stills & H.264 + AAC video recording
+- **Power, Charging & Deep Sleep:** SC2723 fuel gauge, custom SM5701 I2C charger + rear torch/flashlight LED, CPUfreq up to 1.5 GHz, thermal cooling, and safe `mem` suspend-to-RAM
+- **Other Hardware:** BMA255 accelerometer (auto-rotate), `sprd_vsp` video decode, USB gadget networking, vibrator, RTC, software reboot to Download Mode (`Settings > System`)
 
-Something else in a drawer? [Ask for it](https://github.com/cheipstudio-cmyk/cheip-os/issues/new?template=device.yml), or [port it yourself](docs/OFFICIAL-PORTS.md).
+### Extra Features in This Fork
+- **Dual UI Theme (Live Switcher):** Switch live between **Basic (Material 3)** and **Classic 2008** in `Settings > Wallpaper & home > Interface theme`
+- **Native Messaging Clients:** WhatsApp (`cheip-wa`) & Telegram (`cheip-tg`, QR login + media)
+- **Apps & Utilities:** CheipTube v2 (lightweight audio-first YouTube client + offline collections), Wi-Fi File Drop (`:8080`), Color Emoji keyboard, upgraded Files photo/video viewer
 
-## On every device
+> *Note:* `CheipTube`, `cheip-wa`, and `cheip-tg` are unofficial third-party clients included for convenience on low-RAM hardware. Users are responsible for complying with applicable copyright laws and the Terms of Service of those platforms.
 
-Current stable version: **0.6.34**.
+### Not Working Yet
+- **Cellular modem** (calls, SMS, mobile data)
+- **GPS**
 
-- Screen and home: widgets, folders, a big clock, portrait and landscape with auto-rotate, every app laid out for a turned phone and for tablets, eleven wallpapers, four icon styles, five icon shapes, light and dark, Night Light, adaptive brightness, gestures or three buttons, smooth GPU graphics, screenshots
-- System: quick settings, notifications, lock screen with PIN or pattern, app switcher with memory per app, Do Not Disturb, airplane mode, Detox (one big clock and only the apps you choose), keyboard with copy, paste and clipboard, battery page, compressed swap, signed updates over the air, Windows 10 Mobile kept next to Cheip OS
-- Apps: Store with Android and Linux apps, web browser with tabs (YouTube as a light page, videos in under a second), Mail (Gmail, iCloud, Libero, any IMAP mailbox), Files (photos, videos, PDF, Word), Music, Radio and Podcasts, Clock, Calendar, Notes, Calculator, Weather, Sudoku, 2048, Mines
+> **Model compatibility:** Tested directly on **Samsung Z2 `SM-Z200F` (`SM-Z200F/DD`, CSC `XID`)** with DTB packed for board revisions `0, 1, 2`. Other Z2 variants (`SM-Z200Y` / `SM-Z200M`) share the SC9830 SoC and may work, but are **untested**. **Do NOT flash on Samsung Z1, Z3, or Z4.**
 
-Not ready on any device yet: calls, SMS and mobile data (the modem is the next big job) and the camera.
+---
 
-<p align="center">
-<img src="site/img/r/out-l-home.webp" width="46%" alt="Home in landscape"> <img src="site/img/r/out-l-music.webp" width="46%" alt="Music in landscape">
-</p>
+## Installation Guide (Windows & Linux)
 
-## Install
+> **⚠️ SAFETY RULES (READ BEFORE YOU START):**
+> 1. **NEVER flash `--BOOT`!** On the Samsung Z2 partition table, `BOOT` holds `spl.img` (the bootloader). **ONLY ever flash `--KERNEL`!**
+> 2. **Charge battery to at least 50%** and use a proper **USB data cable** (not a charge-only cable).
+> 3. Prepare a **4 GB+ microSD card** (all data on the microSD will be erased; your phone's internal Tizen storage is **not** erased).
 
-Open the [installer](https://cheipstudio-cmyk.github.io/cheip-os/install.html) in Chrome or Edge on a Windows PC, connect the phone and press **Find my phone**: it reads the model and shows the steps for that phone. On the Lumia 735 you need a USB cable and a microSD card; Windows Phone stays on the phone. After the first install, updates arrive on the phone by themselves.
+---
 
-The installer always gives the stable version, the same one phones get over the air.
+### Step 1: Note Your Current Software Version (Just in Case)
 
-## Build from source
+While your Samsung Z2 is still in Tizen, open **Settings → About device → Software version** and write down the exact build number (for example: `Z200FDDU0BQD2`, or your older ACL firmware build).
 
-```sh
-cd shell
-cargo run                                                    # the shell in a window
-cargo test --no-default-features --features screens --lib    # tests
-cargo run --release --no-default-features --features screens --bin cheip-screens -- ../screens
-```
+You do **not** need stock firmware files to install Cheip OS. This note is just so you know the exact firmware version to download if you ever want to return to stock Tizen (+ ACL) later.
 
-The last command renders every screen to PNG without a display. The phone image, the armv7 packages and the signed update repository are built in GitHub Actions. More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+---
 
-## Port it, help build it
+### Step 2: Download Release Files & PC Tools
 
-News, test builds and help: join the [Telegram group](https://t.me/cheipos).
+1. **Download the release files** from the [GitHub Releases](https://github.com/rakoratsu/cheip-os-samsung-z2/releases) page:
+   - `z2-mainline.dzImage`
+   - `cheip-os-samsung-z2-sd.img.xz`
+   - `SHA256SUMS.txt`
 
-Cheip OS is one shell on top of a mainline kernel, so most of the work for a new device is the kernel and nothing else.
+2. **Install the required PC tools:**
+   - **Windows:**
+     1. Download & install [Balena Etcher](https://etcher.balena.io/) (or [Rufus](https://rufus.ie/)) to flash the microSD card.
+     2. Download Heimdall for Windows ([community Win64 build](https://github.com/tothphu/heimdall_build), or compile from [official source](https://github.com/Benjamin-Dobell/Heimdall)) and extract it to a folder (for example `C:\z2-flash\`).
+     3. Download [Zadig](https://zadig.akeo.ie/) (needed once for Heimdall USB driver setup).
+     4. Copy **`z2-mainline.dzImage`** into the **same folder as `heimdall.exe`** so the flash command works right away.
+   - **Linux:**
+     Install `heimdall` using your package manager:
+     ```sh
+     # Ubuntu / Debian
+     sudo apt install heimdall-flash xz-utils
 
-- **Never written code? Port it with Claude:** [step by step guide](docs/PORT-WITH-CLAUDE.md) ([italiano](docs/PORT-WITH-CLAUDE.it.md)). From "will my phone work?" to the Cheip bootloader and Cheip OS on screen, with the messages to paste.
-- **Bring it to another phone or tablet, the technical way:** [porting guide](docs/PORTING.md). Lumia or Android, from an unlocked bootloader to a pull request.
-- **Drivers:** the modem (calls, SMS, data, GPS), the display (real screen off), deep sleep, camera, NFC and wireless charging are open. Where each one starts and how to test it: [contributing](CONTRIBUTING.md).
-- **Shell, apps, translations:** [architecture](docs/ARCHITECTURE.md) and [development](docs/DEVELOPMENT.md).
-- **How updates reach each device, and what forks should do:** [updates and channels](docs/OTA.md).
+     # Arch Linux / Manjaro
+     sudo pacman -S heimdall xz
 
-## Credits
+     # Fedora
+     sudo dnf install heimdall xz
+     ```
 
-[postmarketOS](https://nura.eco) (now Nura) and mainline Linux, [BootShim](https://github.com/imbushuo/boot-shim) and [lk2nd](https://github.com/msm8916-mainline/lk2nd) for the boot chain, [WPInternals](https://github.com/ReneLergner/WPinternals) for the unlock, [fastboot.js](https://github.com/kdrag0n/fastboot.js) for the install over USB, [Slint](https://slint.dev) for the interface toolkit, [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) for the app icons.
+---
 
-## License
+### Step 3: Flash the Cheip OS Image to Your microSD Card
 
-[GPL-3.0-or-later](LICENSE). Made by [Cheip Studio](https://cheipstudio.org). Not affiliated with any phone maker; device names are trademarks of their owners. Experimental software, use it at your own risk.
+*(Optional)* Verify your downloads against `SHA256SUMS.txt`:
+- **Windows (PowerShell):**
+  ```powershell
+  Get-FileHash .\z2-mainline.dzImage, .\cheip-os-samsung-z2-sd.img.xz -Algorithm SHA256
+  ```
+- **Linux:**
+  ```sh
+  sha256sum -c SHA256SUMS.txt
+  ```
+
+Now write `cheip-os-samsung-z2-sd.img.xz` to your microSD card (**4 GB+**):
+
+- **Windows (GUI, easiest):**
+  1. Insert your microSD card into your PC.
+  2. Open **Balena Etcher** (or **Rufus**).
+  3. Click **Flash from file** → select `cheip-os-samsung-z2-sd.img.xz` (no need to extract it first).
+  4. Click **Select target** → choose your microSD card (**double-check it is the right drive!**).
+  5. Click **Flash!** and wait until verification finishes. Safely eject the microSD card.
+
+- **Linux (CLI or GUI):**
+  - **GUI:** Use **Balena Etcher** or **Raspberry Pi Imager** (*Use custom*).
+  - **CLI:** Check your microSD device name with `lsblk` (e.g. `/dev/sdb`, **be 100% sure it is your microSD, NOT your PC disk!**):
+    ```sh
+    lsblk
+    # Replace /dev/sdX with your actual microSD device!
+    xz -dc cheip-os-samsung-z2-sd.img.xz | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
+    sync
+    ```
+
+Insert the flashed microSD card into your Samsung Z2.
+
+---
+
+### Step 4: Enter Download Mode & Connect to PC
+
+1. **Power off** your Samsung Z2 completely.
+2. Press and hold **Volume Down + Home + Power** together until the **Warning / Downloading** screen appears.
+3. Press **Volume Up** once to enter **Download Mode**.
+4. Connect the phone to your PC with a USB data cable.
+
+Verify your PC detects the phone in Heimdall:
+
+- **Windows (First-time Heimdall driver setup via Zadig):**
+  1. Open **Zadig** (Run as Administrator).
+  2. Click **Options → List All Devices**.
+  3. In the dropdown, select your phone in Download Mode (usually **`Gadget Serial`** or **`Samsung Mobile USB CDC Composite Device`**).
+  4. Set the target driver to **`WinUSB`**, then click **Install Driver** (or **Replace Driver**).
+  5. Open **PowerShell** or **Command Prompt** in the folder containing `heimdall.exe` and `z2-mainline.dzImage`, then run:
+     ```powershell
+     .\heimdall.exe detect
+     ```
+     You should see: `Device detected`.
+
+- **Linux:**
+  ```sh
+  sudo heimdall detect
+  ```
+  You should see: `Device detected`.
+
+---
+
+### Step 5: Flash the Mainline Kernel (`--KERNEL` ONLY!)
+
+> **🚨 CRITICAL:** NEVER pass `--BOOT`! ONLY flash `--KERNEL`!
+
+- **Windows (PowerShell / CMD):**
+  ```powershell
+  .\heimdall.exe flash --KERNEL z2-mainline.dzImage
+  ```
+
+- **Linux:**
+  ```sh
+  sudo heimdall flash --KERNEL z2-mainline.dzImage
+  ```
+
+#### What Happens on First Boot
+The phone will reboot automatically into Cheip OS on your microSD card (first boot takes ~30–60 seconds):
+1. Early boot (`init.sh`) locks internal eMMC **read-only** and automatically copies the 4 SC2331 Marlin Wi-Fi/BT firmware files from your stock Tizen partition into `/lib/firmware/` on the microSD.
+2. The microSD partition automatically expands to fill the full capacity of your card (`4 GB+`).
+3. Once the Cheip OS interface appears, the 180-second hardware failsafe disarms automatically.
+
+---
+
+## Returning to Stock Tizen (+ ACL)
+
+Because your internal Tizen storage is never modified, you can go back to your original Tizen OS, apps, data, and ACL setup at any time by flashing back the stock kernel (`dzImage`):
+
+1. **Download the matching stock firmware:** Download the `SM-Z200F` stock firmware `.zip` matching the **Software version** you noted earlier (for example from SamFW).
+2. **Extract `dzImage` from `BL_*.tar.md5`** *(note: `dzImage` is inside **`BL_*`**, NOT `AP_*`!)*:
+   - **Windows (using [7-Zip](https://www.7-zip.org/)):**
+     1. Right-click the stock firmware `.zip` → **7-Zip → Open archive**.
+     2. Double-click **`BL_Z200F...tar.md5`** inside it.
+     3. Extract **`dzImage`** (~5 MB), rename it to **`stock-dzImage`**, and place it in the same folder as `heimdall.exe`.
+   - **Linux:**
+     ```sh
+     unzip SAMFW*_SM-Z200F_*.zip "BL_*.tar.md5"
+     tar -xf BL_Z200F*.tar.md5 dzImage
+     mv dzImage stock-dzImage
+     ```
+3. **Enter Download Mode:**
+   - Inside Cheip OS: **Settings → System → Restart into Download Mode** (double-tap), **OR**
+   - Power off the phone and hold **Volume Down + Home + Power** → confirm with **Volume Up**.
+4. **Flash `stock-dzImage` back to `--KERNEL`:**
+   - **Windows (PowerShell / CMD):**
+     ```powershell
+     .\heimdall.exe flash --KERNEL stock-dzImage
+     ```
+   - **Linux:**
+     ```sh
+     sudo heimdall flash --KERNEL stock-dzImage
+     ```
+
+The phone will reboot straight back into your original Tizen OS (+ ACL) with all internal data intact.
+
+---
+
+## Troubleshooting (FAQ)
+
+- **`heimdall detect` says "Failed to detect compatible download-mode device" (Windows):**
+  Make sure the phone is on the blue **Downloading...** screen, try another USB port/cable, open **Zadig → Options → List All Devices**, select `Gadget Serial` / `Samsung Mobile USB...`, and install **`WinUSB`**.
+- **Phone automatically reboots back into Download Mode after ~3 minutes:**
+  That is the **180-second hardware watchdog failsafe** protecting your phone. It usually means the microSD wasn't detected or `cheip-os-samsung-z2-sd.img.xz` wasn't flashed as a disk image (do not just copy the file onto a FAT32 card; flash it with Balena Etcher, Rufus, or `dd`). Try re-flashing the microSD or using another microSD card.
+- **Wi-Fi / Bluetooth didn't turn on during the very first boot:**
+  Wait ~15 seconds or reboot once, since the Marlin firmware extraction runs on the first boot from your read-only Tizen eMMC. If your stock Tizen partition was previously wiped, copy the 4 Marlin files manually from your own backup into `/lib/firmware/` on the microSD.
+- **Want to use Samsung Odin again on Windows later?**
+  While in Download Mode, open Windows **Device Manager**, uninstall the `WinUSB` device (check *Delete the driver software*), reconnect the phone, and reinstall the official Samsung USB Driver.
+
+---
+
+## Building from Source
+
+- Full Samsung Z2 device tree, Kconfig, 17 mainline kernel patches (`0001`–`0017`), `mkdzimage.py`, and build instructions are in [`devices/samsung-z2/`](devices/samsung-z2/README.md).
+- Kernel patches apply cleanly on top of **Linux 7.3.1** + the Spreadtrum SC7730 mainline base (`fe4356ef20ea`).
+- Upstream Cheip OS documentation lives in [`docs/`](docs/).
+
+---
+
+## Credits & License
+
+- **Upstream OS:** [Cheip OS](https://github.com/cheipstudio-cmyk/cheip-os) by **Cheip Studio** (Eugenio Casale)
+- **Spreadtrum SC7730/SC8830 Mainline Base:** Community mainline contributors
+- **Samsung Z2 Port & Fork Features:** `rakoratsu`
+- **License:** [GPL-3.0-or-later](LICENSE) (kernel patches under Linux GPL-2.0)

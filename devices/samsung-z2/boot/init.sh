@@ -1,7 +1,9 @@
 #!/bin/busybox sh
 # Samsung Z2 (SM-Z200F, SC9830i) early initramfs /init
 # - Sets up USB gadget rescue shell (CDC-ACM + CDC-NCM 172.16.42.1)
-# - Protects internal eMMC (/dev/mmcblk0*) read-only so stock Tizen stays untouched
+# - Protects internal eMMC (/dev/mmcblk0*) strictly read-only so stock Tizen stays untouched
+# - Automatically copies SC2331 Marlin Wi-Fi/BT firmware from read-only Tizen eMMC
+#   into microSD /lib/firmware/ on first boot (no proprietary blobs redistributed)
 # - Boots Cheip OS rootfs from microSD (/dev/mmcblk1p2 or /dev/mmcblk1p1)
 # - Arms the 180s PMIC hardware watchdog failsafe across switch_root
 
@@ -45,6 +47,63 @@ chmod 755 /bin/reboot-download
 log() {
     echo "$*" > /dev/kmsg 2>/dev/null || true
     echo "$*" > /dev/tty0 2>/dev/null || true
+}
+
+# Copy SC2331 Marlin Wi-Fi/BT firmware from stock Tizen eMMC (strictly read-only)
+# if any of the four required files are missing on the microSD rootfs.
+sync_marlin_firmware() {
+    fw_dst="/newroot/lib/firmware"
+    mkdir -p "$fw_dst"
+
+    if [ -s "$fw_dst/sc2331_fdl.bin" ] && \
+       [ -s "$fw_dst/sc2331_fw.bin" ] && \
+       [ -s "$fw_dst/scx35_pikeavivaltove_3M_MARLIN_connectivity_configure.ini" ] && \
+       [ -s "$fw_dst/scx35_pikeavivaltove_3M_MARLIN_connectivity_calibration.ini" ]; then
+        return 0
+    fi
+
+    log "FW: Extracting SC2331 Marlin firmware from stock Tizen eMMC (read-only)..."
+    mkdir -p /mnt/tizen
+    for part in /dev/mmcblk0p25 /dev/mmcblk0p23 /dev/mmcblk0p21 /dev/mmcblk0p22; do
+        [ -b "$part" ] || continue
+        blockdev --setro "$part" 2>/dev/null || true
+        if mount -t ext4 -o ro,noload "$part" /mnt/tizen 2>/dev/null; then
+            src="/mnt/tizen/lib/firmware"
+            if [ -d "$src" ]; then
+                if [ ! -s "$fw_dst/sc2331_fdl.bin" ]; then
+                    if [ -s "$src/sc2331_fdl.bin" ]; then
+                        cp "$src/sc2331_fdl.bin" "$fw_dst/sc2331_fdl.bin"
+                    elif [ -s "$src/wcnfdl.bin" ]; then
+                        cp "$src/wcnfdl.bin" "$fw_dst/sc2331_fdl.bin"
+                    fi
+                fi
+                if [ ! -s "$fw_dst/sc2331_fw.bin" ]; then
+                    if [ -s "$src/sc2331_fw.bin" ]; then
+                        cp "$src/sc2331_fw.bin" "$fw_dst/sc2331_fw.bin"
+                    elif [ -s "$src/wcnmodem.bin" ]; then
+                        cp "$src/wcnmodem.bin" "$fw_dst/sc2331_fw.bin"
+                    fi
+                fi
+                for ini in \
+                    scx35_pikeavivaltove_3M_MARLIN_connectivity_configure.ini \
+                    scx35_pikeavivaltove_3M_MARLIN_connectivity_calibration.ini; do
+                    if [ ! -s "$fw_dst/$ini" ] && [ -s "$src/$ini" ]; then
+                        cp "$src/$ini" "$fw_dst/$ini"
+                    fi
+                done
+            fi
+            umount /mnt/tizen 2>/dev/null || true
+        fi
+        if [ -s "$fw_dst/sc2331_fdl.bin" ] && \
+           [ -s "$fw_dst/sc2331_fw.bin" ] && \
+           [ -s "$fw_dst/scx35_pikeavivaltove_3M_MARLIN_connectivity_configure.ini" ] && \
+           [ -s "$fw_dst/scx35_pikeavivaltove_3M_MARLIN_connectivity_calibration.ini" ]; then
+            chmod 644 "$fw_dst"/sc2331_*.bin "$fw_dst"/scx35_pikeavivaltove_3M_MARLIN_*.ini 2>/dev/null || true
+            log "FW: SC2331 Marlin firmware ready from $part."
+            break
+        fi
+    done
+    rmdir /mnt/tizen 2>/dev/null || true
 }
 
 log ""
@@ -129,6 +188,7 @@ for dev in /dev/mmcblk1p2 /dev/mmcblk1p1; do
         if mount -t ext4 -o rw,noatime "$dev" /newroot 2>/dev/null; then
             if [ -f /newroot/etc/cheip-z2-rootfs ] && [ -x /newroot/sbin/init ]; then
                 log "BOOT: Cheip OS rootfs found on $dev!"
+                sync_marlin_firmware
                 sed -i 's/^ttyMSM0::/#ttyMSM0::/' /newroot/etc/inittab 2>/dev/null || true
                 mkdir -p /newroot/etc/NetworkManager/conf.d
                 printf '[keyfile]\nunmanaged-devices=interface-name:usb*;interface-name:rndis*\n' > /newroot/etc/NetworkManager/conf.d/99-unmanaged-usb.conf
@@ -151,7 +211,7 @@ for dev in /dev/mmcblk1p2 /dev/mmcblk1p1; do
 done
 
 # Fallback rescue shell on USB CDC-ACM (/dev/ttyGS0)
-log "RESCUE SHELL READY! Run 'disarm-failsafe' or 'reboot-download'."
+log "RESCUE SHELL READY! Insert Cheip OS microSD or run 'reboot-download'."
 (
     while :; do
         if [ -c /dev/ttyGS0 ]; then

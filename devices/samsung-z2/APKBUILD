@@ -1,6 +1,6 @@
 # Device fixes for Cheip OS on the Samsung Z2 (SM-Z200F, SC9830i)
 pkgname=cheip-device-samsung-z2
-pkgver=0.3
+pkgver=0.4
 pkgrel=0
 pkgdesc="Cheip OS: Samsung Z2 (samsung-z2) device fixes"
 url="https://github.com/cheipstudio-cmyk/cheip-os"
@@ -10,6 +10,7 @@ depends="cheip-shell alsa-utils font-noto-emoji"
 options="!check"
 source="
 	00-z2-safety.start
+	01-z2-growfs.start
 	50-z2-wifi.conf
 	60-z2-audio.conf
 	60-z2-alsa.sh
@@ -18,6 +19,7 @@ source="
 
 package() {
 	install -Dm755 "$srcdir"/00-z2-safety.start "$pkgdir"/etc/local.d/00-z2-safety.start
+	install -Dm755 "$srcdir"/01-z2-growfs.start "$pkgdir"/etc/local.d/01-z2-growfs.start
 	install -Dm644 "$srcdir"/50-z2-wifi.conf "$pkgdir"/etc/NetworkManager/conf.d/50-z2-wifi.conf
 	install -Dm644 "$srcdir"/60-z2-audio.conf "$pkgdir"/etc/alsa/conf.d/60-z2-audio.conf
 	install -Dm644 "$srcdir"/60-z2-alsa.sh "$pkgdir"/etc/profile.d/60-z2-alsa.sh

@@ -11,12 +11,14 @@
     "gpu",
     "wifi",
     "bluetooth",
+    "audio",
     "audio-speaker",
     "audio-earpiece",
     "headphone-jack",
     "microphone",
     "charging",
     "battery",
+    "backlight",
     "flashlight",
     "vibration",
     "usb",
@@ -24,18 +26,20 @@
     "volume-keys",
     "home-key",
     "touch-keys",
+    "rotation",
     "accelerometer",
     "cpufreq",
     "thermal",
     "video-decode",
     "camera",
+    "suspend",
+    "microsd",
     "rtc"
   ],
   "missing": [
     "modem",
-    "gps",
-    "suspend"
+    "gps"
   ],
   "install": "sd",
-  "notes": "Spreadtrum SC9830i (scx35l, 4x Cortex-A7 @ 1.5 GHz), 1 GB RAM, Mali-400 MP2 (Lima), 480x800 LCD (S6D77A1A01 via sprd-dispc), 8 GB eMMC + microSD. Boots mainline Linux 7.3.1 packed as a Samsung Tizen NZIT dzImage flashed to the KERNEL partition via Heimdall; Cheip OS rootfs lives on microSD while internal eMMC (stock Tizen) stays untouched and mounted read-only. Includes custom mainline drivers for the Silicon Mitus SM5701 charger + rear torch LED (white:torch), Spreadtrum SC2331 Marlin 2.4 GHz Wi-Fi + Bluetooth HCI (UART0 Stage-1 FDL + SDIO1 Stage-2 firmware/RF calibration + 3.25 Mbps HCI UART with PSKEY + Wi-Fi/BT SDIO coexistence), Hynix HI544 5MP rear CSI-2 camera + SC9830i DCAM Path 0 RAW10 capture (photo with Normal/Analog/B&W filters & 720p video recording), SC2723 headset jack/4-button detection & VBC 81-step digital Master volume + Class-G HP tuning + ALSA dmix/BlueALSA live routing, calibrated BMA255 auto-rotate, sprd_vsp hardware video decoder, and CPUfreq thermal cooling + AP thermistor. Marlin firmware blobs stay on the stock Tizen eMMC and are not redistributed in git."
+  "notes": "Unofficial community port for Samsung Z2 (SM-Z200F, Spreadtrum SC9830i / scx35l, 4x Cortex-A7 @ 1.5 GHz, 1 GB RAM, Mali-400 MP2 Lima, 480x800 LCD S6D77A1A01 via sprd-dispc, 8 GB eMMC + microSD). Boots mainline Linux 7.3.1 packed as a Samsung Tizen NZIT dzImage flashed to the KERNEL partition via Heimdall; Cheip OS rootfs lives on microSD while internal eMMC (stock Tizen) stays untouched and mounted read-only. Automatically extracts SC2331 Marlin Wi-Fi/BT firmware from stock Tizen eMMC (read-only) on first boot without redistributing vendor blobs. Includes custom mainline drivers for SM5701 charger + rear torch LED, SC2331 Marlin 2.4 GHz Wi-Fi + Bluetooth HCI with SDIO coexistence, HI544 5MP rear CSI-2 camera + SC9830i DCAM Path 0 RAW10, SC2723 audio/headset jack + VBC digital Master volume + ALSA dmix/BlueALSA routing, calibrated BMA255 auto-rotate, sprd_vsp hardware video decode, CPUfreq thermal cooling, and safe mem suspend-to-RAM."
 }
